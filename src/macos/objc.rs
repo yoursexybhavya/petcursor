@@ -133,6 +133,11 @@ extern "C" {
     ) -> CFTypeRef;
 
     pub fn CGWindowListCopyWindowInfo(option: u32, relative_to_window: u32) -> CFTypeRef;
+    pub static kCGWindowOwnerPID: CFStringRef;
+    pub static kCGWindowNumber: CFStringRef;
+    pub static kCGWindowLayer: CFStringRef;
+    pub static kCGWindowBounds: CFStringRef;
+    pub static kCGWindowAlpha: CFStringRef;
     pub fn CFArrayGetCount(the_array: CFTypeRef) -> isize;
     pub fn CFArrayGetValueAtIndex(the_array: CFTypeRef, idx: isize) -> CFTypeRef;
     pub fn CFDictionaryGetValue(the_dict: CFTypeRef, key: CFTypeRef) -> CFTypeRef;

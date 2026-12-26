@@ -443,6 +443,7 @@ pub struct AudioEngine {
     coat: CoatId,
     sleep_started_ms: f64,
     last_meow_ms: f64,
+    last_paw_at: Option<std::time::Instant>,
     rng: u32,
 }
 
@@ -461,6 +462,7 @@ impl AudioEngine {
             coat,
             sleep_started_ms: -1e9,
             last_meow_ms: -1e9,
+            last_paw_at: None,
             rng: 0x9E37_79B9,
         }
     }
@@ -627,6 +629,13 @@ impl AudioEngine {
     }
 
     pub fn play_paw(&mut self, side: SwatSide) {
+        let now = std::time::Instant::now();
+        if let Some(prev) = self.last_paw_at {
+            if now.duration_since(prev) < std::time::Duration::from_millis(45) {
+                return;
+            }
+        }
+        self.last_paw_at = Some(now);
         let double = side == SwatSide::Both;
         self.ensure_running();
         if let Ok(mut st) = self.dsp.lock() {
@@ -700,5 +709,25 @@ impl Drop for AudioEngine {
             }
             self.unit = null_mut();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn play_paw_debounces_within_45ms() {
+        let mut audio = AudioEngine::new(CoatId::BlackCat, false, 0.5);
+        audio.play_paw(SwatSide::Left);
+        let t1 = audio.last_paw_at.expect("first play_paw should record timestamp");
+
+        audio.play_paw(SwatSide::Left);
+        assert_eq!(audio.last_paw_at, Some(t1), "immediate duplicate within 45ms must be ignored");
+
+        std::thread::sleep(std::time::Duration::from_millis(55));
+        audio.play_paw(SwatSide::Right);
+        let t2 = audio.last_paw_at.expect("play_paw after >45ms should record timestamp");
+        assert!(t2 > t1, "call after 45ms should not be debounced");
     }
 }

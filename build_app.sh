@@ -6,8 +6,8 @@ cd "$(dirname "$0")"
 cargo test --release
 cargo build --release
 
-APP="CatCursor.app"
-rm -rf "$APP"
+APP="Pat cursor.app"
+rm -rf "CatCursor.app" "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 cp target/release/cat-cursor-mac "$APP/Contents/MacOS/cat-cursor-mac"
@@ -16,13 +16,13 @@ cp target/release/cat-cursor-mac "$APP/Contents/MacOS/cat-cursor-mac"
 # Generate crisp Retina AppIcon.icns directly from Metal renderer (with transparent rounded squircle corners)
 ICON_TMP=$(mktemp -d)
 "$APP/Contents/MacOS/cat-cursor-mac" --render-icon "$ICON_TMP/icon1024.png"
-mkdir -p "$ICON_TMP/CatCursor.iconset"
+mkdir -p "$ICON_TMP/PatCursor.iconset"
 for s in 16 32 128 256 512; do
-    sips -z $s $s "$ICON_TMP/icon1024.png" --out "$ICON_TMP/CatCursor.iconset/icon_${s}x${s}.png" >/dev/null
+    sips -z $s $s "$ICON_TMP/icon1024.png" --out "$ICON_TMP/PatCursor.iconset/icon_${s}x${s}.png" >/dev/null
     d=$((s * 2))
-    sips -z $d $d "$ICON_TMP/icon1024.png" --out "$ICON_TMP/CatCursor.iconset/icon_${s}x${s}@2x.png" >/dev/null
+    sips -z $d $d "$ICON_TMP/icon1024.png" --out "$ICON_TMP/PatCursor.iconset/icon_${s}x${s}@2x.png" >/dev/null
 done
-iconutil -c icns "$ICON_TMP/CatCursor.iconset" -o "$APP/Contents/Resources/AppIcon.icns"
+iconutil -c icns "$ICON_TMP/PatCursor.iconset" -o "$APP/Contents/Resources/AppIcon.icns"
 rm -rf "$ICON_TMP"
 
 cat > "$APP/Contents/Info.plist" << 'PLIST'
@@ -31,11 +31,11 @@ cat > "$APP/Contents/Info.plist" << 'PLIST'
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key>
-    <string>CatCursor</string>
+    <string>Pat cursor</string>
     <key>CFBundleDisplayName</key>
-    <string>CatCursor</string>
+    <string>Pat cursor</string>
     <key>CFBundleIdentifier</key>
-    <string>dev.catcursor.mac</string>
+    <string>dev.patcursor.mac</string>
     <key>CFBundleVersion</key>
     <string>2</string>
     <key>CFBundleShortVersionString</key>

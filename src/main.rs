@@ -314,4 +314,172 @@ mod tests {
         }
         assert!(saw_sit && saw_sleep, "idle pet should progress through Sit to Sleep");
     }
+
+    #[test]
+    fn proportional_scroll_rotates_and_stops_without_looping() {
+        use crate::controller::PetState;
+        use crate::math::TAU;
+
+        // 1) Small scroll (30 px -> 1/8 turn) rotates proportionally and settles to Idle
+        let mut small_ctrl = PetController::new(CoatId::BlackCat, 400.0, 400.0, 1.0, false);
+        let mut t = 0.0;
+        let _ = small_ctrl.update(0.016, Some(t));
+        small_ctrl.scroll(0.0, 30.0, t);
+        let mut small_max_pitch = 0.0f32;
+        let mut settled_at = None;
+        for i in 0..80 {
+            t += 16.0;
+            let out = small_ctrl.update(0.016, Some(t));
+            if out.state == PetState::Roll {
+                small_max_pitch = small_max_pitch.max(out.pose.root.pitch);
+            } else if i > 0 && settled_at.is_none() {
+                settled_at = Some(i);
+            }
+            if settled_at.is_some() {
+                assert_ne!(out.state, PetState::Roll, "must not re-enter Roll after settling");
+            }
+        }
+        assert!(settled_at.is_some(), "small scroll should settle back to Idle");
+        assert!(
+            small_max_pitch > 0.3 && small_max_pitch < 0.35 * TAU,
+            "30px scroll should rotate ~1/8 turn (got max_pitch={})",
+            small_max_pitch
+        );
+
+        // 2) Full-revolution scroll (240 px -> ~1.0 turn) rotates proportionally further than 30px and stops
+        let mut full_ctrl = PetController::new(CoatId::BlackCat, 400.0, 400.0, 1.0, false);
+        let mut tf = 0.0;
+        let _ = full_ctrl.update(0.016, Some(tf));
+        full_ctrl.scroll(0.0, 240.0, tf);
+        let mut full_max_pitch = 0.0f32;
+        let mut full_settled = false;
+        for _ in 0..100 {
+            tf += 16.0;
+            let out = full_ctrl.update(0.016, Some(tf));
+            if out.state == PetState::Roll {
+                full_max_pitch = full_max_pitch.max(out.pose.root.pitch);
+            } else if full_max_pitch > 0.0 {
+                full_settled = true;
+            }
+            if full_settled {
+                assert_ne!(out.state, PetState::Roll, "must not keep spinning after full-turn scroll settles");
+            }
+        }
+        assert!(full_settled, "240px scroll should settle cleanly");
+        assert!(
+            full_max_pitch > 0.75 * TAU,
+            "240px scroll should sweep most of a full revolution (got max_pitch={})",
+            full_max_pitch
+        );
+
+        // 3) Back-to-back scroll calls before update() accumulate cleanly
+        let mut sum_ctrl = PetController::new(CoatId::BlackCat, 400.0, 400.0, 1.0, false);
+        let mut ts = 0.0;
+        let _ = sum_ctrl.update(0.016, Some(ts));
+        sum_ctrl.scroll(0.0, 60.0, ts);
+        sum_ctrl.scroll(0.0, 60.0, ts + 2.0);
+        let mut sum_max_pitch = 0.0f32;
+        let mut sum_settled = false;
+        for _ in 0..80 {
+            ts += 16.0;
+            let out = sum_ctrl.update(0.016, Some(ts));
+            if out.state == PetState::Roll {
+                sum_max_pitch = sum_max_pitch.max(out.pose.root.pitch);
+            } else if sum_max_pitch > 0.0 {
+                sum_settled = true;
+            }
+        }
+        assert!(sum_settled);
+        assert!(
+            sum_max_pitch > 0.38 * TAU && sum_max_pitch < 0.7 * TAU,
+            "two 60px scrolls should sum to ~0.5 turn (got max_pitch={})",
+            sum_max_pitch
+        );
+
+        // 4) Reduced motion exits Roll cleanly after roll.until
+        let mut rm_ctrl = PetController::new(CoatId::BlackCat, 400.0, 400.0, 1.0, true);
+        let mut tr = 0.0;
+        let _ = rm_ctrl.update(0.016, Some(tr));
+        rm_ctrl.scroll(0.0, 120.0, tr);
+        let mut saw_roll = false;
+        let mut exited = false;
+        for _ in 0..40 {
+            tr += 16.0;
+            let out = rm_ctrl.update(0.016, Some(tr));
+            if out.state == PetState::Roll {
+                saw_roll = true;
+            } else if saw_roll {
+                exited = true;
+            }
+        }
+        assert!(saw_roll && exited, "reduced-motion scroll should enter Roll and exit cleanly");
+    }
+
+    #[test]
+    fn grab_and_drop_drive_front_paw_carrying_pose() {
+        use crate::clips::{stretch_at, REACH_Z};
+        use crate::controller::PetState;
+
+        let direct = stretch_at(AnimalKind::Cat, 0.0, 14.0);
+        assert_eq!(direct.leg_fl.z, REACH_Z);
+        assert_eq!(direct.leg_fr.z, REACH_Z);
+
+        let mut ctrl = PetController::new(CoatId::BlackCat, 400.0, 400.0, 1.0, false);
+        let mut t = 0.0;
+        let _ = ctrl.update(0.016, Some(t));
+        assert!(ctrl.grab(14.0, 0.0, None));
+        let mut carried = false;
+        for _ in 0..25 {
+            t += 16.0;
+            let out = ctrl.update(0.016, Some(t));
+            if out.state == PetState::Stretch && out.pose.leg_fl.z > 25.0 && out.pose.leg_fr.z > 25.0 {
+                carried = true;
+            }
+        }
+        assert!(carried, "grab() must produce Stretch state with both front paws extended forward");
+
+        ctrl.drop();
+        let mut released = false;
+        for _ in 0..40 {
+            t += 16.0;
+            let out = ctrl.update(0.016, Some(t));
+            if out.state == PetState::Idle {
+                released = true;
+                break;
+            }
+        }
+        assert!(released, "drop() must release Stretch back to Idle");
+    }
+
+    #[test]
+    fn single_press_emits_exactly_one_swat_hit() {
+        let mut ctrl = PetController::new(CoatId::OrangeCat, 400.0, 400.0, 1.0, false);
+        let mut t = 0.0;
+        let _ = ctrl.update(0.016, Some(t));
+        ctrl.press(SwatSide::Left, 400.0, 400.0, t);
+        let mut hits = 0usize;
+        for _ in 0..60 {
+            t += 16.0;
+            let out = ctrl.update(0.016, Some(t));
+            if out.hit.is_some() {
+                hits += 1;
+            }
+        }
+        assert_eq!(hits, 1, "a single press() must emit exactly one hit event");
+    }
+
+    #[test]
+    fn unbounded_bounds_allow_negative_multi_monitor_coordinates() {
+        let mut ctrl = PetController::new(CoatId::BlackCat, 200.0, 200.0, 1.0, false);
+        ctrl.set_bounds(0.0, 0.0);
+        ctrl.pointer_move(-420.0, -180.0, 16.0);
+        let out = ctrl.update(0.016, Some(32.0));
+        assert_eq!(out.hotspot_x, -420.0);
+        assert_eq!(out.hotspot_y, -180.0);
+
+        ctrl.set_bounds(800.0, 600.0);
+        let clamped = ctrl.update(0.016, Some(48.0));
+        assert_eq!(clamped.hotspot_x, 0.0);
+        assert_eq!(clamped.hotspot_y, 0.0);
+    }
 }

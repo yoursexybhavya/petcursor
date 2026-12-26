@@ -8,10 +8,14 @@ use crate::macos::metal::{
     pet_tight_rect, yarn_tight_rect, GpuDotUniforms, MetalContext, MetalSurface,
 };
 use crate::macos::objc::{
-    ca_transaction_begin_no_actions, ca_transaction_commit, class_addMethod, cls, make_empty_cursor,
-    msg0, msg1, msg2, msg3, msg4, ns_string, nsimage_from_bgra, objc_allocateClassPair,
-    objc_registerClassPair, sel, CACurrentMediaTime, CGEventSourceFlagsState,
-    CGPathCreateWithEllipseInRect, CGPathRelease, CGPoint, CGRect, CGSize, Class, Id, NIL, NO, YES,
+    ca_transaction_begin_no_actions, ca_transaction_commit, class_addMethod, cls,
+    kCGWindowAlpha, kCGWindowBounds, kCGWindowLayer, kCGWindowNumber, kCGWindowOwnerPID,
+    make_empty_cursor, msg0, msg1, msg2, msg3, msg4, ns_string, nsimage_from_bgra,
+    objc_allocateClassPair, objc_registerClassPair, sel, CACurrentMediaTime, CFArrayGetCount,
+    CFArrayGetValueAtIndex, CFDictionaryGetValue, CFNumberGetValue, CFRelease,
+    CGEventSourceFlagsState, CGPathCreateWithEllipseInRect, CGPathRelease, CGPoint, CGRect,
+    CGRectMakeWithDictionaryRepresentation, CGSize, CGWindowListCopyWindowInfo, Class, Id, NIL,
+    NO, YES,
 };
 use crate::math::{COS_E, SIN_E};
 use crate::pose::CoatId;
@@ -39,6 +43,10 @@ struct MeowCardState {
     x: f32,
     y: f32,
     dragging: bool,
+    drag_grabbed: bool,
+    drag_start_ms: f64,
+    drag_is_copy: bool,
+    selected: bool,
     drag_off_x: f32,
     drag_off_y: f32,
     moved_px: f32,
@@ -116,8 +124,10 @@ pub struct StudioWindow {
     vol_hover: bool,
 
     meow_card_view: Id,
+    meow_badge: Id,
     meow_name_lbl: Id,
     meow_copy_view: Id,
+    meow_copy_badge: Id,
     meow_modal_view: Id,
     meow_modal_title: Id,
     meow_modal_body: Id,
@@ -439,6 +449,8 @@ extern "C" fn arena_mouse_down(this: Id, _sel: *mut c_void, ev: Id) {
             if st.meow_card.open_modal != 0 {
                 return;
             }
+            st.meow_card.selected = false;
+            st.refresh_meow_selection();
             st.play_demo.mode = 0;
             st.play_demo.active_btn = None;
             st.play_btn_pressed = true;
@@ -510,7 +522,7 @@ extern "C" fn arena_scroll(this: Id, _sel: *mut c_void, ev: Id) {
         let precise: i8 = msg0(ev, c"hasPreciseScrollingDeltas");
         let dx: f64 = msg0(ev, c"scrollingDeltaX");
         let dy: f64 = msg0(ev, c"scrollingDeltaY");
-        let mul = if precise != 0 { 2.8 } else { 28.0 };
+        let mul = if precise != 0 { 1.5 } else { 18.0 };
         if let Some(st) = studio_instance() {
             st.play_pointer = (x, y);
             st.play_ctrl.scroll((-dx * mul) as f32, (-dy * mul) as f32, CACurrentMediaTime() * 1000.0);
@@ -619,7 +631,11 @@ extern "C" fn meow_card_down(this: Id, _sel: *mut c_void, ev: Id) {
                 return;
             }
             let (ax, ay) = arena_local_pt(st.play_arena_view, ev);
+            st.meow_card.selected = true;
+            st.meow_card.drag_is_copy = is_copy;
             st.meow_card.dragging = true;
+            st.meow_card.drag_grabbed = false;
+            st.meow_card.drag_start_ms = now_ms;
             st.meow_card.ctrl_down = ctrl;
             st.play_btn_pressed = true;
             st.play_input_ms = now_ms;
@@ -632,6 +648,7 @@ extern "C" fn meow_card_down(this: Id, _sel: *mut c_void, ev: Id) {
             st.meow_card.drag_off_x = ax - bx;
             st.meow_card.drag_off_y = ay - by;
             st.meow_card.moved_px = 0.0;
+            st.refresh_meow_selection();
         }
     }
 }
@@ -660,6 +677,12 @@ extern "C" fn meow_card_drag(this: Id, _sel: *mut c_void, ev: Id) {
             let _: () = msg1(this, c"setFrame:", CGRect::new(nx as f64, ny as f64, 72.0, 82.0));
             st.play_input_ms = now_ms;
             st.play_pointer = (ax, ay);
+            if !st.meow_card.drag_grabbed
+                && (st.meow_card.moved_px > 4.0 || (now_ms - st.meow_card.drag_start_ms) >= 220.0)
+            {
+                st.meow_card.drag_grabbed = true;
+                st.play_ctrl.grab(14.0, 0.0, None);
+            }
             st.play_ctrl.pointer_move(nx + 36.0, ny + 44.0, now_ms);
         }
     }
@@ -672,7 +695,10 @@ extern "C" fn meow_card_up(this: Id, _sel: *mut c_void, _ev: Id) {
             st.meow_card.dragging = false;
             st.play_btn_pressed = false;
             st.play_input_ms = now_ms;
-            if st.meow_card.moved_px < 10.0 {
+            if st.meow_card.drag_grabbed {
+                st.meow_card.drag_grabbed = false;
+                st.play_ctrl.drop();
+            } else if st.meow_card.moved_px < 10.0 {
                 let is_copy = this == st.meow_copy_view;
                 let (cx, cy) = if is_copy {
                     (st.meow_card.copy_x + 36.0, st.meow_card.copy_y + 52.0)
@@ -1144,7 +1170,7 @@ unsafe fn register_studio_classes() -> (Class, Class, Class, Class, Class, Class
     (flipped_cls, pass_cls, play_cls, arena_cls, vol_cls, meow_cls, dock_btn_cls, stage_cls, strip_cls, ctrl_cls)
 }
 
-unsafe fn make_meow_doc_view(flipped_cls: Class, meow_cls: Class, label_txt: &str) -> (Id, Id) {
+unsafe fn make_meow_doc_view(flipped_cls: Class, meow_cls: Class, label_txt: &str) -> (Id, Id, Id) {
     let view: Id = msg1(msg0::<Id>(meow_cls, c"alloc"), c"initWithFrame:", CGRect::new(0.0, 0.0, 72.0, 82.0));
     let badge: Id = msg1(msg0::<Id>(flipped_cls, c"alloc"), c"initWithFrame:", CGRect::new(13.0, 4.0, 46.0, 54.0));
     style_view(badge, [0.985, 0.985, 0.975, 1.0], 7.0, 1.0, [0.80, 0.80, 0.78, 1.0]);
@@ -1155,7 +1181,7 @@ unsafe fn make_meow_doc_view(flipped_cls: Class, meow_cls: Class, label_txt: &st
     let _: () = msg1(name_lbl, c"setFrame:", CGRect::new(0.0, 62.0, 72.0, 16.0));
     let _: () = msg1(view, c"addSubview:", badge);
     let _: () = msg1(view, c"addSubview:", name_lbl);
-    (view, name_lbl)
+    (view, badge, name_lbl)
 }
 
 impl StudioWindow {
@@ -1176,7 +1202,7 @@ impl StudioWindow {
                 2usize,
                 NO,
             );
-            let _: () = msg1(window, c"setTitle:", ns_string("Cat cursor"));
+            let _: () = msg1(window, c"setTitle:", ns_string("Pat cursor"));
             let aqua: Id = msg1(cls(c"NSAppearance"), c"appearanceNamed:", ns_string("NSAppearanceNameAqua"));
             if !aqua.is_null() {
                 let _: () = msg1(window, c"setAppearance:", aqua);
@@ -1199,7 +1225,7 @@ impl StudioWindow {
             let _: () = msg1(logo_iv, c"setImageScaling:", 3usize);
             let _: () = msg1(header_view, c"addSubview:", logo_iv);
 
-            let title_lbl = make_label("Cat cursor", 17.0, true, [0.09, 0.09, 0.09], 0);
+            let title_lbl = make_label("Pat cursor", 17.0, true, [0.09, 0.09, 0.09], 0);
             let _: () = msg1(header_view, c"addSubview:", title_lbl);
 
             let tab_play_btn = make_pill_btn(ctrl, c"onStudioTab:", 0, "Play", 13.0, true);
@@ -1232,12 +1258,8 @@ impl StudioWindow {
             let _: () = msg1(root_view, c"addSubview:", play_container);
 
             let play_arena_view: Id = msg1(msg0::<Id>(arena_cls, c"alloc"), c"initWithFrame:", CGRect::new(0.0, 0.0, win_w, win_h - 180.0));
+            style_view(play_arena_view, [0.918, 0.918, 0.918, 1.0], 0.0, 0.0, [0.0; 4]);
             let _: () = msg1(play_container, c"addSubview:", play_arena_view);
-
-            let play_metal_view: Id = msg1(msg0::<Id>(pass_cls, c"alloc"), c"initWithFrame:", CGRect::new(0.0, 0.0, win_w, win_h - 180.0));
-            let play_surface = metal.create_surface(play_metal_view, win_w, win_h - 180.0, backing);
-            play_surface.set_opaque(true);
-            let _: () = msg1(play_arena_view, c"addSubview:", play_metal_view);
 
             // #vol Vertical Volume Pill Slider on left (40 x 230 matching site)
             let vol_view: Id = msg1(msg0::<Id>(vol_cls, c"alloc"), c"initWithFrame:", CGRect::new(26.0, 140.0, 40.0, 230.0));
@@ -1268,11 +1290,11 @@ impl StudioWindow {
             // Draggable meow.txt (+ copy & Finder context menu + Open/Get Info modal)
             let meow_x = (win_w as f32) - 108.0;
             let meow_y = 24.0f32;
-            let (meow_card_view, meow_name_lbl) = make_meow_doc_view(flipped_cls, meow_cls, "meow.txt");
+            let (meow_card_view, meow_badge, meow_name_lbl) = make_meow_doc_view(flipped_cls, meow_cls, "meow.txt");
             let _: () = msg1(meow_card_view, c"setFrame:", CGRect::new(meow_x as f64, meow_y as f64, 72.0, 82.0));
             let _: () = msg1(play_arena_view, c"addSubview:", meow_card_view);
 
-            let (meow_copy_view, _) = make_meow_doc_view(flipped_cls, meow_cls, "meow copy.txt");
+            let (meow_copy_view, meow_copy_badge, _) = make_meow_doc_view(flipped_cls, meow_cls, "meow copy.txt");
             let _: () = msg1(meow_copy_view, c"setHidden:", YES);
             let _: () = msg1(play_arena_view, c"addSubview:", meow_copy_view);
 
@@ -1312,6 +1334,12 @@ impl StudioWindow {
             }
             let _meow_modal_close = meow_modal_close;
             let _: () = msg1(play_arena_view, c"addSubview:", meow_modal_view);
+
+            // Add transparent Metal overlay last so cat paws render on top of meow.txt while passing hits through
+            let play_metal_view: Id = msg1(msg0::<Id>(pass_cls, c"alloc"), c"initWithFrame:", CGRect::new(0.0, 0.0, win_w, win_h - 180.0));
+            let play_surface = metal.create_surface(play_metal_view, win_w, win_h - 180.0, backing);
+            play_surface.set_opaque(false);
+            let _: () = msg1(play_arena_view, c"addSubview:", play_metal_view);
 
             // Bottom #moves dock: borderless transparent ground row with hover/amber oval halos
             let dock_bg: Id = msg1(msg0::<Id>(flipped_cls, c"alloc"), c"initWithFrame:", CGRect::new(20.0, win_h - 178.0, win_w - 40.0, 102.0));
@@ -1480,8 +1508,10 @@ impl StudioWindow {
                 vol_dragging: false,
                 vol_hover: false,
                 meow_card_view,
+                meow_badge,
                 meow_name_lbl,
                 meow_copy_view,
+                meow_copy_badge,
                 meow_modal_view,
                 meow_modal_title,
                 meow_modal_body,
@@ -1515,6 +1545,10 @@ impl StudioWindow {
                     x: meow_x,
                     y: meow_y,
                     dragging: false,
+                    drag_grabbed: false,
+                    drag_start_ms: 0.0,
+                    drag_is_copy: false,
+                    selected: false,
                     drag_off_x: 0.0,
                     drag_off_y: 0.0,
                     moved_px: 0.0,
@@ -1594,6 +1628,10 @@ impl StudioWindow {
         }
     }
 
+    pub fn tab(&self) -> StudioTab {
+        self.tab
+    }
+
     pub fn wants_play_dot(&self) -> bool {
         self.visible
             && self.tab == StudioTab::Play
@@ -1605,17 +1643,36 @@ impl StudioWindow {
         unsafe {
             if hide {
                 if !self.cocoa_cursor_hidden {
-                    let _: () = msg0(self.window, c"disableCursorRects");
-                    let _: () = msg0(cls(c"NSCursor"), c"hide");
                     self.cocoa_cursor_hidden = true;
+                    let _: () = msg1(self.window, c"invalidateCursorRectsForView:", self.play_container);
                 }
                 if !self.empty_cursor.is_null() {
                     let _: () = msg0(self.empty_cursor, c"set");
                 }
             } else if self.cocoa_cursor_hidden {
-                let _: () = msg0(cls(c"NSCursor"), c"unhide");
-                let _: () = msg0(self.window, c"enableCursorRects");
                 self.cocoa_cursor_hidden = false;
+                let _: () = msg1(self.window, c"invalidateCursorRectsForView:", self.play_container);
+                let arrow: Id = msg0(cls(c"NSCursor"), c"arrowCursor");
+                if !arrow.is_null() {
+                    let _: () = msg0(arrow, c"set");
+                }
+            }
+        }
+    }
+
+    fn refresh_meow_selection(&self) {
+        unsafe {
+            let sel_main = self.meow_card.selected && !self.meow_card.drag_is_copy;
+            let sel_copy = self.meow_card.selected && self.meow_card.drag_is_copy;
+            if sel_main {
+                style_view(self.meow_badge, [0.90, 0.94, 0.99, 1.0], 7.0, 1.5, [0.22, 0.50, 0.94, 1.0]);
+            } else {
+                style_view(self.meow_badge, [0.985, 0.985, 0.975, 1.0], 7.0, 1.0, [0.80, 0.80, 0.78, 1.0]);
+            }
+            if sel_copy {
+                style_view(self.meow_copy_badge, [0.90, 0.94, 0.99, 1.0], 7.0, 1.5, [0.22, 0.50, 0.94, 1.0]);
+            } else {
+                style_view(self.meow_copy_badge, [0.985, 0.985, 0.975, 1.0], 7.0, 1.0, [0.80, 0.80, 0.78, 1.0]);
             }
         }
     }
@@ -1673,29 +1730,30 @@ impl StudioWindow {
 
     pub fn desired_hz(&self) -> f64 {
         if !self.visible {
-            return 12.0;
+            return 15.0;
         }
         match self.tab {
             StudioTab::SpriteSheet => {
-                if self.sheet_playing || self.turntable_dirty { 60.0 } else { 10.0 }
+                if self.sheet_playing || self.turntable_dirty { 120.0 } else { 15.0 }
             }
             StudioTab::Play => {
                 let yarn_moving = self.play_yarn_held || self.play_yarn.vx.hypot(self.play_yarn.vz) > 4.0 || self.play_yarn.y > 0.5;
                 let dock_anim = self.dock_hover_idx.is_some() || self.play_demo.active_btn.is_some();
-                let recent_in = unsafe { (CACurrentMediaTime() * 1000.0 - self.play_input_ms) < 260.0 };
+                let recent_in = unsafe { (CACurrentMediaTime() * 1000.0 - self.play_input_ms) < 500.0 };
                 if self.play_demo.mode != 0
                     || dock_anim
                     || recent_in
                     || yarn_moving
+                    || self.meow_card.dragging
                     || self.play_ripple.is_some()
-                    || self.play_away > 1.5
+                    || self.play_away > 1.0
                 {
-                    60.0
+                    120.0
                 } else {
                     match self.play_state {
-                        PetState::Sleep => 12.0,
-                        PetState::Idle | PetState::Sit => 20.0,
-                        _ => 60.0,
+                        PetState::Sleep => 15.0,
+                        PetState::Idle | PetState::Sit => 30.0,
+                        _ => 120.0,
                     }
                 }
             }
@@ -1733,24 +1791,111 @@ impl StudioWindow {
         }
     }
 
-    pub fn is_cursor_inside(&mut self, gx_cocoa: f64, gy_cocoa: f64) -> bool {
+    pub fn is_cursor_inside(&mut self, gx_cocoa: f64, gy_cocoa: f64, prim_h: f64) -> bool {
         if !self.visible {
             self.pointer_inside = false;
             self.play_inside = false;
             return false;
         }
         unsafe {
+            let is_vis: i8 = msg0(self.window, c"isVisible");
+            let is_mini: i8 = msg0(self.window, c"isMiniaturized");
+            if is_vis == 0 || is_mini != 0 {
+                self.pointer_inside = false;
+                self.play_inside = false;
+                return false;
+            }
             let wf: CGRect = msg0(self.window, c"frame");
-            let inside = gx_cocoa >= wf.origin.x
+            let in_rect = gx_cocoa >= wf.origin.x
                 && gx_cocoa <= wf.origin.x + wf.size.width
                 && gy_cocoa >= wf.origin.y
                 && gy_cocoa <= wf.origin.y + wf.size.height;
-            self.pointer_inside = inside;
+            if !in_rect {
+                self.pointer_inside = false;
+                self.play_inside = false;
+                return false;
+            }
+
+            let mut unoccluded = true;
+            let win_num: isize = msg0(self.window, c"windowNumber");
+            let my_pid = std::process::id() as i64;
+            let gx_cg = gx_cocoa;
+            let gy_cg = prim_h - gy_cocoa;
+            let arr = CGWindowListCopyWindowInfo(1 | 16, 0);
+            if !arr.is_null() {
+                let count = CFArrayGetCount(arr);
+                let mut found_self = false;
+                for i in 0..count {
+                    let dict = CFArrayGetValueAtIndex(arr, i);
+                    if dict.is_null() {
+                        continue;
+                    }
+                    let alpha_ref = CFDictionaryGetValue(dict, kCGWindowAlpha);
+                    if !alpha_ref.is_null() {
+                        let mut alpha = 1.0f64;
+                        if CFNumberGetValue(alpha_ref, 6, &mut alpha as *mut f64 as *mut c_void) != 0
+                            && alpha <= 0.01
+                        {
+                            continue;
+                        }
+                    }
+                    let bounds_ref = CFDictionaryGetValue(dict, kCGWindowBounds);
+                    if bounds_ref.is_null() {
+                        continue;
+                    }
+                    let mut b = CGRect::default();
+                    if CGRectMakeWithDictionaryRepresentation(bounds_ref, &mut b) == 0 {
+                        continue;
+                    }
+                    if gx_cg < b.origin.x
+                        || gx_cg > b.origin.x + b.size.width
+                        || gy_cg < b.origin.y
+                        || gy_cg > b.origin.y + b.size.height
+                    {
+                        continue;
+                    }
+                    let pid_ref = CFDictionaryGetValue(dict, kCGWindowOwnerPID);
+                    let mut pid = 0i64;
+                    if !pid_ref.is_null() {
+                        let _ = CFNumberGetValue(pid_ref, 4, &mut pid as *mut i64 as *mut c_void);
+                    }
+                    if pid == my_pid {
+                        let num_ref = CFDictionaryGetValue(dict, kCGWindowNumber);
+                        let mut num = 0i64;
+                        if !num_ref.is_null() {
+                            let _ = CFNumberGetValue(num_ref, 4, &mut num as *mut i64 as *mut c_void);
+                        }
+                        if num == win_num as i64 {
+                            found_self = true;
+                            break;
+                        }
+                        continue;
+                    } else if pid > 0 {
+                        // Skip system chrome layers (1..=25) such as Dock's full-screen layer-20 container,
+                        // Menubar (24), and Notch overlays (25) so they don't falsely mark Studio occluded.
+                        let layer_ref = CFDictionaryGetValue(dict, kCGWindowLayer);
+                        let mut w_layer = 0i64;
+                        if !layer_ref.is_null() {
+                            let _ = CFNumberGetValue(layer_ref, 4, &mut w_layer as *mut i64 as *mut c_void);
+                        }
+                        if w_layer == 0 || w_layer > 25 {
+                            unoccluded = false;
+                            break;
+                        }
+                    }
+                }
+                CFRelease(arr);
+                if !found_self {
+                    unoccluded = false;
+                }
+            }
+
+            self.pointer_inside = unoccluded;
             let cv: Id = msg0(self.window, c"contentView");
             let cf: CGRect = msg0(cv, c"bounds");
             let top_in_win = (wf.origin.y + cf.size.height) - gy_cocoa;
-            self.play_inside = inside && self.tab == StudioTab::Play && top_in_win >= 66.0;
-            inside
+            self.play_inside = unoccluded && self.tab == StudioTab::Play && top_in_win >= 66.0;
+            unoccluded
         }
     }
 
@@ -1765,7 +1910,7 @@ impl StudioWindow {
                 set_label_text(self.meow_modal_title, name, 13.0, true, [0.09, 0.09, 0.09], 0);
                 set_label_text(
                     self.meow_modal_body,
-                    "meow.\nmeow meow meow...\npurr ~ (cat cursor note)",
+                    "meow.\nmeow meow meow...\npurr ~ (pat cursor note)",
                     12.5,
                     false,
                     [0.20, 0.20, 0.20],
@@ -2123,9 +2268,9 @@ impl StudioWindow {
         self.turntable_dirty = true;
         unsafe {
             let _: () = msg1(self.header_view, c"setFrame:", CGRect::new(0.0, 0.0, w, 66.0));
-            let _: () = msg1(self.title_lbl, c"setFrame:", CGRect::new(56.0, 21.0, 112.0, 24.0));
-            let _: () = msg1(self.tab_play_btn, c"setFrame:", CGRect::new(172.0, 17.0, 68.0, 32.0));
-            let _: () = msg1(self.tab_sheet_btn, c"setFrame:", CGRect::new(246.0, 17.0, 108.0, 32.0));
+            let _: () = msg1(self.title_lbl, c"setFrame:", CGRect::new(56.0, 21.0, 124.0, 24.0));
+            let _: () = msg1(self.tab_play_btn, c"setFrame:", CGRect::new(184.0, 17.0, 68.0, 32.0));
+            let _: () = msg1(self.tab_sheet_btn, c"setFrame:", CGRect::new(258.0, 17.0, 108.0, 32.0));
 
             let right = w - 18.0;
             let _: () = msg1(self.sound_btn, c"setFrame:", CGRect::new(right - 36.0, 17.0, 36.0, 32.0));
@@ -2134,7 +2279,7 @@ impl StudioWindow {
             let _: () = msg1(self.scroll_unlock_btn, c"setFrame:", CGRect::new(right - 376.0, 17.0, 104.0, 32.0));
 
             let avatars_end = if self.listen_ok { right - 278.0 } else { right - 386.0 };
-            let mut ax = (avatars_end - 7.0 * 42.0).max(366.0);
+            let mut ax = (avatars_end - 7.0 * 42.0).max(374.0);
             for &b in &self.pet_avatar_btns {
                 let _: () = msg1(b, c"setFrame:", CGRect::new(ax, 14.0, 38.0, 38.0));
                 ax += 42.0;
@@ -2249,6 +2394,19 @@ impl StudioWindow {
         }
         match self.tab {
             StudioTab::Play => {
+                if self.meow_card.dragging
+                    && !self.meow_card.drag_grabbed
+                    && (now_ms - self.meow_card.drag_start_ms) >= 220.0
+                {
+                    self.meow_card.drag_grabbed = true;
+                    let (cx, cy) = if self.meow_card.drag_is_copy {
+                        (self.meow_card.copy_x, self.meow_card.copy_y)
+                    } else {
+                        (self.meow_card.x, self.meow_card.y)
+                    };
+                    self.play_ctrl.pointer_move(cx + 36.0, cy + 44.0, now_ms);
+                    self.play_ctrl.grab(14.0, 0.0, None);
+                }
                 if self.play_demo.timer > 0.0 {
                     self.play_demo.timer -= dt;
                     let aw = self.play_surface.width_pt as f32;
@@ -2384,7 +2542,7 @@ impl StudioWindow {
                 let yrect = yarn_tight_rect(&yu, vw, vh);
                 metal.render_scene(
                     &mut self.play_surface,
-                    [0.918, 0.918, 0.918, 1.0],
+                    [0.0, 0.0, 0.0, 0.0],
                     &[(&yu, yrect)],
                     &[(&self.gpu_frame, prect)],
                     dot.as_ref(),

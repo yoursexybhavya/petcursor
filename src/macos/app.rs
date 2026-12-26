@@ -9,9 +9,9 @@ use crate::macos::objc::{
     msg1, msg2, msg3, msg4, ns_string, objc_allocateClassPair, objc_registerClassPair, sel,
     AXIsProcessTrusted, AXIsProcessTrustedWithOptions, AutoreleasePool, BlockDescriptor,
     CACurrentMediaTime, CFMachPortCreateRunLoopSource, CFMachPortInvalidate, CFRelease,
-    CFRunLoopAddSource, CFRunLoopGetMain, CGDisplayHideCursor,
-    CGDisplayShowCursor, CGEventCreate, CGEventGetDoubleValueField, CGEventGetFlags,
-    CGEventGetIntegerValueField, CGEventGetLocation, CGEventRef, CGEventSourceButtonState,
+    CFRunLoopAddSource, CFRunLoopGetMain, CGDisplayHideCursor, CGDisplayShowCursor, CGEventCreate,
+    CGEventGetDoubleValueField, CGEventGetFlags, CGEventGetIntegerValueField, CGEventGetLocation,
+    CGEventRef, CGEventSourceButtonState,
     CGEventSourceCounterForEventType, CGEventSourceFlagsState, CGEventTapCreate, CGEventTapEnable,
     CGMainDisplayID, CGPoint, CGPreflightListenEventAccess, CGRect, CGRequestListenEventAccess,
     CGSMainConnectionID, CGSSetConnectionProperty, CGSize, CGWindowLevelForKey, Class,
@@ -100,6 +100,17 @@ impl Prefs {
             PathBuf::from(home)
                 .join("Library")
                 .join("Application Support")
+                .join("PatCursor")
+                .join("prefs.ini"),
+        )
+    }
+
+    fn legacy_path() -> Option<PathBuf> {
+        let home = std::env::var_os("HOME")?;
+        Some(
+            PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
                 .join("CatCursor")
                 .join("prefs.ini"),
         )
@@ -108,7 +119,13 @@ impl Prefs {
     fn load() -> Self {
         let mut p = Self::default();
         let Some(path) = Self::path() else { return p };
-        let Ok(txt) = fs::read_to_string(path) else { return p };
+        let (txt, migrated) = if let Ok(s) = fs::read_to_string(&path) {
+            (s, false)
+        } else if let Some(old) = Self::legacy_path().and_then(|lp| fs::read_to_string(lp).ok()) {
+            (old, true)
+        } else {
+            return p;
+        };
         if !txt.lines().any(|l| l.trim() == "v=4") {
             return p;
         }
@@ -140,6 +157,9 @@ impl Prefs {
                 _ => {}
             }
         }
+        if migrated {
+            p.save();
+        }
         p
     }
 
@@ -167,15 +187,28 @@ struct CursorGuard {
     hidden: bool,
     hide_count: u32,
     bg_set: bool,
+    front_pid: i32,
+    last_refresh_ms: f64,
 }
 
 impl CursorGuard {
     fn new() -> Self {
-        Self { hidden: false, hide_count: 0, bg_set: false }
+        Self { hidden: false, hide_count: 0, bg_set: false, front_pid: -1, last_refresh_ms: -1e9 }
     }
 
-    fn maintain_hidden(&mut self, hide: bool) {
+    unsafe fn current_front_pid() -> i32 {
+        let ws: Id = msg0(cls(c"NSWorkspace"), c"sharedWorkspace");
+        let app: Id = msg0(ws, c"frontmostApplication");
+        if app.is_null() {
+            -1
+        } else {
+            msg0(app, c"processIdentifier")
+        }
+    }
+
+    fn maintain_hidden(&mut self, hide: bool, now_ms: f64) {
         unsafe {
+            let did = CGMainDisplayID();
             if hide {
                 if !self.bg_set {
                     let key = cf_str("SetsCursorInBackground");
@@ -184,17 +217,28 @@ impl CursorGuard {
                     CFRelease(key);
                     self.bg_set = true;
                 }
+                let cur_front = Self::current_front_pid();
                 if !self.hidden {
-                    CGDisplayHideCursor(CGMainDisplayID());
+                    CGDisplayHideCursor(did);
                     self.hide_count = 1;
                     self.hidden = true;
+                    self.front_pid = cur_front;
+                    self.last_refresh_ms = now_ms;
+                } else if cur_front != self.front_pid || (now_ms - self.last_refresh_ms) >= 100.0 {
+                    // Balanced Show+Hide re-asserts hiding if the foreground app/Dock/Menubar changed cursor shape
+                    // without ever inflating WindowServer's internal hide depth above 1.
+                    CGDisplayShowCursor(did);
+                    CGDisplayHideCursor(did);
+                    self.front_pid = cur_front;
+                    self.last_refresh_ms = now_ms;
                 }
             } else if self.hidden || self.hide_count > 0 {
                 while self.hide_count > 0 {
-                    CGDisplayShowCursor(CGMainDisplayID());
+                    CGDisplayShowCursor(did);
                     self.hide_count -= 1;
                 }
                 self.hidden = false;
+                self.front_pid = -1;
             }
         }
     }
@@ -202,7 +246,7 @@ impl CursorGuard {
 
 impl Drop for CursorGuard {
     fn drop(&mut self) {
-        self.maintain_hidden(false);
+        self.maintain_hidden(false, 0.0);
     }
 }
 
@@ -277,6 +321,9 @@ pub struct AppState {
     prev_btns: [bool; 3],
     prev_ev_counts: [u32; 4],
     last_tap_ev_ms: [f64; 4],
+    last_press_ms: [f64; 3],
+    idle_drag_cc: isize,
+    desktop_file_drag: bool,
     dot_pressed: bool,
     max_fps: f64,
 }
@@ -337,15 +384,23 @@ impl AppState {
         }
     }
 
-    fn sync_cursor_visibility(&mut self) {
+    fn should_show_dot(&self) -> bool {
         let should_hide_overlay = self.paused || self.inside_studio;
         let studio_play_dot = self.inside_studio && self.studio.wants_play_dot();
-        let hide_desktop_arrow = self.prefs.cursor_replace && !should_hide_overlay && !self.menu_open;
-        self.cursor.maintain_hidden(hide_desktop_arrow);
-        self.studio.set_play_cursor_hidden(studio_play_dot);
+        let hide_desktop_arrow = self.prefs.cursor_replace && !should_hide_overlay;
+        (hide_desktop_arrow || studio_play_dot) && !self.menu_open
+    }
+
+    fn sync_cursor_visibility(&mut self, allow_show_panels: bool, now_ms: f64) {
+        let should_hide_overlay = self.paused || self.inside_studio;
+        let studio_play_dot = self.inside_studio && self.studio.wants_play_dot();
+        let hide_desktop_arrow = self.prefs.cursor_replace && !should_hide_overlay;
+        let hide_cursor = (hide_desktop_arrow || studio_play_dot) && !self.menu_open;
+        self.cursor.maintain_hidden(hide_cursor, now_ms);
+        self.studio.set_play_cursor_hidden(studio_play_dot && !self.menu_open);
 
         // Show #dot across the desktop (whenever Cursor: Dot is enabled) AND across the Studio Play workspace
-        let show_dot = hide_desktop_arrow || studio_play_dot;
+        let show_dot = hide_cursor;
 
         unsafe {
             if should_hide_overlay {
@@ -358,13 +413,10 @@ impl AppState {
                     let _: () = msg1(self.yarn_panel, c"orderOut:", NIL);
                 }
                 let _: () = msg1(self.yarn_hit_panel, c"orderOut:", NIL);
-            } else {
+            } else if allow_show_panels {
                 if !self.overlay_visible {
                     self.overlay_visible = true;
                     let _: () = msg1(self.pet_panel, c"orderFrontRegardless", NIL);
-                    if show_dot {
-                        let _: () = msg1(self.dot_panel, c"orderFrontRegardless", NIL);
-                    }
                 }
                 if self.prefs.yarn {
                     if !self.yarn_visible {
@@ -379,16 +431,18 @@ impl AppState {
                     }
                     let _: () = msg1(self.yarn_hit_panel, c"orderOut:", NIL);
                 }
+            } else if !self.prefs.yarn && self.yarn_visible {
+                self.yarn_visible = false;
+                let _: () = msg1(self.yarn_panel, c"orderOut:", NIL);
+                let _: () = msg1(self.yarn_hit_panel, c"orderOut:", NIL);
             }
 
-            if show_dot {
-                if !self.dot_visible {
-                    self.dot_visible = true;
-                    let _: () = msg1(self.dot_panel, c"orderFrontRegardless", NIL);
-                }
-            } else if self.dot_visible {
+            if !show_dot && self.dot_visible {
                 self.dot_visible = false;
                 let _: () = msg1(self.dot_panel, c"orderOut:", NIL);
+            } else if show_dot && allow_show_panels && !self.dot_visible {
+                self.dot_visible = true;
+                let _: () = msg1(self.dot_panel, c"orderFrontRegardless", NIL);
             }
         }
     }
@@ -424,13 +478,13 @@ impl AppState {
             StudioCommand::None => {}
             StudioCommand::ToggleDesktopPause => {
                 self.paused = !self.paused;
-                self.sync_cursor_visibility();
+                self.sync_cursor_visibility(true, unsafe { CACurrentMediaTime() * 1000.0 });
                 self.rebuild_menu();
             }
             StudioCommand::ToggleDesktopReplace => {
                 self.prefs.cursor_replace = !self.prefs.cursor_replace;
                 self.prefs.save();
-                self.sync_cursor_visibility();
+                self.sync_cursor_visibility(true, unsafe { CACurrentMediaTime() * 1000.0 });
                 self.rebuild_menu();
             }
             StudioCommand::ToggleSound => {
@@ -512,9 +566,11 @@ impl AppState {
                 }
             }
             let prim_h = Self::primary_screen_height();
-            self.inside_studio = self
-                .studio
-                .is_cursor_inside(self.last_poll_pos.0 as f64, prim_h - self.last_poll_pos.1 as f64);
+            self.inside_studio = self.studio.is_cursor_inside(
+                self.last_poll_pos.0 as f64,
+                prim_h - self.last_poll_pos.1 as f64,
+                prim_h,
+            );
             if self.inside_studio {
                 self.studio.sync_pointer_from_screen(
                     self.last_poll_pos.0 as f64,
@@ -524,7 +580,7 @@ impl AppState {
             }
 
             // Poll both instantaneous button state and OS HID event counters (no Accessibility needed)
-            // so even sub-tick trackpad clicks and global scrolls across every app trigger reliably.
+            // so even sub-tick trackpad clicks across every app trigger reliably without double-firing.
             let b0 = CGEventSourceButtonState(0, 0) != 0 || CGEventSourceButtonState(1, 0) != 0;
             let b1 = CGEventSourceButtonState(0, 1) != 0 || CGEventSourceButtonState(1, 1) != 0;
             let b2 = CGEventSourceButtonState(0, 2) != 0 || CGEventSourceButtonState(1, 2) != 0;
@@ -532,6 +588,36 @@ impl AppState {
             self.dot_pressed = b0 || b1 || b2;
             if self.dot_pressed {
                 self.last_input_ms = now_ms;
+            }
+
+            // Detect real Finder/Desktop file drags via NSDragPboard ("Apple CFPasteboard drag")
+            let drag_pb: Id = msg1(
+                cls(c"NSPasteboard"),
+                c"pasteboardWithName:",
+                ns_string("Apple CFPasteboard drag"),
+            );
+            let cur_cc: isize = if !drag_pb.is_null() {
+                msg0(drag_pb, c"changeCount")
+            } else {
+                self.idle_drag_cc
+            };
+            if !b0 || self.inside_studio || self.paused || self.menu_open || self.yarn_held {
+                if !b0 {
+                    self.idle_drag_cc = cur_cc;
+                }
+                if self.desktop_file_drag {
+                    self.desktop_file_drag = false;
+                    self.controller.drop();
+                }
+            } else if !self.desktop_file_drag && cur_cc != self.idle_drag_cc && !drag_pb.is_null() {
+                let types: Id = msg0(drag_pb, c"types");
+                let has_file = !types.is_null()
+                    && (msg1::<Id, i8>(types, c"containsObject:", ns_string("public.file-url")) != 0
+                        || msg1::<Id, i8>(types, c"containsObject:", ns_string("NSFilenamesPboardType")) != 0);
+                if has_file {
+                    self.desktop_file_drag = true;
+                    self.controller.grab(14.0, 0.0, None);
+                }
             }
 
             let c_l = CGEventSourceCounterForEventType(0, 1);
@@ -543,24 +629,31 @@ impl AppState {
             if !self.inside_studio && !self.paused && !self.menu_open {
                 let (lx, ly) = self.last_poll_pos;
                 let tap_fresh = |slot: usize| (now_ms - self.last_tap_ev_ms[slot]) <= 45.0;
-                if (c_l != self.prev_ev_counts[0] || (next_btns[0] && !self.prev_btns[0]))
-                    && !tap_fresh(0)
-                    && !self.yarn_held
-                    && !self.last_yarn_hover
-                {
+                let fire_l = !tap_fresh(0)
+                    && (now_ms - self.last_press_ms[0]) > 80.0
+                    && (c_l != self.prev_ev_counts[0]
+                        || (!self.tap_verified && c_l == self.prev_ev_counts[0] && next_btns[0] && !self.prev_btns[0]));
+                if fire_l && !self.yarn_held && !self.last_yarn_hover {
+                    self.last_press_ms[0] = now_ms;
                     self.controller.press(if ctrl { SwatSide::Right } else { SwatSide::Left }, lx, ly, now_ms);
                     self.last_input_ms = now_ms;
                 }
-                if (c_r != self.prev_ev_counts[1] || (next_btns[1] && !self.prev_btns[1])) && !tap_fresh(1) {
+                let fire_r = !tap_fresh(1)
+                    && (now_ms - self.last_press_ms[1]) > 80.0
+                    && (c_r != self.prev_ev_counts[1]
+                        || (!self.tap_verified && c_r == self.prev_ev_counts[1] && next_btns[1] && !self.prev_btns[1]));
+                if fire_r {
+                    self.last_press_ms[1] = now_ms;
                     self.controller.press(SwatSide::Right, lx, ly, now_ms);
                     self.last_input_ms = now_ms;
                 }
-                if (c_m != self.prev_ev_counts[2] || (next_btns[2] && !self.prev_btns[2])) && !tap_fresh(2) {
+                let fire_m = !tap_fresh(2)
+                    && (now_ms - self.last_press_ms[2]) > 80.0
+                    && (c_m != self.prev_ev_counts[2]
+                        || (!self.tap_verified && c_m == self.prev_ev_counts[2] && next_btns[2] && !self.prev_btns[2]));
+                if fire_m {
+                    self.last_press_ms[2] = now_ms;
                     self.controller.press(SwatSide::Both, lx, ly, now_ms);
-                    self.last_input_ms = now_ms;
-                }
-                if c_s != self.prev_ev_counts[3] && !tap_fresh(3) {
-                    self.controller.scroll(0.0, -90.0, now_ms);
                     self.last_input_ms = now_ms;
                 }
             }
@@ -569,8 +662,8 @@ impl AppState {
         }
     }
 
-    fn update_dot_panel(&mut self, hx: f32, hy: f32, prim_h: f64) {
-        if !self.dot_visible {
+    fn update_dot_panel(&mut self, hx: f32, hy: f32, prim_h: f64, show_dot: bool) {
+        if !show_dot {
             return;
         }
         let origin_x = (hx as f64 - DOT_PANEL_SIZE * 0.5).round();
@@ -601,7 +694,7 @@ impl AppState {
     fn tick(&mut self) {
         let _pool = AutoreleasePool::new();
         if SIGNAL_EXIT.load(Ordering::SeqCst) {
-            self.cursor.maintain_hidden(false);
+            self.cursor.maintain_hidden(false, 0.0);
             unsafe {
                 let app: Id = msg0(cls(c"NSApplication"), c"sharedApplication");
                 let _: () = msg1(app, c"terminate:", NIL);
@@ -690,14 +783,15 @@ impl AppState {
             }
         }
 
-        self.sync_cursor_visibility();
+        self.sync_cursor_visibility(false, now_ms);
+        let show_dot = self.should_show_dot();
 
         // Update Studio Window when visible (and keep live #dot updated above Play views)
         if self.studio.visible {
             self.studio.tick(dt, now_ms, &self.metal, &mut self.audio);
             if self.inside_studio && self.studio.wants_play_dot() {
                 let prim_h = Self::primary_screen_height();
-                self.update_dot_panel(self.last_poll_pos.0, self.last_poll_pos.1, prim_h);
+                self.update_dot_panel(self.last_poll_pos.0, self.last_poll_pos.1, prim_h, show_dot);
             }
         }
 
@@ -943,26 +1037,24 @@ impl AppState {
                 }
             }
 
-            self.update_dot_panel(out.hotspot_x, out.hotspot_y, prim_h);
+            self.update_dot_panel(out.hotspot_x, out.hotspot_y, prim_h, show_dot);
         }
 
-        // Low-overhead adaptive frame pacing: instantaneous 60 FPS on input/clicks/drag, calm at idle
-        let input_active = (now_ms - self.last_input_ms) < 260.0 || self.dot_pressed;
+        self.sync_cursor_visibility(true, now_ms);
+
+        // Adaptive frame pacing: full display rate (60–120 Hz) during motion/active states, 30 Hz settled Idle/Sit, 15 Hz Sleep
+        let input_active = (now_ms - self.last_input_ms) < 500.0 || self.dot_pressed;
+        let yarn_moving = self.yarn_held
+            || (self.prefs.yarn && (self.yarn.vx.hypot(self.yarn.vz) > 4.0 || self.yarn.y > 0.5));
         let desktop_hz = if self.paused || self.inside_studio {
-            if self.inside_studio { 12.0 } else { 10.0 }
-        } else if input_active {
-            60.0
+            if self.inside_studio { 15.0 } else { 10.0 }
+        } else if input_active || desktop_away > 1.0 || self.ripples.is_some() || yarn_moving {
+            self.max_fps
         } else {
             match desktop_state {
-                PetState::Sleep => 12.0,
-                PetState::Idle | PetState::Sit => {
-                    if desktop_away > 2.0 || self.yarn_held || self.prefs.yarn && self.yarn.vx.hypot(self.yarn.vz) > 4.0 {
-                        60.0
-                    } else {
-                        20.0
-                    }
-                }
-                _ => 60.0,
+                PetState::Sleep => 15.0,
+                PetState::Idle | PetState::Sit => 30.0,
+                _ => self.max_fps,
             }
         };
         let target_hz = if self.studio.visible {
@@ -1001,7 +1093,7 @@ impl AppState {
                 item
             };
 
-            add_item(self.menu, "Open Cat Cursor Window", Some(c"onOpenStudio:"), 0, false, "");
+            add_item(self.menu, "Open Pat cursor Window", Some(c"onOpenStudio:"), 0, false, "");
             if !self.listen_access_ok {
                 add_item(
                     self.menu,
@@ -1088,7 +1180,7 @@ impl AppState {
             let _: () = msg0(snd_sub, c"release");
 
             let _: () = msg1(self.menu, c"addItem:", msg0::<Id>(cls(c"NSMenuItem"), c"separatorItem"));
-            add_item(self.menu, "Quit CatCursor", Some(c"onQuit:"), 0, false, "q");
+            add_item(self.menu, "Quit Pat cursor", Some(c"onQuit:"), 0, false, "q");
         }
     }
 }
@@ -1108,14 +1200,14 @@ unsafe fn dispatch_scroll_event(ev: Id, is_global: bool) {
     let precise: i8 = msg0(ev, c"hasPreciseScrollingDeltas");
     let dx: f64 = msg0(ev, c"scrollingDeltaX");
     let dy: f64 = msg0(ev, c"scrollingDeltaY");
-    let mul = if precise != 0 { 2.8 } else { 28.0 };
+    let mul = if precise != 0 { 1.5 } else { 18.0 };
     let sx = (-dx * mul) as f32;
     let sy = (-dy * mul) as f32;
     let now_ms = CACurrentMediaTime() * 1000.0;
     with_state(|st| {
         st.last_input_ms = now_ms;
         if st.studio.visible && st.studio.pointer_inside {
-            if !is_global {
+            if !is_global && st.studio.tab() == StudioTab::SpriteSheet {
                 st.studio.on_scroll(sx, sy, now_ms);
             }
         } else if !st.paused && !st.inside_studio && (!is_global || !st.tap_verified) {
@@ -1174,13 +1266,13 @@ unsafe extern "C" fn event_tap_cb(
             match CGEventGetIntegerValueField(event, 9) {
                 8 => {
                     st.paused = !st.paused;
-                    st.sync_cursor_visibility();
+                    st.sync_cursor_visibility(true, now_ms);
                     st.rebuild_menu();
                 }
                 46 => {
                     st.prefs.cursor_replace = !st.prefs.cursor_replace;
                     st.prefs.save();
-                    st.sync_cursor_visibility();
+                    st.sync_cursor_visibility(true, now_ms);
                     st.rebuild_menu();
                 }
                 16 => {
@@ -1189,7 +1281,7 @@ unsafe extern "C" fn event_tap_cb(
                         st.sync_yarn_bounds(true);
                     }
                     st.prefs.save();
-                    st.sync_cursor_visibility();
+                    st.sync_cursor_visibility(true, now_ms);
                     st.rebuild_menu();
                 }
                 _ => {}
@@ -1232,12 +1324,18 @@ unsafe extern "C" fn event_tap_cb(
         5 | 6 | 7 | 27 => {
             st.last_input_ms = now_ms;
             st.controller.pointer_move(x, y, now_ms);
+            let now_s = CACurrentMediaTime();
+            if !st.timer.is_null() && now_s - st.last_tick_s >= 1.0 / st.max_fps.max(60.0) {
+                CFRunLoopTimerSetNextFireDate(st.timer, CFAbsoluteTimeGetCurrent());
+            }
         }
         1 => {
             st.tap_verified = true;
             st.last_input_ms = now_ms;
+            st.prev_btns[0] = true;
             st.prev_ev_counts[0] = CGEventSourceCounterForEventType(0, 1);
             st.last_tap_ev_ms[0] = now_ms;
+            st.last_press_ms[0] = now_ms;
             let ctrl = (CGEventGetFlags(event) & 0x0004_0000) != 0;
             if !st.yarn_held {
                 st.controller.press(if ctrl { SwatSide::Right } else { SwatSide::Left }, x, y, now_ms);
@@ -1249,8 +1347,10 @@ unsafe extern "C" fn event_tap_cb(
         3 => {
             st.tap_verified = true;
             st.last_input_ms = now_ms;
+            st.prev_btns[1] = true;
             st.prev_ev_counts[1] = CGEventSourceCounterForEventType(0, 3);
             st.last_tap_ev_ms[1] = now_ms;
+            st.last_press_ms[1] = now_ms;
             st.controller.press(SwatSide::Right, x, y, now_ms);
             if !st.timer.is_null() {
                 CFRunLoopTimerSetNextFireDate(st.timer, CFAbsoluteTimeGetCurrent());
@@ -1259,8 +1359,10 @@ unsafe extern "C" fn event_tap_cb(
         25 => {
             st.tap_verified = true;
             st.last_input_ms = now_ms;
+            st.prev_btns[2] = true;
             st.prev_ev_counts[2] = CGEventSourceCounterForEventType(0, 25);
             st.last_tap_ev_ms[2] = now_ms;
+            st.last_press_ms[2] = now_ms;
             if CGEventGetIntegerValueField(event, 3) == 2 {
                 st.controller.press(SwatSide::Both, x, y, now_ms);
             }
@@ -1274,7 +1376,7 @@ unsafe extern "C" fn event_tap_cb(
             st.prev_ev_counts[3] = CGEventSourceCounterForEventType(0, 22);
             st.last_tap_ev_ms[3] = now_ms;
             let continuous = CGEventGetIntegerValueField(event, 88) != 0;
-            let mul = if continuous { 2.8 } else { 28.0 };
+            let mul = if continuous { 1.5 } else { 18.0 };
             let dy = CGEventGetDoubleValueField(event, 96) as f32 * mul;
             let dx = CGEventGetDoubleValueField(event, 97) as f32 * mul;
             st.controller.scroll(-dx, -dy, now_ms);
@@ -1308,7 +1410,7 @@ extern "C" fn menu_will_open(_self: Id, _sel: *mut c_void, _menu: Id) {
     unsafe {
         with_state(|st| {
             st.menu_open = true;
-            st.sync_cursor_visibility();
+            st.sync_cursor_visibility(true, CACurrentMediaTime() * 1000.0);
             st.rebuild_menu();
         });
     }
@@ -1318,7 +1420,7 @@ extern "C" fn menu_did_close(_self: Id, _sel: *mut c_void, _menu: Id) {
     unsafe {
         with_state(|st| {
             st.menu_open = false;
-            st.sync_cursor_visibility();
+            st.sync_cursor_visibility(true, CACurrentMediaTime() * 1000.0);
         });
     }
 }
@@ -1343,7 +1445,7 @@ extern "C" fn on_toggle_pause(_self: Id, _sel: *mut c_void, _sender: Id) {
     unsafe {
         with_state(|st| {
             st.paused = !st.paused;
-            st.sync_cursor_visibility();
+            st.sync_cursor_visibility(true, CACurrentMediaTime() * 1000.0);
             st.rebuild_menu();
         });
     }
@@ -1354,7 +1456,7 @@ extern "C" fn on_toggle_cursor_replace(_self: Id, _sel: *mut c_void, _sender: Id
         with_state(|st| {
             st.prefs.cursor_replace = !st.prefs.cursor_replace;
             st.prefs.save();
-            st.sync_cursor_visibility();
+            st.sync_cursor_visibility(true, CACurrentMediaTime() * 1000.0);
             st.rebuild_menu();
         });
     }
@@ -1368,7 +1470,7 @@ extern "C" fn on_toggle_yarn(_self: Id, _sel: *mut c_void, _sender: Id) {
                 st.sync_yarn_bounds(true);
             }
             st.prefs.save();
-            st.sync_cursor_visibility();
+            st.sync_cursor_visibility(true, CACurrentMediaTime() * 1000.0);
             st.rebuild_menu();
         });
     }
@@ -1437,7 +1539,7 @@ extern "C" fn on_select_volume(_self: Id, _sel: *mut c_void, sender: Id) {
 extern "C" fn on_quit(_self: Id, _sel: *mut c_void, _sender: Id) {
     unsafe {
         with_state(|st| {
-            st.cursor.maintain_hidden(false);
+            st.cursor.maintain_hidden(false, 0.0);
             if !st.timer.is_null() {
                 CFRunLoopTimerInvalidate(st.timer);
             }
@@ -1637,7 +1739,7 @@ pub fn run_app() {
         let quit_it: Id = msg3(
             msg0::<Id>(cls(c"NSMenuItem"), c"alloc"),
             c"initWithTitle:action:keyEquivalent:",
-            ns_string("Quit CatCursor"),
+            ns_string("Quit Pat cursor"),
             sel(c"onQuit:"),
             ns_string("q"),
         );
@@ -1679,11 +1781,11 @@ pub fn run_app() {
             true,
         );
 
-        // kCGMaximumWindowLevel (key 14 = 2147483631): stays strictly above Stats, StatusItems, Menu Bar, and Popovers
+        // Strict panel Z-order: dot_panel (top) > pet_panel > yarn_panel
         let max_level = CGWindowLevelForKey(14) as isize;
         let pw = (PET_BASE_W * prefs.scale as f64).ceil().max(240.0);
         let ph = (PET_BASE_H * prefs.scale as f64).ceil().max(260.0);
-        let pet_panel = make_overlay_panel(overlay_panel_cls, CGRect::new(0.0, 0.0, pw, ph), max_level, true, None);
+        let pet_panel = make_overlay_panel(overlay_panel_cls, CGRect::new(0.0, 0.0, pw, ph), max_level - 1, true, None);
         let pet_view: Id = msg0(pet_panel, c"contentView");
         let pet_surface = metal.create_surface_with_tx(pet_view, pw, ph, backing, true);
 
@@ -1692,7 +1794,7 @@ pub fn run_app() {
         let yarn_panel = make_overlay_panel(
             overlay_panel_cls,
             CGRect::new(0.0, 0.0, YARN_PANEL_SIZE, YARN_PANEL_SIZE),
-            max_level - 1,
+            max_level - 2,
             true,
             None,
         );
@@ -1702,7 +1804,7 @@ pub fn run_app() {
         let yarn_hit_panel = make_overlay_panel(
             overlay_panel_cls,
             CGRect::new(0.0, 0.0, 80.0, 80.0),
-            max_level,
+            max_level - 1,
             true,
             Some(yarn_view_cls),
         );
@@ -1715,13 +1817,13 @@ pub fn run_app() {
             cls(c"NSImage"),
             c"imageWithSystemSymbolName:accessibilityDescription:",
             ns_string("pawprint.fill"),
-            ns_string("CatCursor"),
+            ns_string("Pat cursor"),
         );
         if !sym.is_null() {
             let _: () = msg1(sym, c"setTemplate:", YES);
             let _: () = msg1(btn, c"setImage:", sym);
         } else {
-            let _: () = msg1(btn, c"setTitle:", ns_string("Cat"));
+            let _: () = msg1(btn, c"setTitle:", ns_string("Pat"));
         }
         let menu: Id = msg0(cls(c"NSMenu"), c"new");
         let _: () = msg1(menu, c"setDelegate:", handler_obj);
@@ -1762,6 +1864,16 @@ pub fn run_app() {
             scroll_local_block as *mut GlobalMonitorBlock as Id,
         );
 
+        let drag_pb0: Id = msg1(
+            cls(c"NSPasteboard"),
+            c"pasteboardWithName:",
+            ns_string("Apple CFPasteboard drag"),
+        );
+        let idle_drag_cc = if !drag_pb0.is_null() {
+            msg0(drag_pb0, c"changeCount")
+        } else {
+            0
+        };
         let listen_ok = AXIsProcessTrusted() != 0 || CGPreflightListenEventAccess() != 0;
         let state = Box::new(AppState {
             prefs: prefs.clone(),
@@ -1822,6 +1934,9 @@ pub fn run_app() {
                 CGEventSourceCounterForEventType(0, 22),
             ],
             last_tap_ev_ms: [-1e9; 4],
+            last_press_ms: [-1e9; 3],
+            idle_drag_cc,
+            desktop_file_drag: false,
             dot_pressed: false,
             max_fps,
         });
@@ -1876,7 +1991,6 @@ pub fn run_app() {
             (*state_ptr).prefs.volume,
             (*state_ptr).listen_access_ok,
         );
-        (*state_ptr).sync_cursor_visibility();
         (*state_ptr).tick();
 
         let _: () = msg0(app, c"run");

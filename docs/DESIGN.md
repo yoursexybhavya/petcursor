@@ -1,4 +1,4 @@
-# CatCursor Mac — Clean-Room Rust + Metal Architecture & Implementation Plan
+# Pat cursor Mac — Clean-Room Rust + Metal Architecture & Implementation Plan
 
 ## Goal
 A native, ultra-fast, low-RAM macOS menu-bar application in pure Rust (zero external crates) with a precompiled Metal GPU shader that brings all 7 procedural desktop pets (Black Cat, Orange Tabby Cat, Brown Dog, Pug, Dachshund, Golden Hamster, Grey Rabbit), dual cursor/companion modes, gesture classifiers, optional desktop yarn ball, and lazy CoreAudio procedural DSP sound synthesis to macOS.

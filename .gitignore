@@ -1,5 +1,8 @@
 target/
 CatCursor.app/
+Pat cursor.app/
+.vercel/
+.env*
 .DS_Store
 *.log
 *.ppm
