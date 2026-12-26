@@ -13,7 +13,8 @@ Native desktop companion & Studio playground built in **pure Rust** (zero extern
   - **Windows:** Native Win32 (`UpdateLayeredWindow`, `WH_MOUSE_LL` global hooks, `SetSystemCursor` hiding, `SysDragImage` file-drag carrying, tray menu & `Ctrl+Alt+P/M/Y` hotkeys, `winmm` waveOut DSP audio).
   - **Linux (X11 / XWayland):** Pure-Rust X11 wire protocol client (`x11.rs`) with ARGB32 visual, XShape click-through, XFixes cursor hiding, XInput2 raw global click/scroll hooks, `XdndSelection` file-drag carrying, and static `musl` binary.
 - **Zero-Asset DSP Synth:** Synthesizes meows/purrs, barks, squeaks, thumps, paw pats, and sleep breathing in real time across CoreAudio, Win32 waveOut, and PipeWire/PulseAudio/ALSA.
-- **Web Playground & Download Site ([pat-cursor.vercel.app](https://pat-cursor.vercel.app)):** Live download landing page, interactive browser `Play` & `Sprite sheet` preview, and direct downloads for macOS (`Pet-cursor-mac.dmg`), Windows (`Pet-cursor-windows-x64.zip`), and Linux (`Pet-cursor-linux-x64.tar.gz`) in `web/`.
+- **Web Playground & Download Site ([petcursor.vercel.app](https://petcursor.vercel.app)):** Live download landing page, interactive browser `Play` & `Sprite sheet` preview, and direct downloads for macOS (`Pet-cursor-mac.dmg`), Windows (`Pet-cursor-windows-x64.zip`), and Linux (`Pet-cursor-linux-x64.tar.gz`) in `web/`.
+- **Repository:** [github.com/yoursexybhavya/petcursor](https://github.com/yoursexybhavya/petcursor)
 
 ## Project Structure
 
