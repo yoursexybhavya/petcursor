@@ -2,179 +2,155 @@
 
 # Pet cursor
 
-**Give your cursor a purrsonality — a fast, zero-dependency native desktop pet & interactive Studio written in pure Rust across macOS, Windows, and Linux.**
+**Give your cursor a purrsonality — a cute, super fast desktop pet that lives right on your screen for macOS, Windows, and Linux.**
 
 [![Website](https://img.shields.io/badge/Website-petcursor.vercel.app-e9b53a?style=for-the-badge&logo=vercel&logoColor=000)](https://petcursor.vercel.app/)
-[![Playground](https://img.shields.io/badge/Web_Playground-Try_Live-050505?style=for-the-badge)](https://petcursor.vercel.app/playground.html)
-[![Release](https://img.shields.io/badge/Release-v0.3.1-2ea44f?style=for-the-badge)](https://github.com/yoursexybhavya/petcursor/releases/latest)
-[![Zero Crates](https://img.shields.io/badge/Rust-0_External_Crates-f74c00?style=for-the-badge&logo=rust&logoColor=fff)](#-architecture--project-layout)
+[![Playground](https://img.shields.io/badge/Try_Online-Web_Playground-050505?style=for-the-badge)](https://petcursor.vercel.app/playground.html)
+[![Download v0.3.1](https://img.shields.io/badge/Download-v0.3.1-2ea44f?style=for-the-badge)](https://github.com/yoursexybhavya/petcursor/releases/latest)
 
-[**Download Now (`petcursor.vercel.app`)**](https://petcursor.vercel.app/) · [**Try Browser Playground**](https://petcursor.vercel.app/playground.html) · [**GitHub Releases & HD Video (`.mp4`)**](https://github.com/yoursexybhavya/petcursor/releases/latest)
+[**Download from Website**](https://petcursor.vercel.app/) · [**Try in Browser**](https://petcursor.vercel.app/playground.html) · [**Watch HD Demo Video & Releases**](https://github.com/yoursexybhavya/petcursor/releases/latest)
 
 <br>
 
-<img src="docs/media/desktop-demo.gif" alt="Pet cursor live desktop demo over macOS Study PDF showing walk, roll, spin-fall, 3D yarn ball, #dot cursor replacement, and curling up to sleep" width="840">
+<img src="docs/media/desktop-demo.gif" alt="Pet cursor walking, rolling, playing with yarn, and sleeping right on the macOS desktop" width="820">
 
 </div>
 
 ---
 
-## Download & Website
+## Download
 
-Visit the official website **[petcursor.vercel.app](https://petcursor.vercel.app/)** to download ready-to-run builds or test every pet directly in your browser before installing:
+Get the app for your computer directly from **[petcursor.vercel.app](https://petcursor.vercel.app/)** — free, lightweight, and easy to install:
 
-| Platform | Direct Installer | Runtime & Renderer | Requirements |
-| :--- | :--- | :--- | :--- |
-| **macOS** | [**Pet-cursor-mac.dmg**](https://petcursor.vercel.app/downloads/Pet-cursor-mac.dmg) | Precompiled **Metal GPU** (`CAMetalLayer`) + CoreAudio | macOS 13+ (Apple Silicon) |
-| **Windows** | [**Pet-cursor-windows-x64.zip**](https://petcursor.vercel.app/downloads/Pet-cursor-windows-x64.zip) | Native Win32 `UpdateLayeredWindow` + `WH_MOUSE_LL` + `winmm` | Windows 10 / 11 (x64) |
-| **Linux** | [**Pet-cursor-linux-x64.tar.gz**](https://petcursor.vercel.app/downloads/Pet-cursor-linux-x64.tar.gz) | Static `musl` X11 wire client (`ARGB32` / `XFixes` / `XI2`) | Linux x64 (X11 / XWayland) |
+| Platform | Download | What You Need |
+| :--- | :--- | :--- |
+| **macOS** | [**Pet-cursor-mac.dmg**](https://petcursor.vercel.app/downloads/Pet-cursor-mac.dmg) | macOS 13+ (Apple Silicon) |
+| **Windows** | [**Pet-cursor-windows-x64.zip**](https://petcursor.vercel.app/downloads/Pet-cursor-windows-x64.zip) | Windows 10 / 11 (64-bit) |
+| **Linux** | [**Pet-cursor-linux-x64.tar.gz**](https://petcursor.vercel.app/downloads/Pet-cursor-linux-x64.tar.gz) | Linux (64-bit, X11 / XWayland) |
 
-> [!TIP]
-> Built-in **In-App Self-Updater**: Once installed, clicking **`Update!`** in the Studio header or menu bar/tray downloads the newest release from `petcursor.vercel.app/version.json`, verifies it, replaces the app cleanly, and relaunches automatically — no manual website re-downloads needed.
+> **Automatic Updates:** Click **`Update!`** inside the app anytime a new version appears — it downloads, updates, and restarts on its own without making you re-download from the website.
 
 <div align="center">
 <a href="https://petcursor.vercel.app/">
-  <img src="docs/media/website-download.png" alt="Pet cursor official download website at petcursor.vercel.app" width="760">
+  <img src="docs/media/website-download.png" alt="Pet cursor official website download page" width="760">
 </a>
 </div>
 
 ---
 
-## Real Desktop Recordings & Screenshots
+## What Your Pet Can Do
 
-All screenshots and recordings below were captured directly on a real macOS Retina desktop (`v0.3.1`) running `Pet cursor.app`.
+- **Follows Your Cursor Everywhere:** Walks, runs, and dashes behind your pointer over browsers, study PDFs, documents, and any app on your screen.
+- **Reacts to Clicks & Scrolling:** Swats left, right, and middle clicks, and rolls smoothly forward or backward when you scroll.
+- **Carries Dragged Files:** Pick up a file on your desktop (or drag `meow.txt` inside the app) and your pet reaches out and carries it with both front paws.
+- **Purrs, Spins & Naps:** Shake the mouse gently to make your pet purr with hearts, shake fast for a funny dizzy spin, or stop moving for a moment so it curls up to sleep.
+- **Interactive 3D Yarn Ball:** Turn on the desktop yarn ball for your pet to chase and bat across your screen.
+- **43 Real Pet Sounds:** Includes real meows, purrs, dog barks, hamster squeaks, rabbit thumps, paw pats, and sleepy breathing.
+- **Stays Out of the Way Automatically:**
+  - **Watching Videos:** When YouTube, Netflix, QuickTime, VLC, or fullscreen videos hide your cursor, the cursor dot disappears and your pet politely walks off the edge of the screen — then trots right back the moment you move the mouse.
+  - **Taking Screenshots:** Automatically hides during screenshots (`⌘ ⇧ 5` on Mac or Snipping Tool on Windows) so it never gets in the way of window captures.
 
-### 1. Interactive Studio (`Play` & `Sprite sheet`)
+---
+
+## Works Everywhere on Your Screen
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <b>Over Your Browser</b><br>
+      <sub>Replaces the pointer with a clean dot cursor while browsing</sub><br><br>
+      <img src="docs/media/desktop-google.png" alt="Pet cursor over Google Chrome" width="100%">
+    </td>
+    <td width="50%" align="center">
+      <b>While Reading or Studying</b><br>
+      <sub>Curls up for a nap beside the 3D yarn ball when you stop moving</sub><br><br>
+      <img src="docs/media/desktop-study-sleep.png" alt="Pet cursor sleeping over a Python lecture PDF" width="100%">
+    </td>
+  </tr>
+</table>
+
+### Polite Offscreen Retreat During Videos
 
 <div align="center">
-<img src="docs/media/studio-walkthrough.gif" alt="Pet cursor Studio walkthrough switching between Play arena with 3D yarn ball and 3D Sprite sheet with Show bones skeleton rig" width="820">
+<img src="docs/media/video-retreat.gif" alt="Dot cursor vanishes and the cat walks offscreen during video playback, then trots back on mouse movement" width="760">
+</div>
+
+> A full HD `.mp4` walkthrough (`Pet-cursor-v0.3.1-demo.mp4`) is also included in the [**v0.3.1 GitHub Release**](https://github.com/yoursexybhavya/petcursor/releases/latest).
+
+---
+
+## Inside the Studio Window
+
+Use the built-in Studio window (or the menu bar / system tray icon) to switch pets, adjust size and volume, play with animations, or inspect every frame in 3D.
+
+<div align="center">
+<img src="docs/media/studio-walkthrough.gif" alt="Pet cursor Studio switching between Play sandbox and 3D Sprite sheet view" width="800">
 </div>
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <b>Play Sandbox</b><br>
-      <sub>Interactive <code>#dot</code> cursor, draggable <code>meow.txt</code> file carry, 3D Yarn ball physics, volume slider &amp; 11-action dock</sub><br><br>
+      <b>Play Tab</b><br>
+      <sub>Test clicks, scroll rolls, sound volume, yarn physics, and carrying <code>meow.txt</code></sub><br><br>
       <img src="docs/media/studio-play.png" alt="Pet cursor Studio Play tab" width="100%">
     </td>
     <td width="50%" align="center">
-      <b>3D Turntable &amp; Sprite Sheet Inspector</b><br>
-      <sub>Drag-to-orbit yaw, 16 clips, 9 compass directions, <code>0.25x</code>–<code>1.5x</code> speed, toggleable <code>Show bones</code> rig &amp; 16-cell strip</sub><br><br>
-      <img src="docs/media/studio-spritesheet.png" alt="Pet cursor Studio Sprite sheet tab with Show bones enabled" width="100%">
+      <b>Sprite Sheet Tab</b><br>
+      <sub>Rotate pets in 3D, change playback speed, toggle bones view, and preview all frames</sub><br><br>
+      <img src="docs/media/studio-spritesheet.png" alt="Pet cursor Studio Sprite sheet tab" width="100%">
     </td>
   </tr>
 </table>
 
 ---
 
-### 2. Works Everywhere on Your Desktop
+## Meet All 7 Pets
 
-Move outside the Studio window and your pet roams over **browsers, study PDFs, editors, and system UI** — swatting clicks with dual-contrast ripples, carrying dragged desktop files on its front paws, barrel-rolling proportionally to scroll velocity, bouncing the desktop yarn ball, and curling up to sleep when you stop.
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <b>Over Any Browser</b><br>
-      <sub>Minimal <code>#dot</code> cursor replacement + companion tracking over Google Chrome</sub><br><br>
-      <img src="docs/media/desktop-google.png" alt="Black cat with dot cursor over Chrome Google page" width="100%">
-    </td>
-    <td width="50%" align="center">
-      <b>Over Study PDFs &amp; Docs</b><br>
-      <sub>Curls up with animated <code>Zzz</code> and interactive desktop yarn ball while you read</sub><br><br>
-      <img src="docs/media/desktop-study-sleep.png" alt="Black cat sleeping beside 3D yarn ball over Python lecture PDF" width="100%">
-    </td>
-  </tr>
-</table>
-
----
-
-### 3. Smart Video & Cursor-Hide Offscreen Retreat
-
-Just like how the real OS cursor behaves during video playback: whenever a browser player (YouTube, Netflix, etc.) or native media player (QuickTime, VLC, IINA, MPV, Windows Media Player) hides the cursor or plays fullscreen idle, **`#dot` vanishes immediately** and your pet **smoothly trots off the nearest screen edge** (dropping to zero GPU/CPU draw work while offscreen). As soon as you move or click again, **`#dot` returns and your pet dashes right back**.
+Pick your favorite companion anytime: **Black Cat**, **Orange Striped Cat**, **Brown Dog**, **Pug**, **Dachshund**, **Golden Hamster**, or **Grey Rabbit**.
 
 <div align="center">
-<img src="docs/media/video-retreat.gif" alt="When video hides cursor, #dot vanishes and the Black Cat walks smoothly off the right screen edge, then trots back as soon as the pointer moves" width="760">
-</div>
-
-> **Full HD Video Reel:** A combined H.264 `.mp4` walkthrough (`Pet-cursor-v0.3.1-demo.mp4`) is also attached to the [**v0.3.1 GitHub Release**](https://github.com/yoursexybhavya/petcursor/releases/latest).
-
----
-
-## 7 Companion Pets & Procedural Animation Engine
-
-Every pet is synthesized in real time from signed-distance metaballs (no bitmap spritesheets stored for rendering), featuring analytical 2-bone leg IK, a 12-segment ground-clamped tail spline, smooth-min contour blending, rim lighting, and quintic Hermite pose transitions across **16 animation clips**.
-
-<div align="center">
-<img src="docs/media/pets-roster.png" alt="All 7 procedural pets rendered by the Metal GPU shader plus interactive 3D yarn ball" width="840">
+<img src="docs/media/pets-roster.png" alt="All 7 Pet cursor pets and the 3D yarn ball" width="820">
 <br><br>
-<img src="docs/media/actions-roster.png" alt="12 pet expressions and effects including Meow/Woof/Squeak speech bubbles, Zzz sleep, Purr hearts, Loading spinner, Spin Fall stars, and Show Bones rig" width="840">
+<img src="docs/media/actions-roster.png" alt="Different pet expressions, speech bubbles, sleep, spin-fall, and bones view" width="820">
 </div>
 
 ---
 
-## Key Features & Platform Parity
+## Quick Controls & Shortcuts
 
-- **Realistic 43-Clip 44.1 kHz Audio Bank (`assets/sounds.pak`):**
-  - Embeds 43 recorded pet sound effects encoded as peak-normalized ITU-T G.711 µ-law (`~2.09 MB`, zero runtime heap allocations) across **CoreAudio**, **WinMM `waveOut`**, and **PipeWire / PulseAudio / ALSA**.
-  - Species-aware vocalizations (`meow`/`mew`, dog `bark`/`arf`/`ruff`/`boof`, hamster `squeak`/`peep`, rabbit foot `thump`), continuous crossfaded `purr`/`pant`/`nibble`/`munch`/`sleep` loops, plus tactile `pat`, file-carry `rub`/`drop`, scroll `roll`, and spin `fall` sound effects.
-- **macOS Highlights:**
-  - Compact `280×280` pt deadband `CAMetalLayer` overlay at `kCGCursorWindowLevel` (~19× fewer shaded pixels than full-screen) with `scene_signature` frame elision and occluded Studio auto-pause (~`0.4%` memory, `3%–5%` active CPU).
-  - Auto-hides cleanly when screenshot tools (`Cmd+Shift+5` / `Screenshot` / `CleanShot` / `Shottr`) appear so window capture targets underlying apps cleanly.
-  - Detects system cursor hiding via `NSCursor.currentSystemCursor`, `IOPMCopyAssertionsByProcess`, and CoreAudio for zero-false-positive video retreats.
-  - `NSDragPboard` cross-app file drag detection for the front-paw carrying pose.
-- **Windows Highlights:**
-  - Native Win32 layered windows with `scene_signature` dirty elision and `timeBeginPeriod(1)` adaptive pacing (`10`–`60` Hz).
-  - Dedicated non-blocking `WH_MOUSE_LL` background hook thread for native cursor feel, DPI-aware scale & `#dot`, Snipping Tool auto-hide, `GetCursorInfo` + `SHQueryUserNotificationState` video retreat, `SysDragImage` file-drag carrying, and `WinINet` + hidden PowerShell self-updater.
-- **Linux (X11 / XWayland) Highlights:**
-  - Zero external C library dependencies: pure-Rust X11 wire protocol client (`x11.rs`) with 32-bit `ARGB` visual, `XShape` click-through, `XFixes` cursor hiding + `XFixesGetCursorImage` blank-cursor detection, `_NET_WM_STATE_FULLSCREEN` retreat detection, `XInput2` raw global events, `XdndSelection` file-drag carry, and single static `musl` binary.
+| Action | macOS | Windows |
+| :--- | :--- | :--- |
+| Pause / Resume desktop pet | `⌘ ⌥ C` | `Ctrl + Alt + P` |
+| Switch Arrow / Minimal Dot cursor | `⌘ ⌥ M` | `Ctrl + Alt + M` |
+| Show / Hide 3D Yarn Ball | `⌘ ⌥ Y` | `Ctrl + Alt + Y` |
+| Make pet speak right away | Volume Up / Down / Mute keys | Tray or Studio |
+| Play Purr / Spin-Fall reaction | Gentle or fast mouse shake | Gentle or fast mouse shake |
 
 ---
 
-## Global Controls & CLI Tools
+<details>
+<summary><b>For Developers: Build &amp; Test from Source (Rust, 0 External Crates)</b></summary>
 
-### Global Shortcuts
+<br>
 
-| Shortcut | Action |
-| :--- | :--- |
-| **`⌘ ⌥ C`** (macOS) / **`Ctrl + Alt + P`** (Windows) | Pause / Resume desktop overlay |
-| **`⌘ ⌥ M`** (macOS) / **`Ctrl + Alt + M`** (Windows) | Toggle OS Arrow vs. `#dot` replacement cursor |
-| **`⌘ ⌥ Y`** (macOS) / **`Ctrl + Alt + Y`** (Windows) | Toggle Desktop 3D Yarn Ball |
-| **Volume Keys** (macOS) | Trigger quick vocalization |
-| **Double / Vigorous Cursor Shake** | Gentle back-and-forth → **Purr & Hearts** · Fast shake → **Dizzy Spin-Fall** |
-
-### Build & Run from Source
+Pet cursor is built in pure Rust with zero third-party crates, using Metal on macOS (`CAMetalLayer` + `AudioToolbox`), native Win32 on Windows (`UpdateLayeredWindow` + `WH_MOUSE_LL` + `winmm`), and pure-Rust X11 on Linux (`XFixes` + `XShape` + `XI2` static `musl` binary).
 
 ```bash
-# macOS: build Release + Pet cursor.app (with Metal shader & Retina .icns)
+# macOS: compile Metal shader + Release app bundle
 ./build_app.sh
 open "Pet cursor.app"
 
 # Run full unit test suite (15 tests)
 cargo test --release
 
-# Run controller + IK + Metal uniform packing micro-benchmark
+# Run simulation + GPU uniform packing benchmark
 "./Pet cursor.app/Contents/MacOS/cat-cursor-mac" --bench
 
-# Cross-compile Windows (x64) or Linux (x64 static musl) from macOS
+# Cross-compile for Windows or Linux from macOS
 cargo build --release --target x86_64-pc-windows-gnu
 RUSTFLAGS="-C linker=rust-lld" cargo build --release --target x86_64-unknown-linux-musl
 ```
 
-Other built-in CLI flags on macOS: `--demo` (scripted walkthrough across Play, Sprite sheet, and Desktop modes), `--render-sheet <dir>` (offscreen Metal showcase grids), and `--render-icon <path>` (generates macOS squircle icon).
+Key folders: `src/` (core animation, IK, physics, audio sampler, self-updater, platform backends), `shaders/pet.metal` (macOS GPU shader), `assets/sounds.pak` (43 recorded 44.1 kHz pet sounds), `web/` (website & downloads), and `docs/media/` (README images & GIFs).
 
----
-
-## Architecture & Project Layout
-
-- **`Cargo.toml`, `build.rs`, `build_app.sh`** — zero external crates, build-time Metal shader compilation (`.air` -> `.metallib`), and Win/macOS linking
-- **`shaders/pet.metal`** — GPU SDF metaball evaluator, smooth-min union, sticker outline, rim light, eyes/markings, dual-contrast ripple, `#dot`, and 3D yarn sphere shader
-- **`assets/sounds.pak`** — packed 43-clip 44.1 kHz G.711 µ-law sample bank
-- **`src/math.rs`, `src/pose.rs`, `src/clips.rs`, `src/rig.rs`** — 23-channel rig, quintic pose blender, 16 clips, 2-bone analytical leg IK, 12-node tail spline
-- **`src/controller.rs`, `src/yarn.rs`** — locomotion/gait state machine, swat queue, shake & scroll-roll detectors, `MediaRetreatTracker`, 3D yarn ball physics
-- **`src/audio.rs`, `src/updater.rs`** — zero-allocation audio sample mixer + cross-platform self-updater polling `https://petcursor.vercel.app/version.json`
-- **`src/raster.rs`, `src/studio_ui.rs`** — pure-Rust software SDF rasterizer & cached Studio UI for Windows and Linux
-- **`src/macos/` (`app.rs`, `metal.rs`, `objc.rs`, `studio.rs`, `mod.rs`)** — Cocoa/Metal runtime & native Studio UI
-- **`src/windows/mod.rs`** — Win32 layered overlay, tray menu, and low-level mouse hook thread
-- **`src/linux/` (`x11.rs`, `mod.rs`)** — pure-Rust X11 wire client & Linux desktop loop
-- **`web/`** — landing page (`index.html`), live browser playground (`playground.html`), update manifest (`version.json`), and OS installers in `web/downloads/`
-- **`docs/media/`** — sanitized screenshots & animated GIFs captured on macOS (`v0.3.1`)
+</details>
