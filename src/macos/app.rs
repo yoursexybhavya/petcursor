@@ -1,0 +1,1884 @@
+use crate::audio::AudioEngine;
+use crate::clips::ClipId;
+use crate::controller::{PetController, PetState, SwatSide};
+use crate::macos::metal::{
+    pet_tight_rect, yarn_tight_rect, MetalContext, MetalSurface,
+};
+use crate::macos::objc::{
+    ca_transaction_begin_no_actions, ca_transaction_commit, cf_str, class_addMethod, cls, msg0,
+    msg1, msg2, msg3, msg4, ns_string, objc_allocateClassPair, objc_registerClassPair, sel,
+    AXIsProcessTrusted, AXIsProcessTrustedWithOptions, AutoreleasePool, BlockDescriptor,
+    CACurrentMediaTime, CFMachPortCreateRunLoopSource, CFMachPortInvalidate, CFRelease,
+    CFRunLoopAddSource, CFRunLoopGetMain, CGDisplayHideCursor,
+    CGDisplayShowCursor, CGEventCreate, CGEventGetDoubleValueField, CGEventGetFlags,
+    CGEventGetIntegerValueField, CGEventGetLocation, CGEventRef, CGEventSourceButtonState,
+    CGEventSourceCounterForEventType, CGEventSourceFlagsState, CGEventTapCreate, CGEventTapEnable,
+    CGMainDisplayID, CGPoint, CGPreflightListenEventAccess, CGRect, CGRequestListenEventAccess,
+    CGSMainConnectionID, CGSSetConnectionProperty, CGSize, CGWindowLevelForKey, Class,
+    GlobalBlock, GlobalMonitorBlock, Id, Sel, kCFBooleanTrue, kCFRunLoopCommonModes,
+    _NSConcreteGlobalBlock, NIL, NO, YES,
+};
+use crate::macos::studio::{StudioCommand, StudioTab, StudioWindow};
+use crate::math::SIN_E;
+use crate::pose::CoatId;
+use crate::rig::{pack_gpu_frame_opts, GpuFrame};
+use crate::yarn::YarnBall;
+use std::ffi::c_void;
+use std::fs;
+use std::path::PathBuf;
+use std::ptr::null_mut;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static SIGNAL_EXIT: AtomicBool = AtomicBool::new(false);
+
+const PET_BASE_W: f64 = 290.0;
+const PET_BASE_H: f64 = 310.0;
+const YARN_PANEL_SIZE: f64 = 280.0;
+const DOT_PANEL_SIZE: f64 = 24.0;
+
+extern "C" {
+    fn CFAbsoluteTimeGetCurrent() -> f64;
+    fn CFRunLoopTimerCreate(
+        allocator: *const c_void,
+        fire_date: f64,
+        interval: f64,
+        flags: usize,
+        order: isize,
+        callout: extern "C" fn(*mut c_void, *mut c_void),
+        context: *mut CFRunLoopTimerContext,
+    ) -> *mut c_void;
+    fn CFRunLoopTimerSetNextFireDate(timer: *mut c_void, fire_date: f64);
+    fn CFRunLoopTimerInvalidate(timer: *mut c_void);
+    fn CFRunLoopAddTimer(rl: *mut c_void, timer: *mut c_void, mode: *const c_void);
+    fn signal(sig: i32, handler: extern "C" fn(i32));
+}
+
+#[repr(C)]
+struct CFRunLoopTimerContext {
+    version: isize,
+    info: *mut c_void,
+    retain: *const c_void,
+    release: *const c_void,
+    copy_description: *const c_void,
+}
+
+extern "C" fn on_sig(_: i32) {
+    SIGNAL_EXIT.store(true, Ordering::SeqCst);
+}
+
+#[derive(Clone)]
+struct Prefs {
+    coat: CoatId,
+    cursor_replace: bool,
+    scale: f32,
+    sound: bool,
+    volume: f32,
+    yarn: bool,
+    reduced_motion: bool,
+    show_bones: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            coat: CoatId::BlackCat,
+            cursor_replace: true, // Replace OS arrow with signature black/white #dot cursor by default
+            scale: 1.0,
+            sound: true,
+            volume: 0.5,
+            yarn: false,
+            reduced_motion: false,
+            show_bones: false,
+        }
+    }
+}
+
+impl Prefs {
+    fn path() -> Option<PathBuf> {
+        let home = std::env::var_os("HOME")?;
+        Some(
+            PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("CatCursor")
+                .join("prefs.ini"),
+        )
+    }
+
+    fn load() -> Self {
+        let mut p = Self::default();
+        let Some(path) = Self::path() else { return p };
+        let Ok(txt) = fs::read_to_string(path) else { return p };
+        if !txt.lines().any(|l| l.trim() == "v=4") {
+            return p;
+        }
+        for line in txt.lines() {
+            let Some((k, v)) = line.split_once('=') else { continue };
+            match k.trim() {
+                "coat" => {
+                    if let Ok(idx) = v.trim().parse::<usize>() {
+                        if let Some(&c) = CoatId::ALL.get(idx) {
+                            p.coat = c;
+                        }
+                    }
+                }
+                "cursor_replace" => p.cursor_replace = v.trim() == "1",
+                "scale" => {
+                    if let Ok(s) = v.trim().parse::<f32>() {
+                        p.scale = s.clamp(0.5, 2.5);
+                    }
+                }
+                "sound" => p.sound = v.trim() != "0",
+                "volume" => {
+                    if let Ok(vol) = v.trim().parse::<f32>() {
+                        p.volume = vol.clamp(0.0, 1.0);
+                    }
+                }
+                "yarn" => p.yarn = v.trim() == "1",
+                "reduced_motion" => p.reduced_motion = v.trim() == "1",
+                "show_bones" => p.show_bones = v.trim() == "1",
+                _ => {}
+            }
+        }
+        p
+    }
+
+    fn save(&self) {
+        let Some(path) = Self::path() else { return };
+        if let Some(dir) = path.parent() {
+            let _ = fs::create_dir_all(dir);
+        }
+        let body = format!(
+            "v=4\ncoat={}\ncursor_replace={}\nscale={:.2}\nsound={}\nvolume={:.2}\nyarn={}\nreduced_motion={}\nshow_bones={}\n",
+            self.coat as usize,
+            if self.cursor_replace { 1 } else { 0 },
+            self.scale,
+            if self.sound { 1 } else { 0 },
+            self.volume,
+            if self.yarn { 1 } else { 0 },
+            if self.reduced_motion { 1 } else { 0 },
+            if self.show_bones { 1 } else { 0 },
+        );
+        let _ = fs::write(path, body);
+    }
+}
+
+struct CursorGuard {
+    hidden: bool,
+    hide_count: u32,
+    bg_set: bool,
+}
+
+impl CursorGuard {
+    fn new() -> Self {
+        Self { hidden: false, hide_count: 0, bg_set: false }
+    }
+
+    fn maintain_hidden(&mut self, hide: bool) {
+        unsafe {
+            if hide {
+                if !self.bg_set {
+                    let key = cf_str("SetsCursorInBackground");
+                    let cid = CGSMainConnectionID();
+                    CGSSetConnectionProperty(cid, cid, key, kCFBooleanTrue);
+                    CFRelease(key);
+                    self.bg_set = true;
+                }
+                if !self.hidden {
+                    CGDisplayHideCursor(CGMainDisplayID());
+                    self.hide_count = 1;
+                    self.hidden = true;
+                }
+            } else if self.hidden || self.hide_count > 0 {
+                while self.hide_count > 0 {
+                    CGDisplayShowCursor(CGMainDisplayID());
+                    self.hide_count -= 1;
+                }
+                self.hidden = false;
+            }
+        }
+    }
+}
+
+impl Drop for CursorGuard {
+    fn drop(&mut self) {
+        self.maintain_hidden(false);
+    }
+}
+
+#[derive(Copy, Clone)]
+struct HitRipple {
+    x: f32,
+    y: f32,
+    t: f32,
+    s: f32,
+}
+
+pub struct AppState {
+    prefs: Prefs,
+    paused: bool,
+    menu_open: bool,
+    menu_shrink: f32,
+    inside_studio: bool,
+    tap_verified: bool,
+    listen_access_ok: bool,
+    demo_mode: bool,
+    demo_start_s: f64,
+    demo_stage: u32,
+
+    controller: PetController,
+    yarn: YarnBall,
+    yarn_held: bool,
+    prev_cat_pos: Option<(f32, f32)>,
+    ripples: Option<HitRipple>,
+    audio: AudioEngine,
+    cursor: CursorGuard,
+
+    metal: MetalContext,
+    pet_panel: Id,
+    pet_surface: MetalSurface,
+    pet_panel_size: (f64, f64),
+    last_pet_origin: (f64, f64),
+    overlay_visible: bool,
+
+    dot_panel: Id,
+    dot_layer: Id,
+    dot_visible: bool,
+    last_dot_origin: (f64, f64),
+    last_dot_pressed: bool,
+
+    yarn_panel: Id,
+    yarn_surface: MetalSurface,
+    yarn_visible: bool,
+    last_yarn_origin: (f64, f64),
+
+    screen_cocoa_rect: CGRect,
+    screen_top: (f32, f32, f32, f32),
+    screen_scale: f64,
+
+    yarn_hit_panel: Id,
+    last_yarn_hit_rect: CGRect,
+    last_yarn_hover: bool,
+
+    studio: Box<StudioWindow>,
+
+    _status_item: Id,
+    menu: Id,
+    handler_obj: Id,
+    _scroll_global_mon: Id,
+    _scroll_local_mon: Id,
+    gpu_frame: Box<GpuFrame>,
+
+    event_tap: *mut c_void,
+    timer: *mut c_void,
+    last_tick_s: f64,
+    last_input_ms: f64,
+    last_poll_pos: (f32, f32),
+    prev_btns: [bool; 3],
+    prev_ev_counts: [u32; 4],
+    last_tap_ev_ms: [f64; 4],
+    dot_pressed: bool,
+    max_fps: f64,
+}
+
+impl AppState {
+    fn primary_screen_height() -> f64 {
+        unsafe {
+            let screens: Id = msg0(cls(c"NSScreen"), c"screens");
+            let count: usize = msg0(screens, c"count");
+            if count == 0 {
+                return 900.0;
+            }
+            let s0: Id = msg1(screens, c"objectAtIndex:", 0usize);
+            let frame: CGRect = msg0(s0, c"frame");
+            frame.size.height
+        }
+    }
+
+    fn active_screen_info(gx: f32, gy: f32) -> (CGRect, f32, f32, f64, f64) {
+        unsafe {
+            let screens: Id = msg0(cls(c"NSScreen"), c"screens");
+            let count: usize = msg0(screens, c"count");
+            if count == 0 {
+                return (CGRect::new(0.0, 0.0, 1440.0, 900.0), 0.0, 0.0, 2.0, 60.0);
+            }
+            let s0: Id = msg1(screens, c"objectAtIndex:", 0usize);
+            let f0: CGRect = msg0(s0, c"frame");
+            let prim_h = f0.size.height;
+            let cx = gx as f64;
+            let cy = prim_h - gy as f64;
+            let mut chosen = s0;
+            for i in 0..count {
+                let s: Id = msg1(screens, c"objectAtIndex:", i);
+                let f: CGRect = msg0(s, c"frame");
+                if cx >= f.origin.x
+                    && cx <= f.origin.x + f.size.width
+                    && cy >= f.origin.y
+                    && cy <= f.origin.y + f.size.height
+                {
+                    chosen = s;
+                    break;
+                }
+            }
+            let frame: CGRect = msg0(chosen, c"frame");
+            let backing: f64 = msg0(chosen, c"backingScaleFactor");
+            let fps: isize = msg0(chosen, c"maximumFramesPerSecond");
+            let top_x = frame.origin.x as f32;
+            let top_y = (prim_h - (frame.origin.y + frame.size.height)) as f32;
+            (frame, top_x, top_y, backing.max(1.0), (fps as f64).clamp(60.0, 120.0))
+        }
+    }
+
+    fn system_reduce_motion() -> bool {
+        unsafe {
+            let ws: Id = msg0(cls(c"NSWorkspace"), c"sharedWorkspace");
+            let rm: i8 = msg0(ws, c"accessibilityDisplayShouldReduceMotion");
+            rm != 0
+        }
+    }
+
+    fn sync_cursor_visibility(&mut self) {
+        let should_hide_overlay = self.paused || self.inside_studio;
+        let studio_play_dot = self.inside_studio && self.studio.wants_play_dot();
+        let hide_desktop_arrow = self.prefs.cursor_replace && !should_hide_overlay && !self.menu_open;
+        self.cursor.maintain_hidden(hide_desktop_arrow);
+        self.studio.set_play_cursor_hidden(studio_play_dot);
+
+        // Show #dot across the desktop (whenever Cursor: Dot is enabled) AND across the Studio Play workspace
+        let show_dot = hide_desktop_arrow || studio_play_dot;
+
+        unsafe {
+            if should_hide_overlay {
+                if self.overlay_visible {
+                    self.overlay_visible = false;
+                    let _: () = msg1(self.pet_panel, c"orderOut:", NIL);
+                }
+                if self.yarn_visible {
+                    self.yarn_visible = false;
+                    let _: () = msg1(self.yarn_panel, c"orderOut:", NIL);
+                }
+                let _: () = msg1(self.yarn_hit_panel, c"orderOut:", NIL);
+            } else {
+                if !self.overlay_visible {
+                    self.overlay_visible = true;
+                    let _: () = msg1(self.pet_panel, c"orderFrontRegardless", NIL);
+                    if show_dot {
+                        let _: () = msg1(self.dot_panel, c"orderFrontRegardless", NIL);
+                    }
+                }
+                if self.prefs.yarn {
+                    if !self.yarn_visible {
+                        self.yarn_visible = true;
+                        let _: () = msg1(self.yarn_panel, c"orderFrontRegardless", NIL);
+                    }
+                    let _: () = msg1(self.yarn_hit_panel, c"orderFrontRegardless", NIL);
+                } else {
+                    if self.yarn_visible {
+                        self.yarn_visible = false;
+                        let _: () = msg1(self.yarn_panel, c"orderOut:", NIL);
+                    }
+                    let _: () = msg1(self.yarn_hit_panel, c"orderOut:", NIL);
+                }
+            }
+
+            if show_dot {
+                if !self.dot_visible {
+                    self.dot_visible = true;
+                    let _: () = msg1(self.dot_panel, c"orderFrontRegardless", NIL);
+                }
+            } else if self.dot_visible {
+                self.dot_visible = false;
+                let _: () = msg1(self.dot_panel, c"orderOut:", NIL);
+            }
+        }
+    }
+
+    fn sync_yarn_bounds(&mut self, reset: bool) {
+        let (_, tx, ty, _, _) = Self::active_screen_info(self.last_poll_pos.0, self.last_poll_pos.1);
+        let sw = self.screen_cocoa_rect.size.width as f32;
+        let sh = self.screen_cocoa_rect.size.height as f32;
+        self.yarn.set_bounds(tx, tx + sw, ty + 38.0, ty + sh - 28.0, self.prefs.scale, reset);
+    }
+
+    fn sync_scale(&mut self) {
+        let s = self.prefs.scale * (1.0 - 0.42 * self.menu_shrink);
+        self.controller.set_scale(s);
+
+        let pw = (PET_BASE_W * self.prefs.scale as f64).ceil().max(240.0);
+        let ph = (PET_BASE_H * self.prefs.scale as f64).ceil().max(260.0);
+        if (pw - self.pet_panel_size.0).abs() >= 1.0 || (ph - self.pet_panel_size.1).abs() >= 1.0 {
+            self.pet_panel_size = (pw, ph);
+            unsafe {
+                ca_transaction_begin_no_actions();
+                let _: () = msg1(self.pet_panel, c"setContentSize:", CGSize { width: pw, height: ph });
+                self.pet_surface.resize(pw, ph, self.screen_scale);
+                ca_transaction_commit();
+            }
+        }
+    }
+
+    fn apply_studio_commands(&mut self) {
+        let cmd = self.studio.pending_cmd;
+        self.studio.pending_cmd = StudioCommand::None;
+        match cmd {
+            StudioCommand::None => {}
+            StudioCommand::ToggleDesktopPause => {
+                self.paused = !self.paused;
+                self.sync_cursor_visibility();
+                self.rebuild_menu();
+            }
+            StudioCommand::ToggleDesktopReplace => {
+                self.prefs.cursor_replace = !self.prefs.cursor_replace;
+                self.prefs.save();
+                self.sync_cursor_visibility();
+                self.rebuild_menu();
+            }
+            StudioCommand::ToggleSound => {
+                self.prefs.sound = !self.prefs.sound;
+                self.audio.set_enabled(self.prefs.sound);
+                self.prefs.save();
+                self.rebuild_menu();
+            }
+            StudioCommand::SetVolume(vol) => {
+                self.prefs.volume = vol.clamp(0.0, 1.0);
+                self.prefs.sound = vol > 0.01;
+                self.audio.set_enabled(self.prefs.sound);
+                self.audio.set_volume(self.prefs.volume);
+                self.prefs.save();
+                self.rebuild_menu();
+            }
+            StudioCommand::SelectCoat(coat) => {
+                self.prefs.coat = coat;
+                self.controller.set_coat(coat);
+                self.audio.set_coat(coat);
+                self.prefs.save();
+                self.rebuild_menu();
+            }
+            StudioCommand::RequestScrollPermission => {
+                self.request_global_scroll_access();
+            }
+        }
+        self.studio.sync_header_state(
+            &self.metal,
+            self.prefs.coat,
+            self.paused,
+            self.prefs.cursor_replace,
+            self.prefs.sound,
+            self.prefs.volume,
+            self.listen_access_ok,
+        );
+    }
+
+    fn request_global_scroll_access(&mut self) {
+        unsafe {
+            let _ = CGRequestListenEventAccess();
+            let k = cf_str("AXTrustedCheckOptionPrompt");
+            let dict = crate::macos::objc::CFDictionaryCreate(
+                null_mut(),
+                &k,
+                &kCFBooleanTrue,
+                1,
+                null_mut(),
+                null_mut(),
+            );
+            let _ = AXIsProcessTrustedWithOptions(dict);
+            CFRelease(dict);
+            CFRelease(k);
+
+            let ws: Id = msg0(cls(c"NSWorkspace"), c"sharedWorkspace");
+            let url: Id = msg1(
+                cls(c"NSURL"),
+                c"URLWithString:",
+                ns_string("x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"),
+            );
+            let _: i8 = msg1(ws, c"openURL:", url);
+        }
+    }
+
+    fn poll_pointer_and_buttons(&mut self, now_ms: f64) {
+        unsafe {
+            let ev = CGEventCreate(null_mut());
+            if !ev.is_null() {
+                let loc = CGEventGetLocation(ev);
+                CFRelease(ev);
+                let lx = loc.x as f32;
+                let ly = loc.y as f32;
+                if (lx - self.last_poll_pos.0).abs() > 0.25 || (ly - self.last_poll_pos.1).abs() > 0.25 {
+                    self.last_poll_pos = (lx, ly);
+                    self.last_input_ms = now_ms;
+                    if !self.inside_studio && !self.paused {
+                        self.controller.pointer_move(lx, ly, now_ms);
+                    }
+                }
+            }
+            let prim_h = Self::primary_screen_height();
+            self.inside_studio = self
+                .studio
+                .is_cursor_inside(self.last_poll_pos.0 as f64, prim_h - self.last_poll_pos.1 as f64);
+            if self.inside_studio {
+                self.studio.sync_pointer_from_screen(
+                    self.last_poll_pos.0 as f64,
+                    prim_h - self.last_poll_pos.1 as f64,
+                    now_ms,
+                );
+            }
+
+            // Poll both instantaneous button state and OS HID event counters (no Accessibility needed)
+            // so even sub-tick trackpad clicks and global scrolls across every app trigger reliably.
+            let b0 = CGEventSourceButtonState(0, 0) != 0 || CGEventSourceButtonState(1, 0) != 0;
+            let b1 = CGEventSourceButtonState(0, 1) != 0 || CGEventSourceButtonState(1, 1) != 0;
+            let b2 = CGEventSourceButtonState(0, 2) != 0 || CGEventSourceButtonState(1, 2) != 0;
+            let next_btns = [b0, b1, b2];
+            self.dot_pressed = b0 || b1 || b2;
+            if self.dot_pressed {
+                self.last_input_ms = now_ms;
+            }
+
+            let c_l = CGEventSourceCounterForEventType(0, 1);
+            let c_r = CGEventSourceCounterForEventType(0, 3);
+            let c_m = CGEventSourceCounterForEventType(0, 25);
+            let c_s = CGEventSourceCounterForEventType(0, 22);
+            let ctrl = (CGEventSourceFlagsState(0) & 0x0004_0000) != 0;
+
+            if !self.inside_studio && !self.paused && !self.menu_open {
+                let (lx, ly) = self.last_poll_pos;
+                let tap_fresh = |slot: usize| (now_ms - self.last_tap_ev_ms[slot]) <= 45.0;
+                if (c_l != self.prev_ev_counts[0] || (next_btns[0] && !self.prev_btns[0]))
+                    && !tap_fresh(0)
+                    && !self.yarn_held
+                    && !self.last_yarn_hover
+                {
+                    self.controller.press(if ctrl { SwatSide::Right } else { SwatSide::Left }, lx, ly, now_ms);
+                    self.last_input_ms = now_ms;
+                }
+                if (c_r != self.prev_ev_counts[1] || (next_btns[1] && !self.prev_btns[1])) && !tap_fresh(1) {
+                    self.controller.press(SwatSide::Right, lx, ly, now_ms);
+                    self.last_input_ms = now_ms;
+                }
+                if (c_m != self.prev_ev_counts[2] || (next_btns[2] && !self.prev_btns[2])) && !tap_fresh(2) {
+                    self.controller.press(SwatSide::Both, lx, ly, now_ms);
+                    self.last_input_ms = now_ms;
+                }
+                if c_s != self.prev_ev_counts[3] && !tap_fresh(3) {
+                    self.controller.scroll(0.0, -90.0, now_ms);
+                    self.last_input_ms = now_ms;
+                }
+            }
+            self.prev_ev_counts = [c_l, c_r, c_m, c_s];
+            self.prev_btns = next_btns;
+        }
+    }
+
+    fn update_dot_panel(&mut self, hx: f32, hy: f32, prim_h: f64) {
+        if !self.dot_visible {
+            return;
+        }
+        let origin_x = (hx as f64 - DOT_PANEL_SIZE * 0.5).round();
+        let origin_y = (prim_h - (hy as f64 + DOT_PANEL_SIZE * 0.5)).round();
+        let pos_changed = (origin_x - self.last_dot_origin.0).abs() >= 0.5
+            || (origin_y - self.last_dot_origin.1).abs() >= 0.5;
+        let press_changed = self.dot_pressed != self.last_dot_pressed;
+        if !pos_changed && !press_changed {
+            return;
+        }
+        unsafe {
+            ca_transaction_begin_no_actions();
+            if pos_changed {
+                self.last_dot_origin = (origin_x, origin_y);
+                let _: () = msg1(self.dot_panel, c"setFrameOrigin:", CGPoint { x: origin_x, y: origin_y });
+            }
+            if press_changed {
+                self.last_dot_pressed = self.dot_pressed;
+                let sz = if self.dot_pressed { 12.6 } else { 15.0 };
+                let off = (DOT_PANEL_SIZE - sz) * 0.5;
+                let _: () = msg1(self.dot_layer, c"setFrame:", CGRect::new(off, off, sz, sz));
+                let _: () = msg1(self.dot_layer, c"setCornerRadius:", sz * 0.5);
+            }
+            ca_transaction_commit();
+        }
+    }
+
+    fn tick(&mut self) {
+        let _pool = AutoreleasePool::new();
+        if SIGNAL_EXIT.load(Ordering::SeqCst) {
+            self.cursor.maintain_hidden(false);
+            unsafe {
+                let app: Id = msg0(cls(c"NSApplication"), c"sharedApplication");
+                let _: () = msg1(app, c"terminate:", NIL);
+            }
+            return;
+        }
+
+        let now_s = unsafe { CACurrentMediaTime() };
+        let mut dt = (now_s - self.last_tick_s) as f32;
+        self.last_tick_s = now_s;
+        if !(dt > 0.0 && dt < 0.5) {
+            dt = 1.0 / 60.0;
+        }
+        let now_ms = now_s * 1000.0;
+
+        self.listen_access_ok = unsafe { AXIsProcessTrusted() != 0 || CGPreflightListenEventAccess() != 0 };
+        self.apply_studio_commands();
+        self.poll_pointer_and_buttons(now_ms);
+
+        // Scripted visual showcase when launched with --demo (tests Play -> Sprite sheet -> Desktop Cursor)
+        if self.demo_mode {
+            let t = now_s - self.demo_start_s;
+            let cx = self.screen_top.0 + self.screen_top.2 * 0.5;
+            let cy = self.screen_top.1 + self.screen_top.3 * 0.54;
+            if self.demo_stage == 0 && t > 0.3 {
+                self.demo_stage = 1;
+                self.studio.show_and_focus();
+                self.studio.set_tab(StudioTab::Play);
+                self.studio.trigger_dock_action(7);
+            } else if self.demo_stage == 1 && t > 1.7 {
+                self.demo_stage = 2;
+                self.studio.trigger_dock_action(4);
+            } else if self.demo_stage == 2 && t > 3.2 {
+                self.demo_stage = 3;
+                self.prefs.coat = CoatId::OrangeCat;
+                self.controller.set_coat(CoatId::OrangeCat);
+                self.studio.sync_header_state(
+                    &self.metal,
+                    CoatId::OrangeCat,
+                    self.paused,
+                    self.prefs.cursor_replace,
+                    self.prefs.sound,
+                    self.prefs.volume,
+                    self.listen_access_ok,
+                );
+                self.studio.set_tab(StudioTab::SpriteSheet);
+                self.studio.set_sheet_preview(ClipId::Walk, true, 0.4);
+            } else if self.demo_stage == 3 && t > 5.0 {
+                self.demo_stage = 4;
+                self.prefs.coat = CoatId::BlackCat;
+                self.controller.set_coat(CoatId::BlackCat);
+                self.studio.sync_header_state(
+                    &self.metal,
+                    CoatId::BlackCat,
+                    self.paused,
+                    self.prefs.cursor_replace,
+                    self.prefs.sound,
+                    self.prefs.volume,
+                    self.listen_access_ok,
+                );
+                self.studio.set_sheet_preview(ClipId::Sit, false, -0.45);
+            } else if self.demo_stage == 4 && t > 6.5 {
+                self.demo_stage = 5;
+                self.studio.visible = false;
+                self.studio.pointer_inside = false;
+                unsafe {
+                    let _: () = msg1(self.studio.window, c"orderOut:", NIL);
+                }
+                self.inside_studio = false;
+                self.prefs.cursor_replace = true;
+                self.controller.pointer_move(cx - 180.0, 14.0, now_ms);
+                self.controller.trigger(ClipId::Meow);
+            } else if self.demo_stage == 5 && t > 8.2 {
+                self.demo_stage = 6;
+                self.prefs.cursor_replace = false;
+                self.controller.pointer_move(cx + 120.0, cy + 20.0, now_ms);
+                self.controller.scroll(0.0, -90.0, now_ms);
+            } else if self.demo_stage == 6 && t > 9.8 {
+                self.demo_stage = 7;
+                self.prefs.yarn = true;
+                self.sync_yarn_bounds(true);
+                self.controller.trigger(ClipId::SpinFall);
+            }
+            if self.demo_stage >= 5 {
+                self.inside_studio = false;
+            }
+        }
+
+        self.sync_cursor_visibility();
+
+        // Update Studio Window when visible (and keep live #dot updated above Play views)
+        if self.studio.visible {
+            self.studio.tick(dt, now_ms, &self.metal, &mut self.audio);
+            if self.inside_studio && self.studio.wants_play_dot() {
+                let prim_h = Self::primary_screen_height();
+                self.update_dot_panel(self.last_poll_pos.0, self.last_poll_pos.1, prim_h);
+            }
+        }
+
+        let mut desktop_state = PetState::Sleep;
+        let mut desktop_away = 0.0f32;
+
+        if !self.paused && !self.inside_studio {
+            let (s_rect, top_x, top_y, backing, fps) =
+                Self::active_screen_info(self.last_poll_pos.0, self.last_poll_pos.1);
+            self.max_fps = fps;
+            if (s_rect.origin.x - self.screen_cocoa_rect.origin.x).abs() > 0.5
+                || (s_rect.origin.y - self.screen_cocoa_rect.origin.y).abs() > 0.5
+                || (s_rect.size.width - self.screen_cocoa_rect.size.width).abs() > 0.5
+                || (s_rect.size.height - self.screen_cocoa_rect.size.height).abs() > 0.5
+                || (backing - self.screen_scale).abs() > 0.01
+            {
+                self.screen_cocoa_rect = s_rect;
+                self.screen_top = (top_x, top_y, s_rect.size.width as f32, s_rect.size.height as f32);
+                self.screen_scale = backing;
+                self.pet_surface.resize(self.pet_panel_size.0, self.pet_panel_size.1, backing);
+                self.yarn_surface.resize(YARN_PANEL_SIZE, YARN_PANEL_SIZE, backing);
+                self.sync_yarn_bounds(false);
+            }
+
+            let target_shrink = if self.menu_open { 1.0 } else { 0.0 };
+            if (self.menu_shrink - target_shrink).abs() > 0.005 {
+                self.menu_shrink += (target_shrink - self.menu_shrink) * (1.0 - (-dt / 0.07).exp());
+                self.sync_scale();
+            } else if self.menu_shrink != target_shrink {
+                self.menu_shrink = target_shrink;
+                self.sync_scale();
+            }
+
+            let out = self.controller.update(dt, Some(now_ms));
+            desktop_state = out.state;
+            desktop_away = out.away;
+
+            if let Some((prev, next)) = out.state_change {
+                self.audio.on_state_change(prev, next, now_ms);
+            }
+            if let Some(loud) = out.meow_event {
+                self.audio.play_meow(loud, now_ms);
+            }
+            if let Some(hit) = out.hit {
+                self.audio.play_paw(hit.side);
+                if !self.prefs.reduced_motion {
+                    self.ripples = Some(HitRipple {
+                        x: (hit.x - out.x) / out.scale,
+                        y: (hit.y - out.y) / out.scale,
+                        t: 0.0,
+                        s: if hit.side == SwatSide::Both { 1.4 } else { 1.0 },
+                    });
+                }
+                if self.prefs.yarn {
+                    let dx = self.yarn.x - hit.x;
+                    let dz = self.yarn.z - hit.y / SIN_E;
+                    let dist = dx.hypot(dz);
+                    if dist <= self.yarn.r + 26.0 * out.scale {
+                        let yaw_w = if hit.side == SwatSide::Both {
+                            0.0
+                        } else if hit.side == SwatSide::Left {
+                            -0.22
+                        } else {
+                            0.22
+                        };
+                        let b = out.pose.root.yaw + yaw_w;
+                        let q = if dist > 4.0 { 0.45 / dist } else { 0.0 };
+                        let ix = b.sin() + dx * q;
+                        let iz = b.cos() + dz * q;
+                        let il = ix.hypot(iz).max(1.0);
+                        let spd = (760.0 + 160.0 * out.scale) * if hit.side == SwatSide::Both { 1.4 } else { 1.0 };
+                        self.yarn.vx *= 0.2;
+                        self.yarn.vz *= 0.2;
+                        self.yarn.push(ix / il * spd, iz / il * spd, 210.0);
+                    }
+                }
+            }
+            self.audio.update_loops(out.state, now_ms);
+
+            if self.prefs.yarn {
+                if self.yarn_held {
+                    let g = out.grip.map_or(0.0, |gr| gr.g);
+                    let hx = out.hotspot_x;
+                    let hy = out.hotspot_y + self.yarn.r * crate::math::COS_E;
+                    let gx = out.grip.map_or(0.0, |gr| gr.x + out.pose.root.yaw.sin() * self.yarn.r * 0.85);
+                    let gy = out.grip.map_or(0.0, |gr| gr.y + out.pose.root.yaw.cos() * self.yarn.r * 0.85 * SIN_E);
+                    let u = hx + (gx - hx) * g;
+                    let m = hy + (gy - hy) * g;
+                    let k = (1.0 - (-dt / 0.035).exp()).max(0.2);
+                    self.yarn.carry(
+                        self.yarn.x + (u - self.yarn.x) * k,
+                        self.yarn.z + (m / SIN_E - self.yarn.z) * k,
+                        dt,
+                    );
+                    self.prev_cat_pos = None;
+                } else {
+                    let yaw = out.pose.root.yaw;
+                    let cp = out.y / SIN_E;
+                    let tx = out.x + yaw.sin() * 6.0 * out.scale;
+                    let tz = cp + yaw.cos() * 6.0 * out.scale;
+                    let (cvx, cvz) = self
+                        .prev_cat_pos
+                        .map_or((0.0, 0.0), |(px, pz)| ((out.x - px) / dt, (cp - pz) / dt));
+                    self.prev_cat_pos = Some((out.x, cp));
+                    if self.yarn.y <= self.yarn.r * 1.5 {
+                        let dx = self.yarn.x - tx;
+                        let dz = self.yarn.z - tz;
+                        let dist = dx.hypot(dz).max(1.0);
+                        let min_d = 13.0 * out.scale + self.yarn.r;
+                        if dist < min_d {
+                            let ex = dx / dist;
+                            let ez = dz / dist;
+                            let rel = (cvx - self.yarn.vx) * ex + (cvz - self.yarn.vz) * ez;
+                            self.yarn.x += ex * (min_d - dist);
+                            self.yarn.z += ez * (min_d - dist);
+                            if rel > 0.0 {
+                                self.yarn.push(ex * rel * 1.12, ez * rel * 1.12, if rel > 500.0 { 90.0 } else { 0.0 });
+                            }
+                        }
+                    }
+                }
+                self.yarn.step(dt, self.yarn_held);
+
+                let (ycx, ycy) = self.yarn.center_2d();
+                let hover = self.yarn_held || (out.hotspot_x - ycx).hypot(out.hotspot_y - ycy) <= self.yarn.r + 18.0;
+                if hover != self.last_yarn_hover {
+                    self.last_yarn_hover = hover;
+                    unsafe {
+                        let _: () = msg1(self.yarn_hit_panel, c"setIgnoresMouseEvents:", if hover { NO } else { YES });
+                    }
+                }
+                let hr_s = (self.yarn.r * 2.4).ceil().max(72.0) as f64;
+                let prim_h = Self::primary_screen_height();
+                let h_left = ycx as f64 - hr_s * 0.5;
+                let h_bottom = prim_h - (ycy as f64 + hr_s * 0.5);
+                if (h_left - self.last_yarn_hit_rect.origin.x).abs() >= 0.5
+                    || (h_bottom - self.last_yarn_hit_rect.origin.y).abs() >= 0.5
+                {
+                    let hrect = CGRect::new(h_left, h_bottom, hr_s, hr_s);
+                    self.last_yarn_hit_rect = hrect;
+                    unsafe {
+                        ca_transaction_begin_no_actions();
+                        let _: () = msg2(self.yarn_hit_panel, c"setFrame:display:", hrect, NO);
+                        ca_transaction_commit();
+                    }
+                }
+            }
+
+            let ripple_info = if let Some(mut rp) = self.ripples {
+                rp.t += dt;
+                if rp.t >= 0.5 {
+                    self.ripples = None;
+                    None
+                } else {
+                    self.ripples = Some(rp);
+                    Some((rp.x, rp.y, rp.t / 0.5, rp.s))
+                }
+            } else {
+                None
+            };
+
+            // Follow cursor freely everywhere on screen including Menu Bar, Notch, Popovers, and Dock
+            let (sx, sy, _vp_w, _vp_h) = self.screen_top;
+            let prim_h = Self::primary_screen_height();
+            let render_x = out.x - sx;
+            let render_y = out.y - sy;
+
+            let (pw, ph) = self.pet_panel_size;
+            let p_left = (sx as f64 + render_x as f64 - pw * 0.5).floor();
+            let p_top = (sy as f64 + render_y as f64 - ph * 0.62).floor();
+            let p_cocoa_y = prim_h - (p_top + ph);
+            let anchor_local_x = sx as f32 + render_x - p_left as f32;
+            let anchor_local_y = sy as f32 + render_y - p_top as f32;
+
+            pack_gpu_frame_opts(
+                &mut self.gpu_frame,
+                self.prefs.coat,
+                &out.pose,
+                out.scale,
+                pw as f32,
+                ph as f32,
+                anchor_local_x,
+                anchor_local_y,
+                ripple_info,
+                self.prefs.show_bones,
+            );
+            let pet_rect = pet_tight_rect(&self.gpu_frame, pw as f32, ph as f32);
+
+            unsafe {
+                ca_transaction_begin_no_actions();
+                if (p_left - self.last_pet_origin.0).abs() >= 0.5
+                    || (p_cocoa_y - self.last_pet_origin.1).abs() >= 0.5
+                {
+                    self.last_pet_origin = (p_left, p_cocoa_y);
+                    let _: () = msg1(
+                        self.pet_panel,
+                        c"setFrameOrigin:",
+                        CGPoint { x: p_left, y: p_cocoa_y },
+                    );
+                }
+                self.metal.render_scene(
+                    &mut self.pet_surface,
+                    [0.0, 0.0, 0.0, 0.0],
+                    &[],
+                    &[(&self.gpu_frame, pet_rect)],
+                    None,
+                );
+                ca_transaction_commit();
+            }
+
+            if self.prefs.yarn {
+                let (ycx, ycy) = self.yarn.center_2d();
+                let y_left = (ycx as f64 - YARN_PANEL_SIZE * 0.5).floor();
+                let y_top = (ycy as f64 - YARN_PANEL_SIZE * 0.5).floor();
+                let y_cocoa_y = prim_h - (y_top + YARN_PANEL_SIZE);
+                let yu = self.yarn.pack_uniforms(
+                    YARN_PANEL_SIZE as f32,
+                    YARN_PANEL_SIZE as f32,
+                    y_left as f32,
+                    y_top as f32,
+                );
+                let y_rect = yarn_tight_rect(&yu, YARN_PANEL_SIZE as f32, YARN_PANEL_SIZE as f32);
+                unsafe {
+                    ca_transaction_begin_no_actions();
+                    if (y_left - self.last_yarn_origin.0).abs() >= 0.5
+                        || (y_cocoa_y - self.last_yarn_origin.1).abs() >= 0.5
+                    {
+                        self.last_yarn_origin = (y_left, y_cocoa_y);
+                        let _: () = msg1(
+                            self.yarn_panel,
+                            c"setFrameOrigin:",
+                            CGPoint { x: y_left, y: y_cocoa_y },
+                        );
+                    }
+                    self.metal.render_scene(
+                        &mut self.yarn_surface,
+                        [0.0, 0.0, 0.0, 0.0],
+                        &[(&yu, y_rect)],
+                        &[],
+                        None,
+                    );
+                    ca_transaction_commit();
+                }
+            }
+
+            self.update_dot_panel(out.hotspot_x, out.hotspot_y, prim_h);
+        }
+
+        // Low-overhead adaptive frame pacing: instantaneous 60 FPS on input/clicks/drag, calm at idle
+        let input_active = (now_ms - self.last_input_ms) < 260.0 || self.dot_pressed;
+        let desktop_hz = if self.paused || self.inside_studio {
+            if self.inside_studio { 12.0 } else { 10.0 }
+        } else if input_active {
+            60.0
+        } else {
+            match desktop_state {
+                PetState::Sleep => 12.0,
+                PetState::Idle | PetState::Sit => {
+                    if desktop_away > 2.0 || self.yarn_held || self.prefs.yarn && self.yarn.vx.hypot(self.yarn.vz) > 4.0 {
+                        60.0
+                    } else {
+                        20.0
+                    }
+                }
+                _ => 60.0,
+            }
+        };
+        let target_hz = if self.studio.visible {
+            self.studio.desired_hz().max(desktop_hz).min(self.max_fps)
+        } else {
+            desktop_hz.min(self.max_fps)
+        };
+        if !self.timer.is_null() {
+            unsafe {
+                CFRunLoopTimerSetNextFireDate(self.timer, CFAbsoluteTimeGetCurrent() + 1.0 / target_hz);
+            }
+        }
+    }
+
+    fn rebuild_menu(&mut self) {
+        unsafe {
+            let _: () = msg0(self.menu, c"removeAllItems");
+            let add_item = |menu: Id, title: &str, action: Option<&std::ffi::CStr>, tag: isize, checked: bool, key: &str| -> Id {
+                let act = action.map_or(null_mut(), |s| sel(s));
+                let item: Id = msg3(
+                    msg0::<Id>(cls(c"NSMenuItem"), c"alloc"),
+                    c"initWithTitle:action:keyEquivalent:",
+                    ns_string(title),
+                    act,
+                    ns_string(key),
+                );
+                if action.is_some() {
+                    let _: () = msg1(item, c"setTarget:", self.handler_obj);
+                }
+                let _: () = msg1(item, c"setTag:", tag);
+                if checked {
+                    let _: () = msg1(item, c"setState:", 1isize);
+                }
+                let _: () = msg1(menu, c"addItem:", item);
+                let _: () = msg0(item, c"release");
+                item
+            };
+
+            add_item(self.menu, "Open Cat Cursor Window", Some(c"onOpenStudio:"), 0, false, "");
+            if !self.listen_access_ok {
+                add_item(
+                    self.menu,
+                    "Enable Global Scroll & Keys...",
+                    Some(c"onRequestScrollPermission:"),
+                    0,
+                    false,
+                    "",
+                );
+            }
+            let _: () = msg1(self.menu, c"addItem:", msg0::<Id>(cls(c"NSMenuItem"), c"separatorItem"));
+
+            add_item(self.menu, "Active on Desktop", Some(c"onTogglePause:"), 0, !self.paused, "");
+            add_item(
+                self.menu,
+                "Hide Arrow (Minimal Dot)",
+                Some(c"onToggleCursorReplace:"),
+                0,
+                self.prefs.cursor_replace,
+                "",
+            );
+            add_item(
+                self.menu,
+                "Desktop Yarn Ball",
+                Some(c"onToggleYarn:"),
+                0,
+                self.prefs.yarn,
+                "",
+            );
+
+            let _: () = msg1(self.menu, c"addItem:", msg0::<Id>(cls(c"NSMenuItem"), c"separatorItem"));
+
+            let pet_parent = add_item(self.menu, &format!("Pet: {}", self.prefs.coat.label()), None, 0, false, "");
+            let pet_sub: Id = msg0(cls(c"NSMenu"), c"new");
+            for (i, &c) in CoatId::ALL.iter().enumerate() {
+                add_item(pet_sub, c.label(), Some(c"onSelectCoat:"), i as isize, c == self.prefs.coat, "");
+            }
+            let _: () = msg1(pet_parent, c"setSubmenu:", pet_sub);
+            let _: () = msg0(pet_sub, c"release");
+
+            let size_parent = add_item(self.menu, &format!("Size: {:.2}x", self.prefs.scale), None, 0, false, "");
+            let size_sub: Id = msg0(cls(c"NSMenu"), c"new");
+            for (idx, (lbl, s)) in [
+                ("Small (0.85x)", 0.85f32),
+                ("Normal (1.00x)", 1.00),
+                ("Large (1.30x)", 1.30),
+                ("Giant (1.65x)", 1.65),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                add_item(
+                    size_sub,
+                    lbl,
+                    Some(c"onSelectSize:"),
+                    idx as isize,
+                    (self.prefs.scale - s).abs() < 0.08,
+                    "",
+                );
+            }
+            let _: () = msg1(size_parent, c"setSubmenu:", size_sub);
+            let _: () = msg0(size_sub, c"release");
+
+            let snd_lbl = if self.prefs.sound {
+                format!("Sound: On ({}%)", (self.prefs.volume * 100.0).round() as i32)
+            } else {
+                "Sound: Muted".to_string()
+            };
+            let snd_parent = add_item(self.menu, &snd_lbl, None, 0, false, "");
+            let snd_sub: Id = msg0(cls(c"NSMenu"), c"new");
+            add_item(snd_sub, "Sound Enabled", Some(c"onToggleSound:"), 0, self.prefs.sound, "");
+            let _: () = msg1(snd_sub, c"addItem:", msg0::<Id>(cls(c"NSMenuItem"), c"separatorItem"));
+            for (idx, pct) in [25i32, 50, 75, 100].into_iter().enumerate() {
+                add_item(
+                    snd_sub,
+                    &format!("Volume {pct}%"),
+                    Some(c"onSelectVolume:"),
+                    idx as isize,
+                    ((self.prefs.volume * 100.0).round() as i32 - pct).abs() <= 5,
+                    "",
+                );
+            }
+            let _: () = msg1(snd_parent, c"setSubmenu:", snd_sub);
+            let _: () = msg0(snd_sub, c"release");
+
+            let _: () = msg1(self.menu, c"addItem:", msg0::<Id>(cls(c"NSMenuItem"), c"separatorItem"));
+            add_item(self.menu, "Quit CatCursor", Some(c"onQuit:"), 0, false, "q");
+        }
+    }
+}
+
+extern "C" fn timer_callout(_timer: *mut c_void, info: *mut c_void) {
+    if info.is_null() {
+        return;
+    }
+    let state = unsafe { &mut *(info as *mut AppState) };
+    state.tick();
+}
+
+unsafe fn dispatch_scroll_event(ev: Id, is_global: bool) {
+    if ev.is_null() {
+        return;
+    }
+    let precise: i8 = msg0(ev, c"hasPreciseScrollingDeltas");
+    let dx: f64 = msg0(ev, c"scrollingDeltaX");
+    let dy: f64 = msg0(ev, c"scrollingDeltaY");
+    let mul = if precise != 0 { 2.8 } else { 28.0 };
+    let sx = (-dx * mul) as f32;
+    let sy = (-dy * mul) as f32;
+    let now_ms = CACurrentMediaTime() * 1000.0;
+    with_state(|st| {
+        st.last_input_ms = now_ms;
+        if st.studio.visible && st.studio.pointer_inside {
+            if !is_global {
+                st.studio.on_scroll(sx, sy, now_ms);
+            }
+        } else if !st.paused && !st.inside_studio && (!is_global || !st.tap_verified) {
+            st.prev_ev_counts[3] = CGEventSourceCounterForEventType(0, 22);
+            st.last_tap_ev_ms[3] = now_ms;
+            st.controller.scroll(sx, sy, now_ms);
+            if !st.timer.is_null() {
+                CFRunLoopTimerSetNextFireDate(st.timer, CFAbsoluteTimeGetCurrent());
+            }
+        }
+    });
+}
+
+unsafe extern "C" fn on_global_scroll_block(_block: *const c_void, ev: Id) {
+    dispatch_scroll_event(ev, true);
+}
+
+unsafe extern "C" fn on_local_scroll_block(_block: *const c_void, ev: Id) -> Id {
+    dispatch_scroll_event(ev, false);
+    ev
+}
+
+static SCROLL_DESC: BlockDescriptor = BlockDescriptor {
+    reserved: 0,
+    size: std::mem::size_of::<GlobalBlock>(),
+};
+
+static LOCAL_SCROLL_DESC: BlockDescriptor = BlockDescriptor {
+    reserved: 0,
+    size: std::mem::size_of::<GlobalMonitorBlock>(),
+};
+
+unsafe extern "C" fn event_tap_cb(
+    _proxy: *mut c_void,
+    event_type: u32,
+    event: CGEventRef,
+    user_info: *mut c_void,
+) -> CGEventRef {
+    if user_info.is_null() || event.is_null() {
+        return event;
+    }
+    let st = &mut *(user_info as *mut AppState);
+    if event_type == 0xFFFF_FFFE || event_type == 0xFFFF_FFFF {
+        if !st.event_tap.is_null() {
+            CGEventTapEnable(st.event_tap, true);
+        }
+        return event;
+    }
+
+    let now_ms = CACurrentMediaTime() * 1000.0;
+    if event_type == 10 {
+        let flags = CGEventGetFlags(event);
+        let cmd = (flags & 0x0010_0000) != 0;
+        let opt = (flags & 0x0008_0000) != 0;
+        if cmd && opt {
+            match CGEventGetIntegerValueField(event, 9) {
+                8 => {
+                    st.paused = !st.paused;
+                    st.sync_cursor_visibility();
+                    st.rebuild_menu();
+                }
+                46 => {
+                    st.prefs.cursor_replace = !st.prefs.cursor_replace;
+                    st.prefs.save();
+                    st.sync_cursor_visibility();
+                    st.rebuild_menu();
+                }
+                16 => {
+                    st.prefs.yarn = !st.prefs.yarn;
+                    if st.prefs.yarn {
+                        st.sync_yarn_bounds(true);
+                    }
+                    st.prefs.save();
+                    st.sync_cursor_visibility();
+                    st.rebuild_menu();
+                }
+                _ => {}
+            }
+        }
+        return event;
+    }
+
+    if st.paused || st.inside_studio {
+        return event;
+    }
+
+    if event_type == 14 {
+        let _pool = AutoreleasePool::new();
+        let nsev: Id = msg1(cls(c"NSEvent"), c"eventWithCGEvent:", event);
+        if !nsev.is_null() {
+            let sub: i16 = msg0(nsev, c"subtype");
+            if sub == 8 {
+                let d1: isize = msg0(nsev, c"data1");
+                let key_code = (d1 >> 16) & 0xFFFF;
+                let key_down = ((d1 >> 8) & 0xFF) == 0x0A;
+                if key_down {
+                    match key_code {
+                        0 => st.controller.meow(1.0),
+                        1 | 7 => st.controller.meow(0.0),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        return event;
+    }
+
+    let loc = CGEventGetLocation(event);
+    let x = loc.x as f32;
+    let y = loc.y as f32;
+    st.last_poll_pos = (x, y);
+
+    match event_type {
+        5 | 6 | 7 | 27 => {
+            st.last_input_ms = now_ms;
+            st.controller.pointer_move(x, y, now_ms);
+        }
+        1 => {
+            st.tap_verified = true;
+            st.last_input_ms = now_ms;
+            st.prev_ev_counts[0] = CGEventSourceCounterForEventType(0, 1);
+            st.last_tap_ev_ms[0] = now_ms;
+            let ctrl = (CGEventGetFlags(event) & 0x0004_0000) != 0;
+            if !st.yarn_held {
+                st.controller.press(if ctrl { SwatSide::Right } else { SwatSide::Left }, x, y, now_ms);
+            }
+            if !st.timer.is_null() {
+                CFRunLoopTimerSetNextFireDate(st.timer, CFAbsoluteTimeGetCurrent());
+            }
+        }
+        3 => {
+            st.tap_verified = true;
+            st.last_input_ms = now_ms;
+            st.prev_ev_counts[1] = CGEventSourceCounterForEventType(0, 3);
+            st.last_tap_ev_ms[1] = now_ms;
+            st.controller.press(SwatSide::Right, x, y, now_ms);
+            if !st.timer.is_null() {
+                CFRunLoopTimerSetNextFireDate(st.timer, CFAbsoluteTimeGetCurrent());
+            }
+        }
+        25 => {
+            st.tap_verified = true;
+            st.last_input_ms = now_ms;
+            st.prev_ev_counts[2] = CGEventSourceCounterForEventType(0, 25);
+            st.last_tap_ev_ms[2] = now_ms;
+            if CGEventGetIntegerValueField(event, 3) == 2 {
+                st.controller.press(SwatSide::Both, x, y, now_ms);
+            }
+            if !st.timer.is_null() {
+                CFRunLoopTimerSetNextFireDate(st.timer, CFAbsoluteTimeGetCurrent());
+            }
+        }
+        22 => {
+            st.tap_verified = true;
+            st.last_input_ms = now_ms;
+            st.prev_ev_counts[3] = CGEventSourceCounterForEventType(0, 22);
+            st.last_tap_ev_ms[3] = now_ms;
+            let continuous = CGEventGetIntegerValueField(event, 88) != 0;
+            let mul = if continuous { 2.8 } else { 28.0 };
+            let dy = CGEventGetDoubleValueField(event, 96) as f32 * mul;
+            let dx = CGEventGetDoubleValueField(event, 97) as f32 * mul;
+            st.controller.scroll(-dx, -dy, now_ms);
+            if !st.timer.is_null() {
+                CFRunLoopTimerSetNextFireDate(st.timer, CFAbsoluteTimeGetCurrent());
+            }
+        }
+        _ => {}
+    }
+    event
+}
+
+static mut GLOBAL_STATE: *mut AppState = null_mut();
+
+unsafe fn with_state<F: FnOnce(&mut AppState)>(f: F) {
+    if !GLOBAL_STATE.is_null() {
+        f(&mut *GLOBAL_STATE);
+    }
+}
+
+extern "C" fn app_reopen(_self: Id, _sel: *mut c_void, _app: Id, _has_visible: i8) -> i8 {
+    unsafe {
+        with_state(|st| {
+            st.studio.show_and_focus();
+        });
+    }
+    YES
+}
+
+extern "C" fn menu_will_open(_self: Id, _sel: *mut c_void, _menu: Id) {
+    unsafe {
+        with_state(|st| {
+            st.menu_open = true;
+            st.sync_cursor_visibility();
+            st.rebuild_menu();
+        });
+    }
+}
+
+extern "C" fn menu_did_close(_self: Id, _sel: *mut c_void, _menu: Id) {
+    unsafe {
+        with_state(|st| {
+            st.menu_open = false;
+            st.sync_cursor_visibility();
+        });
+    }
+}
+
+extern "C" fn on_open_studio(_self: Id, _sel: *mut c_void, _sender: Id) {
+    unsafe {
+        with_state(|st| {
+            st.studio.show_and_focus();
+        });
+    }
+}
+
+extern "C" fn on_request_scroll_permission(_self: Id, _sel: *mut c_void, _sender: Id) {
+    unsafe {
+        with_state(|st| {
+            st.request_global_scroll_access();
+        });
+    }
+}
+
+extern "C" fn on_toggle_pause(_self: Id, _sel: *mut c_void, _sender: Id) {
+    unsafe {
+        with_state(|st| {
+            st.paused = !st.paused;
+            st.sync_cursor_visibility();
+            st.rebuild_menu();
+        });
+    }
+}
+
+extern "C" fn on_toggle_cursor_replace(_self: Id, _sel: *mut c_void, _sender: Id) {
+    unsafe {
+        with_state(|st| {
+            st.prefs.cursor_replace = !st.prefs.cursor_replace;
+            st.prefs.save();
+            st.sync_cursor_visibility();
+            st.rebuild_menu();
+        });
+    }
+}
+
+extern "C" fn on_toggle_yarn(_self: Id, _sel: *mut c_void, _sender: Id) {
+    unsafe {
+        with_state(|st| {
+            st.prefs.yarn = !st.prefs.yarn;
+            if st.prefs.yarn {
+                st.sync_yarn_bounds(true);
+            }
+            st.prefs.save();
+            st.sync_cursor_visibility();
+            st.rebuild_menu();
+        });
+    }
+}
+
+extern "C" fn on_select_coat(_self: Id, _sel: *mut c_void, sender: Id) {
+    unsafe {
+        let tag: isize = msg0(sender, c"tag");
+        with_state(|st| {
+            if let Some(&c) = CoatId::ALL.get(tag as usize) {
+                st.prefs.coat = c;
+                st.controller.set_coat(c);
+                st.audio.set_coat(c);
+                st.prefs.save();
+                st.rebuild_menu();
+            }
+        });
+    }
+}
+
+extern "C" fn on_select_size(_self: Id, _sel: *mut c_void, sender: Id) {
+    unsafe {
+        let tag: isize = msg0(sender, c"tag");
+        const SIZES: [f32; 4] = [0.85, 1.00, 1.30, 1.65];
+        with_state(|st| {
+            if let Some(&s) = SIZES.get(tag as usize) {
+                st.prefs.scale = s;
+                st.sync_scale();
+                st.sync_yarn_bounds(false);
+                st.prefs.save();
+                st.rebuild_menu();
+            }
+        });
+    }
+}
+
+extern "C" fn on_toggle_sound(_self: Id, _sel: *mut c_void, _sender: Id) {
+    unsafe {
+        with_state(|st| {
+            st.prefs.sound = !st.prefs.sound;
+            st.audio.set_enabled(st.prefs.sound);
+            st.prefs.save();
+            st.rebuild_menu();
+        });
+    }
+}
+
+extern "C" fn on_select_volume(_self: Id, _sel: *mut c_void, sender: Id) {
+    unsafe {
+        let tag: isize = msg0(sender, c"tag");
+        const VOLS: [f32; 4] = [0.25, 0.5, 0.75, 1.0];
+        with_state(|st| {
+            if let Some(&v) = VOLS.get(tag as usize) {
+                st.prefs.sound = true;
+                st.prefs.volume = v;
+                st.audio.set_enabled(true);
+                st.audio.set_volume(v);
+                st.controller.meow(if v > 0.5 { 1.0 } else { 0.0 });
+                st.prefs.save();
+                st.rebuild_menu();
+            }
+        });
+    }
+}
+
+extern "C" fn on_quit(_self: Id, _sel: *mut c_void, _sender: Id) {
+    unsafe {
+        with_state(|st| {
+            st.cursor.maintain_hidden(false);
+            if !st.timer.is_null() {
+                CFRunLoopTimerInvalidate(st.timer);
+            }
+            if !st.event_tap.is_null() {
+                CFMachPortInvalidate(st.event_tap);
+            }
+        });
+        let app: Id = msg0(cls(c"NSApplication"), c"sharedApplication");
+        let _: () = msg1(app, c"terminate:", NIL);
+    }
+}
+
+extern "C" fn yarn_mouse_down(_self: Id, _sel: *mut c_void, _ev: Id) {
+    unsafe {
+        let loc: CGPoint = msg0(cls(c"NSEvent"), c"mouseLocation");
+        let sh = AppState::primary_screen_height();
+        let gx = loc.x as f32;
+        let gy = (sh - loc.y) as f32;
+        with_state(|st| {
+            let (ycx, ycy) = st.yarn.center_2d();
+            if (gx - ycx).hypot(gy - ycy) <= st.yarn.r + 22.0 {
+                st.yarn_held = true;
+                st.controller.pointer_move(gx, gy, CACurrentMediaTime() * 1000.0);
+                st.controller.grab(
+                    st.yarn.r * 1.45 / st.prefs.scale,
+                    st.yarn.r * crate::math::COS_E,
+                    None,
+                );
+            }
+        });
+    }
+}
+
+extern "C" fn yarn_mouse_dragged(_self: Id, _sel: *mut c_void, _ev: Id) {
+    unsafe {
+        let loc: CGPoint = msg0(cls(c"NSEvent"), c"mouseLocation");
+        let sh = AppState::primary_screen_height();
+        let gx = loc.x as f32;
+        let gy = (sh - loc.y) as f32;
+        with_state(|st| {
+            if st.yarn_held {
+                st.controller.pointer_move(gx, gy, CACurrentMediaTime() * 1000.0);
+            }
+        });
+    }
+}
+
+extern "C" fn yarn_mouse_up(_self: Id, _sel: *mut c_void, _ev: Id) {
+    unsafe {
+        with_state(|st| {
+            if st.yarn_held {
+                st.yarn_held = false;
+                st.controller.drop();
+                let spd = st.yarn.vx.hypot(st.yarn.vz);
+                let cap = if spd < 60.0 { 0.0 } else { (1100.0 / spd).min(1.0) };
+                st.yarn.vx *= cap;
+                st.yarn.vz *= cap;
+            }
+        });
+    }
+}
+
+extern "C" fn overlay_constrain_frame(_self: Id, _sel: Sel, rect: CGRect, _screen: Id) -> CGRect {
+    rect
+}
+
+extern "C" fn overlay_ret_no(_self: Id, _sel: Sel) -> i8 {
+    NO
+}
+
+unsafe fn register_classes() -> (Class, Class, Class) {
+    let h_cls = objc_allocateClassPair(cls(c"NSObject"), c"CatMenuHandler".as_ptr(), 0);
+    for (name, imp, sig) in [
+        (c"applicationShouldHandleReopen:hasVisibleWindows:", app_reopen as *const c_void, c"c@:@c"),
+        (c"menuWillOpen:", menu_will_open as *const c_void, c"v@:@"),
+        (c"menuDidClose:", menu_did_close as *const c_void, c"v@:@"),
+        (c"onOpenStudio:", on_open_studio as *const c_void, c"v@:@"),
+        (c"onRequestScrollPermission:", on_request_scroll_permission as *const c_void, c"v@:@"),
+        (c"onTogglePause:", on_toggle_pause as *const c_void, c"v@:@"),
+        (c"onToggleCursorReplace:", on_toggle_cursor_replace as *const c_void, c"v@:@"),
+        (c"onToggleYarn:", on_toggle_yarn as *const c_void, c"v@:@"),
+        (c"onSelectCoat:", on_select_coat as *const c_void, c"v@:@"),
+        (c"onSelectSize:", on_select_size as *const c_void, c"v@:@"),
+        (c"onToggleSound:", on_toggle_sound as *const c_void, c"v@:@"),
+        (c"onSelectVolume:", on_select_volume as *const c_void, c"v@:@"),
+        (c"onQuit:", on_quit as *const c_void, c"v@:@"),
+    ] {
+        class_addMethod(h_cls, sel(name), imp, sig.as_ptr());
+    }
+    objc_registerClassPair(h_cls);
+
+    let y_cls = objc_allocateClassPair(cls(c"NSView"), c"CatYarnView".as_ptr(), 0);
+    for (name, imp, sig) in [
+        (c"mouseDown:", yarn_mouse_down as *const c_void, c"v@:@"),
+        (c"mouseDragged:", yarn_mouse_dragged as *const c_void, c"v@:@"),
+        (c"mouseUp:", yarn_mouse_up as *const c_void, c"v@:@"),
+    ] {
+        class_addMethod(y_cls, sel(name), imp, sig.as_ptr());
+    }
+    objc_registerClassPair(y_cls);
+
+    let p_cls = objc_allocateClassPair(cls(c"NSPanel"), c"CatOverlayPanel".as_ptr(), 0);
+    objc_registerClassPair(p_cls);
+    let _ = class_addMethod(
+        p_cls,
+        sel(c"constrainFrameRect:toScreen:"),
+        overlay_constrain_frame as *const c_void,
+        c"{CGRect={CGPoint=dd}{CGSize=dd}}@:{CGRect={CGPoint=dd}{CGSize=dd}}@".as_ptr(),
+    );
+    let _ = class_addMethod(p_cls, sel(c"canBecomeKeyWindow"), overlay_ret_no as *const c_void, c"c@:".as_ptr());
+    let _ = class_addMethod(p_cls, sel(c"canBecomeMainWindow"), overlay_ret_no as *const c_void, c"c@:".as_ptr());
+
+    (h_cls, y_cls, p_cls)
+}
+
+unsafe fn make_overlay_panel(panel_cls: Class, rect: CGRect, level: isize, ignores_mouse: bool, custom_view_cls: Option<Class>) -> Id {
+    // Nonactivating borderless NSPanel without setFloatingPanel: preserves true kCGMaximumWindowLevel (2147483631)
+    let panel: Id = msg4(
+        msg0::<Id>(panel_cls, c"alloc"),
+        c"initWithContentRect:styleMask:backing:defer:",
+        rect,
+        1usize << 7,
+        2usize,
+        NO,
+    );
+    let _: () = msg1(panel, c"setOpaque:", NO);
+    let clear: Id = msg0(cls(c"NSColor"), c"clearColor");
+    let _: () = msg1(panel, c"setBackgroundColor:", clear);
+    let _: () = msg1(panel, c"setHasShadow:", NO);
+    let _: () = msg1(panel, c"setLevel:", level);
+    let _: () = msg1(panel, c"setIgnoresMouseEvents:", if ignores_mouse { YES } else { NO });
+    let _: () = msg1(panel, c"setHidesOnDeactivate:", NO);
+    let _: () = msg1(panel, c"setWorksWhenModal:", YES);
+    let _: () = msg1(panel, c"setCollectionBehavior:", 1usize | 16 | 64 | 256);
+
+    if let Some(vcls) = custom_view_cls {
+        let view: Id = msg1(
+            msg0::<Id>(vcls, c"alloc"),
+            c"initWithFrame:",
+            CGRect::new(0.0, 0.0, rect.size.width, rect.size.height),
+        );
+        let _: () = msg1(panel, c"setContentView:", view);
+        let _: () = msg0(view, c"release");
+    }
+    panel
+}
+
+unsafe fn make_dot_panel(panel_cls: Class, level: isize) -> (Id, Id) {
+    let panel = make_overlay_panel(panel_cls, CGRect::new(0.0, 0.0, DOT_PANEL_SIZE, DOT_PANEL_SIZE), level, true, None);
+    let view: Id = msg0(panel, c"contentView");
+    let _: () = msg1(view, c"setWantsLayer:", YES);
+    let root: Id = msg0(view, c"layer");
+    let dot: Id = msg0(cls(c"CALayer"), c"layer");
+    let sz = 15.0f64;
+    let off = (DOT_PANEL_SIZE - sz) * 0.5;
+    let _: () = msg1(dot, c"setFrame:", CGRect::new(off, off, sz, sz));
+    let _: () = msg1(dot, c"setCornerRadius:", sz * 0.5);
+    let fill_ns: Id = msg4(cls(c"NSColor"), c"colorWithSRGBRed:green:blue:alpha:", 0.02, 0.02, 0.02, 1.0);
+    let fill_cg: *const c_void = msg0(fill_ns, c"CGColor");
+    let _: () = msg1(dot, c"setBackgroundColor:", fill_cg);
+    let rim_ns: Id = msg4(cls(c"NSColor"), c"colorWithSRGBRed:green:blue:alpha:", 0.965, 0.965, 0.953, 1.0);
+    let rim_cg: *const c_void = msg0(rim_ns, c"CGColor");
+    let _: () = msg1(dot, c"setBorderColor:", rim_cg);
+    let _: () = msg1(dot, c"setBorderWidth:", 2.4f64);
+    let _: () = msg1(dot, c"setShadowOpacity:", 0.25f32);
+    let _: () = msg1(dot, c"setShadowRadius:", 2.2f64);
+    let _: () = msg1(dot, c"setShadowOffset:", crate::macos::objc::CGSize { width: 0.0, height: -1.0 });
+    let _: () = msg1(root, c"addSublayer:", dot);
+    (panel, dot)
+}
+
+pub fn run_app() {
+    unsafe {
+        let _pool = AutoreleasePool::new();
+        signal(2, on_sig);
+        signal(15, on_sig);
+
+        let app: Id = msg0(cls(c"NSApplication"), c"sharedApplication");
+        let _: i8 = msg1(app, c"setActivationPolicy:", 0isize);
+
+        let (handler_cls, yarn_view_cls, overlay_panel_cls) = register_classes();
+        let handler_obj: Id = msg0(handler_cls, c"new");
+        let _: () = msg1(app, c"setDelegate:", handler_obj);
+
+        // Standard Cocoa app menu so Cmd+W closes Studio (to Desktop Mode) and Cmd+Q quits cleanly
+        let main_bar: Id = msg0(cls(c"NSMenu"), c"new");
+        let app_item: Id = msg0(cls(c"NSMenuItem"), c"new");
+        let app_menu: Id = msg0(cls(c"NSMenu"), c"new");
+        let close_it: Id = msg3(
+            msg0::<Id>(cls(c"NSMenuItem"), c"alloc"),
+            c"initWithTitle:action:keyEquivalent:",
+            ns_string("Close Studio"),
+            sel(c"performClose:"),
+            ns_string("w"),
+        );
+        let _: () = msg1(app_menu, c"addItem:", close_it);
+        let quit_it: Id = msg3(
+            msg0::<Id>(cls(c"NSMenuItem"), c"alloc"),
+            c"initWithTitle:action:keyEquivalent:",
+            ns_string("Quit CatCursor"),
+            sel(c"onQuit:"),
+            ns_string("q"),
+        );
+        let _: () = msg1(quit_it, c"setTarget:", handler_obj);
+        let _: () = msg1(app_menu, c"addItem:", quit_it);
+        let _: () = msg1(app_item, c"setSubmenu:", app_menu);
+        let _: () = msg1(main_bar, c"addItem:", app_item);
+        let _: () = msg1(app, c"setMainMenu:", main_bar);
+        for obj in [close_it, quit_it, app_menu, app_item, main_bar] {
+            let _: () = msg0(obj, c"release");
+        }
+
+        let metal = MetalContext::new().expect("Metal initialization failed");
+        let prefs = Prefs::load();
+        let sys_rm = AppState::system_reduce_motion();
+        let rm = prefs.reduced_motion || sys_rm;
+
+        let ev0 = CGEventCreate(null_mut());
+        let (init_x, init_y) = if !ev0.is_null() {
+            let p = CGEventGetLocation(ev0);
+            CFRelease(ev0);
+            (p.x as f32, p.y as f32)
+        } else {
+            (720.0, 450.0)
+        };
+
+        let (s_rect, top_x, top_y, backing, max_fps) = AppState::active_screen_info(init_x, init_y);
+
+        let mut controller = PetController::new(prefs.coat, init_x, init_y, prefs.scale, rm);
+        controller.set_bounds(0.0, 0.0);
+
+        let mut yarn = YarnBall::new();
+        yarn.set_bounds(
+            top_x,
+            top_x + s_rect.size.width as f32,
+            top_y + 38.0,
+            top_y + s_rect.size.height as f32 - 28.0,
+            prefs.scale,
+            true,
+        );
+
+        // kCGMaximumWindowLevel (key 14 = 2147483631): stays strictly above Stats, StatusItems, Menu Bar, and Popovers
+        let max_level = CGWindowLevelForKey(14) as isize;
+        let pw = (PET_BASE_W * prefs.scale as f64).ceil().max(240.0);
+        let ph = (PET_BASE_H * prefs.scale as f64).ceil().max(260.0);
+        let pet_panel = make_overlay_panel(overlay_panel_cls, CGRect::new(0.0, 0.0, pw, ph), max_level, true, None);
+        let pet_view: Id = msg0(pet_panel, c"contentView");
+        let pet_surface = metal.create_surface_with_tx(pet_view, pw, ph, backing, true);
+
+        let (dot_panel, dot_layer) = make_dot_panel(overlay_panel_cls, max_level);
+
+        let yarn_panel = make_overlay_panel(
+            overlay_panel_cls,
+            CGRect::new(0.0, 0.0, YARN_PANEL_SIZE, YARN_PANEL_SIZE),
+            max_level - 1,
+            true,
+            None,
+        );
+        let yarn_view: Id = msg0(yarn_panel, c"contentView");
+        let yarn_surface = metal.create_surface_with_tx(yarn_view, YARN_PANEL_SIZE, YARN_PANEL_SIZE, backing, true);
+
+        let yarn_hit_panel = make_overlay_panel(
+            overlay_panel_cls,
+            CGRect::new(0.0, 0.0, 80.0, 80.0),
+            max_level,
+            true,
+            Some(yarn_view_cls),
+        );
+
+        // Status bar icon + menu
+        let status_bar: Id = msg0(cls(c"NSStatusBar"), c"systemStatusBar");
+        let status_item: Id = msg1(status_bar, c"statusItemWithLength:", -1.0f64);
+        let btn: Id = msg0(status_item, c"button");
+        let sym: Id = msg2(
+            cls(c"NSImage"),
+            c"imageWithSystemSymbolName:accessibilityDescription:",
+            ns_string("pawprint.fill"),
+            ns_string("CatCursor"),
+        );
+        if !sym.is_null() {
+            let _: () = msg1(sym, c"setTemplate:", YES);
+            let _: () = msg1(btn, c"setImage:", sym);
+        } else {
+            let _: () = msg1(btn, c"setTitle:", ns_string("Cat"));
+        }
+        let menu: Id = msg0(cls(c"NSMenu"), c"new");
+        let _: () = msg1(menu, c"setDelegate:", handler_obj);
+        let _: () = msg1(status_item, c"setMenu:", menu);
+
+        let demo_mode = std::env::args().any(|a| a == "--demo");
+        let mut studio = StudioWindow::create(&metal, prefs.coat, backing);
+        if demo_mode {
+            studio.visible = true;
+        }
+        let audio = AudioEngine::new(prefs.coat, prefs.sound, prefs.volume);
+
+        let scroll_global_block = Box::leak(Box::new(GlobalBlock {
+            isa: &raw const _NSConcreteGlobalBlock as *const c_void,
+            flags: 1 << 28,
+            reserved: 0,
+            invoke: on_global_scroll_block,
+            descriptor: &SCROLL_DESC,
+        }));
+        let scroll_global_mon: Id = msg2(
+            cls(c"NSEvent"),
+            c"addGlobalMonitorForEventsMatchingMask:handler:",
+            1u64 << 22,
+            scroll_global_block as *mut GlobalBlock as Id,
+        );
+
+        let scroll_local_block = Box::leak(Box::new(GlobalMonitorBlock {
+            isa: &raw const _NSConcreteGlobalBlock as *const c_void,
+            flags: 1 << 28,
+            reserved: 0,
+            invoke: on_local_scroll_block,
+            descriptor: &LOCAL_SCROLL_DESC,
+        }));
+        let scroll_local_mon: Id = msg2(
+            cls(c"NSEvent"),
+            c"addLocalMonitorForEventsMatchingMask:handler:",
+            1u64 << 22,
+            scroll_local_block as *mut GlobalMonitorBlock as Id,
+        );
+
+        let listen_ok = AXIsProcessTrusted() != 0 || CGPreflightListenEventAccess() != 0;
+        let state = Box::new(AppState {
+            prefs: prefs.clone(),
+            paused: false,
+            menu_open: false,
+            menu_shrink: 0.0,
+            inside_studio: false,
+            tap_verified: false,
+            listen_access_ok: listen_ok,
+            demo_mode,
+            demo_start_s: CACurrentMediaTime(),
+            demo_stage: 0,
+            controller,
+            yarn,
+            yarn_held: false,
+            prev_cat_pos: None,
+            ripples: None,
+            audio,
+            cursor: CursorGuard::new(),
+            metal,
+            pet_panel,
+            pet_surface,
+            pet_panel_size: (pw, ph),
+            last_pet_origin: (-1e6, -1e6),
+            overlay_visible: false,
+            dot_panel,
+            dot_layer,
+            dot_visible: false,
+            last_dot_origin: (-1e6, -1e6),
+            last_dot_pressed: false,
+            yarn_panel,
+            yarn_surface,
+            yarn_visible: false,
+            last_yarn_origin: (-1e6, -1e6),
+            screen_cocoa_rect: s_rect,
+            screen_top: (top_x, top_y, s_rect.size.width as f32, s_rect.size.height as f32),
+            screen_scale: backing,
+            yarn_hit_panel,
+            last_yarn_hit_rect: CGRect::default(),
+            last_yarn_hover: false,
+            studio,
+            _status_item: status_item,
+            menu,
+            handler_obj,
+            _scroll_global_mon: scroll_global_mon,
+            _scroll_local_mon: scroll_local_mon,
+            gpu_frame: Box::new(GpuFrame::default()),
+            event_tap: null_mut(),
+            timer: null_mut(),
+            last_tick_s: CACurrentMediaTime(),
+            last_input_ms: CACurrentMediaTime() * 1000.0,
+            last_poll_pos: (init_x, init_y),
+            prev_btns: [false; 3],
+            prev_ev_counts: [
+                CGEventSourceCounterForEventType(0, 1),
+                CGEventSourceCounterForEventType(0, 3),
+                CGEventSourceCounterForEventType(0, 25),
+                CGEventSourceCounterForEventType(0, 22),
+            ],
+            last_tap_ev_ms: [-1e9; 4],
+            dot_pressed: false,
+            max_fps,
+        });
+
+        let state_ptr = Box::into_raw(state);
+        GLOBAL_STATE = state_ptr;
+
+        let mask: u64 = (1 << 1)
+            | (1 << 3)
+            | (1 << 5)
+            | (1 << 6)
+            | (1 << 7)
+            | (1 << 10)
+            | (1 << 14)
+            | (1 << 22)
+            | (1 << 25)
+            | (1 << 27);
+        let tap = CGEventTapCreate(1, 0, 1, mask, event_tap_cb, state_ptr as *mut c_void);
+        if !tap.is_null() {
+            (*state_ptr).event_tap = tap;
+            let src = CFMachPortCreateRunLoopSource(null_mut(), tap, 0);
+            CFRunLoopAddSource(CFRunLoopGetMain(), src, kCFRunLoopCommonModes);
+            CFRelease(src);
+        }
+
+        let mut ctx = CFRunLoopTimerContext {
+            version: 0,
+            info: state_ptr as *mut c_void,
+            retain: null_mut(),
+            release: null_mut(),
+            copy_description: null_mut(),
+        };
+        let timer = CFRunLoopTimerCreate(
+            null_mut(),
+            CFAbsoluteTimeGetCurrent() + 0.01,
+            100.0,
+            0,
+            0,
+            timer_callout,
+            &mut ctx,
+        );
+        (*state_ptr).timer = timer;
+        CFRunLoopAddTimer(CFRunLoopGetMain(), timer, kCFRunLoopCommonModes);
+
+        (*state_ptr).rebuild_menu();
+        (*state_ptr).studio.sync_header_state(
+            &(*state_ptr).metal,
+            (*state_ptr).prefs.coat,
+            (*state_ptr).paused,
+            (*state_ptr).prefs.cursor_replace,
+            (*state_ptr).prefs.sound,
+            (*state_ptr).prefs.volume,
+            (*state_ptr).listen_access_ok,
+        );
+        (*state_ptr).sync_cursor_visibility();
+        (*state_ptr).tick();
+
+        let _: () = msg0(app, c"run");
+    }
+}

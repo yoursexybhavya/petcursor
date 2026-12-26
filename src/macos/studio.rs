@@ -1,0 +1,2559 @@
+use std::ffi::{c_void, CStr};
+use std::ptr::null_mut;
+
+use crate::audio::AudioEngine;
+use crate::clips::{eval_clip, ClipId};
+use crate::controller::{PetController, PetState, SwatSide};
+use crate::macos::metal::{
+    pet_tight_rect, yarn_tight_rect, GpuDotUniforms, MetalContext, MetalSurface,
+};
+use crate::macos::objc::{
+    ca_transaction_begin_no_actions, ca_transaction_commit, class_addMethod, cls, make_empty_cursor,
+    msg0, msg1, msg2, msg3, msg4, ns_string, nsimage_from_bgra, objc_allocateClassPair,
+    objc_registerClassPair, sel, CACurrentMediaTime, CGEventSourceFlagsState,
+    CGPathCreateWithEllipseInRect, CGPathRelease, CGPoint, CGRect, CGSize, Class, Id, NIL, NO, YES,
+};
+use crate::math::{COS_E, SIN_E};
+use crate::pose::CoatId;
+use crate::rig::{pack_gpu_frame_opts, GpuFrame};
+use crate::yarn::YarnBall;
+
+#[derive(Copy, Clone, Eq, PartialEq)]
+pub enum StudioTab {
+    Play = 0,
+    SpriteSheet = 1,
+}
+
+#[derive(Copy, Clone)]
+pub enum StudioCommand {
+    None,
+    ToggleDesktopPause,
+    ToggleDesktopReplace,
+    ToggleSound,
+    SetVolume(f32),
+    SelectCoat(CoatId),
+    RequestScrollPermission,
+}
+
+struct MeowCardState {
+    x: f32,
+    y: f32,
+    dragging: bool,
+    drag_off_x: f32,
+    drag_off_y: f32,
+    moved_px: f32,
+    trashed: bool,
+    renamed_purr: bool,
+    duplicated: bool,
+    ctrl_down: bool,
+    copy_x: f32,
+    copy_y: f32,
+    open_modal: u8, // 0=none, 1=open text, 2=get info
+}
+
+struct PlayDemo {
+    active_btn: Option<usize>,
+    timer: f32,
+    mode: u8, // 0=none, 1=move orbit, 2=drag_yarn, 3=load_hold
+}
+
+const DOCK_SPECS: [(&str, ClipId, f32); 11] = [
+    ("Move", ClipId::Walk, 0.25),
+    ("Left click", ClipId::PawLeft, 0.36),
+    ("Right click", ClipId::PawRight, 0.36),
+    ("Middle click", ClipId::PawBoth, 0.38),
+    ("Drag yarn", ClipId::Stretch, 0.45),
+    ("Load", ClipId::Loading, 0.25),
+    ("Scroll", ClipId::Roll, 0.35),
+    ("Volume", ClipId::Meow, 0.48),
+    ("Shake gently", ClipId::Purr360, 0.36),
+    ("Shake hard", ClipId::SpinFall, 0.56),
+    ("Rest", ClipId::Sleep, 0.30),
+];
+
+const COMPASS_DIRS: [(isize, &str, f32); 9] = [
+    (0, "↖", -2.356),
+    (1, "↑", 3.1416),
+    (2, "↗", 2.356),
+    (3, "←", -1.5708),
+    (4, "⟳", -0.7854),
+    (5, "→", 1.5708),
+    (6, "↙", -0.7854),
+    (7, "↓", 0.0),
+    (8, "↘", 0.7854),
+];
+
+const SPEEDS: [f32; 4] = [0.25, 0.5, 1.0, 1.5];
+
+pub struct StudioWindow {
+    pub window: Id,
+    pub visible: bool,
+    pub pointer_inside: bool,
+    tab: StudioTab,
+
+    _root_view: Id,
+    header_view: Id,
+    logo_iv: Id,
+    title_lbl: Id,
+    tab_play_btn: Id,
+    tab_sheet_btn: Id,
+    pet_avatar_btns: Vec<Id>,
+    scroll_unlock_btn: Id,
+    desktop_mode_btn: Id,
+    replace_btn: Id,
+    sound_btn: Id,
+
+    // Play tab views & sim state
+    play_container: Id,
+    play_arena_view: Id,
+    play_metal_view: Id,
+    play_surface: MetalSurface,
+    vol_view: Id,
+    vol_fill_layer: Id,
+    vol_knob_layer: Id,
+    vol_icon_iv: Id,
+    vol_dragging: bool,
+    vol_hover: bool,
+
+    meow_card_view: Id,
+    meow_name_lbl: Id,
+    meow_copy_view: Id,
+    meow_modal_view: Id,
+    meow_modal_title: Id,
+    meow_modal_body: Id,
+    _meow_modal_close: Id,
+    meow_menu: Id,
+    restore_meow_btn: Id,
+
+    dock_bg: Id,
+    dock_halos: Vec<Id>,
+    dock_btns: Vec<Id>,
+    dock_hover_idx: Option<usize>,
+    dock_anim_prev: Option<usize>,
+    dock_anim_phase: f32,
+    dock_anim_accum: f32,
+    dock_live_img: Id,
+    load_progress_layer: Id,
+
+    play_ctrl: PetController,
+    play_yarn: YarnBall,
+    play_yarn_held: bool,
+    play_pointer: (f32, f32),
+    play_inside: bool,
+    play_hover_arena: bool,
+    play_btn_pressed: bool,
+    play_input_ms: f64,
+    empty_cursor: Id,
+    cocoa_cursor_hidden: bool,
+    play_ripple: Option<(f32, f32, f32, f32)>,
+    play_prev_pos: Option<(f32, f32)>,
+    play_state: PetState,
+    play_away: f32,
+    meow_card: MeowCardState,
+    play_demo: PlayDemo,
+
+    // Sprite sheet views & state
+    sheet_container: Id,
+    turntable_stage: Id,
+    turntable_metal_view: Id,
+    turntable_surface: MetalSurface,
+    turntable_hint_lbl: Id,
+    turntable_disc_layer: Id,
+    turntable_dir_dots: Vec<Id>,
+
+    inspector_card: Id,
+    clip_btns: Vec<Id>,
+    play_pause_btn: Id,
+    prev_btn: Id,
+    next_btn: Id,
+    frame_lbl: Id,
+    scrubber: Id,
+    speed_btns: Vec<Id>,
+    compass_btns: Vec<Id>,
+    bones_btn: Id,
+    strip_card: Id,
+    strip_view: Id,
+    strip_metal_view: Id,
+    strip_surface: MetalSurface,
+    strip_cursor_layer: Id,
+
+    sheet_clip: ClipId,
+    sheet_phase: f32,
+    sheet_playing: bool,
+    sheet_speed: f32,
+    sheet_dir_idx: usize,
+    sheet_base_yaw: f32,
+    sheet_orbit_yaw: f32,
+    sheet_dragging: bool,
+    sheet_last_x: f32,
+    sheet_show_bones: bool,
+    last_scrub_frame: isize,
+    turntable_dirty: bool,
+    cached_strip_key: Option<(CoatId, ClipId, i32, bool, i32, i32)>,
+
+    win_w: f64,
+    win_h: f64,
+    backing: f64,
+    coat: CoatId,
+    volume: f32,
+    sound_on: bool,
+    listen_ok: bool,
+    pub pending_cmd: StudioCommand,
+    cached_thumb_coat: Option<CoatId>,
+    gpu_frame: Box<GpuFrame>,
+    strip_frames: Vec<GpuFrame>,
+    avatar_imgs: Vec<Id>,
+    dock_imgs: Vec<Id>,
+}
+
+static mut STUDIO_PTR: *mut StudioWindow = null_mut();
+
+pub unsafe fn studio_instance<'a>() -> Option<&'a mut StudioWindow> {
+    if STUDIO_PTR.is_null() {
+        None
+    } else {
+        Some(&mut *STUDIO_PTR)
+    }
+}
+
+unsafe fn cg_color(r: f64, g: f64, b: f64, a: f64) -> Id {
+    let col: Id = msg4(cls(c"NSColor"), c"colorWithSRGBRed:green:blue:alpha:", r, g, b, a);
+    msg0(col, c"CGColor")
+}
+
+unsafe fn style_view(view: Id, bg: [f64; 4], radius: f64, bd_w: f64, bd: [f64; 4]) {
+    let _: () = msg1(view, c"setWantsLayer:", YES);
+    let layer: Id = msg0(view, c"layer");
+    if !layer.is_null() {
+        let _: () = msg1(layer, c"setBackgroundColor:", cg_color(bg[0], bg[1], bg[2], bg[3]));
+        let _: () = msg1(layer, c"setCornerRadius:", radius);
+        let _: () = msg1(layer, c"setBorderWidth:", bd_w);
+        let _: () = msg1(layer, c"setBorderColor:", cg_color(bd[0], bd[1], bd[2], bd[3]));
+    }
+}
+
+unsafe fn make_attributed(text: &str, size: f64, semibold: bool, rgb: [f64; 3], align: usize) -> Id {
+    let font: Id = if semibold {
+        msg2(cls(c"NSFont"), c"systemFontOfSize:weight:", size, 0.28f64)
+    } else {
+        msg1(cls(c"NSFont"), c"systemFontOfSize:", size)
+    };
+    let color: Id = msg4(cls(c"NSColor"), c"colorWithSRGBRed:green:blue:alpha:", rgb[0], rgb[1], rgb[2], 1.0f64);
+    let pstyle: Id = msg0(cls(c"NSMutableParagraphStyle"), c"new");
+    let _: () = msg1(pstyle, c"setAlignment:", align);
+
+    let keys = [
+        ns_string("NSFont"),
+        ns_string("NSColor"),
+        ns_string("NSParagraphStyle"),
+    ];
+    let vals = [font, color, pstyle];
+    let dict: Id = msg3(
+        cls(c"NSDictionary"),
+        c"dictionaryWithObjects:forKeys:count:",
+        vals.as_ptr(),
+        keys.as_ptr(),
+        3usize,
+    );
+    let astr: Id = msg2(
+        msg0::<Id>(cls(c"NSAttributedString"), c"alloc"),
+        c"initWithString:attributes:",
+        ns_string(text),
+        dict,
+    );
+    let _: () = msg0(pstyle, c"release");
+    astr
+}
+
+unsafe fn make_pill_btn(
+    target: Id,
+    action: &CStr,
+    tag: isize,
+    title: &str,
+    size: f64,
+    semibold: bool,
+) -> Id {
+    let btn: Id = msg1(msg0::<Id>(cls(c"NSButton"), c"alloc"), c"initWithFrame:", CGRect::new(0.0, 0.0, 60.0, 28.0));
+    let _: () = msg1(btn, c"setBordered:", NO);
+    let _: () = msg1(btn, c"setButtonType:", 0usize);
+    let _: () = msg1(btn, c"setTarget:", target);
+    let _: () = msg1(btn, c"setAction:", sel(action));
+    let _: () = msg1(btn, c"setTag:", tag);
+    let _: () = msg1(btn, c"setWantsLayer:", YES);
+    let astr = make_attributed(title, size, semibold, [0.10, 0.10, 0.10], 1);
+    let _: () = msg1(btn, c"setAttributedTitle:", astr);
+    let _: () = msg0(astr, c"release");
+    btn
+}
+
+unsafe fn paint_amber_pill(btn: Id, title: &str, size: f64, semibold: bool, active: bool, radius: f64) {
+    let bg = if active { [0.914, 0.710, 0.227, 1.0] } else { [0.965, 0.965, 0.953, 1.0] };
+    let fg = if active { [0.09, 0.09, 0.09] } else { [0.22, 0.22, 0.22] };
+    let bd = if active { [0.85, 0.64, 0.16, 1.0] } else { [0.85, 0.85, 0.83, 1.0] };
+    style_view(btn, bg, radius, 1.0, bd);
+    let astr = make_attributed(title, size, semibold, fg, 1);
+    let _: () = msg1(btn, c"setAttributedTitle:", astr);
+    let _: () = msg0(astr, c"release");
+}
+
+unsafe fn paint_pill(btn: Id, title: &str, size: f64, semibold: bool, active: bool, radius: f64) {
+    let bg = if active { [0.985, 0.985, 0.975, 1.0] } else { [0.918, 0.918, 0.910, 0.85] };
+    let fg = if active { [0.08, 0.08, 0.08] } else { [0.35, 0.35, 0.35] };
+    let bd = if active { [0.80, 0.80, 0.78, 1.0] } else { [0.84, 0.84, 0.82, 0.75] };
+    style_view(btn, bg, radius, 1.0, bd);
+    let astr = make_attributed(title, size, semibold, fg, 1);
+    let _: () = msg1(btn, c"setAttributedTitle:", astr);
+    let _: () = msg0(astr, c"release");
+}
+
+unsafe fn make_label(text: &str, size: f64, semibold: bool, rgb: [f64; 3], align: usize) -> Id {
+    let lbl: Id = msg1(
+        msg0::<Id>(cls(c"NSTextField"), c"alloc"),
+        c"initWithFrame:",
+        CGRect::new(0.0, 0.0, 140.0, 22.0),
+    );
+    let _: () = msg1(lbl, c"setBezeled:", NO);
+    let _: () = msg1(lbl, c"setDrawsBackground:", NO);
+    let _: () = msg1(lbl, c"setEditable:", NO);
+    let _: () = msg1(lbl, c"setSelectable:", NO);
+    let astr = make_attributed(text, size, semibold, rgb, align);
+    let _: () = msg1(lbl, c"setAttributedStringValue:", astr);
+    let _: () = msg0(astr, c"release");
+    lbl
+}
+
+unsafe fn set_label_text(lbl: Id, text: &str, size: f64, semibold: bool, rgb: [f64; 3], align: usize) {
+    let astr = make_attributed(text, size, semibold, rgb, align);
+    let _: () = msg1(lbl, c"setAttributedStringValue:", astr);
+    let _: () = msg0(astr, c"release");
+}
+
+// ---------- Objective-C Callbacks & Custom View Handlers ----------
+
+extern "C" fn view_is_flipped(_self: Id, _sel: *mut c_void) -> i8 {
+    1
+}
+
+extern "C" fn passthrough_hit_test(_self: Id, _sel: *mut c_void, _pt: CGPoint) -> Id {
+    NIL
+}
+
+extern "C" fn win_should_close(_self: Id, _sel: *mut c_void, sender: Id) -> i8 {
+    unsafe {
+        if let Some(st) = studio_instance() {
+            st.visible = false;
+            st.pointer_inside = false;
+            st.play_hover_arena = false;
+        }
+        let _: () = msg1(sender, c"orderOut:", NIL);
+    }
+    NO
+}
+
+extern "C" fn win_did_resize(_self: Id, _sel: *mut c_void, _notif: Id) {
+    unsafe {
+        if let Some(st) = studio_instance() {
+            let cv: Id = msg0(st.window, c"contentView");
+            let r: CGRect = msg0(cv, c"bounds");
+            let backing: f64 = msg0(st.window, c"backingScaleFactor");
+            st.backing = backing.max(1.0);
+            st.layout(r.size.width, r.size.height);
+        }
+    }
+}
+
+extern "C" fn arena_update_tracking(this: Id, _sel: *mut c_void) {
+    unsafe {
+        let areas: Id = msg0(this, c"trackingAreas");
+        let n: usize = msg0(areas, c"count");
+        for i in 0..n {
+            let ta: Id = msg1(areas, c"objectAtIndex:", i);
+            let _: () = msg1(this, c"removeTrackingArea:", ta);
+        }
+        let bounds: CGRect = msg0(this, c"bounds");
+        let opts: usize = 0x1 | 0x2 | 0x80 | 0x200;
+        let ta: Id = msg4(
+            msg0::<Id>(cls(c"NSTrackingArea"), c"alloc"),
+            c"initWithRect:options:owner:userInfo:",
+            bounds,
+            opts,
+            this,
+            NIL,
+        );
+        let _: () = msg1(this, c"addTrackingArea:", ta);
+        let _: () = msg0(ta, c"release");
+    }
+}
+
+unsafe fn arena_local_pt(view: Id, ev: Id) -> (f32, f32) {
+    let win_pt: CGPoint = msg0(ev, c"locationInWindow");
+    let f_conv: unsafe extern "C" fn(Id, crate::macos::objc::Sel, CGPoint, Id) -> CGPoint =
+        std::mem::transmute(crate::macos::objc::objc_msgSend as *const c_void);
+    let lp = f_conv(view, sel(c"convertPoint:fromView:"), win_pt, NIL);
+    (lp.x as f32, lp.y as f32)
+}
+
+extern "C" fn play_reset_cursor_rects(this: Id, _sel: *mut c_void) {
+    unsafe {
+        if let Some(st) = studio_instance() {
+            if st.tab == StudioTab::Play && st.meow_card.open_modal == 0 && !st.empty_cursor.is_null() {
+                let bounds: CGRect = msg0(this, c"bounds");
+                let _: () = msg2(this, c"addCursorRect:cursor:", bounds, st.empty_cursor);
+            }
+        }
+    }
+}
+
+extern "C" fn arena_mouse_moved(this: Id, _sel: *mut c_void, ev: Id) {
+    unsafe {
+        let (x, y) = arena_local_pt(this, ev);
+        let now_ms = CACurrentMediaTime() * 1000.0;
+        if let Some(st) = studio_instance() {
+            if st.play_demo.mode != 1 {
+                st.play_demo.mode = 0;
+                st.play_demo.active_btn = None;
+            }
+            st.play_hover_arena = true;
+            st.play_input_ms = now_ms;
+            st.play_pointer = (x, y);
+            st.play_ctrl.pointer_move(x, y, now_ms);
+        }
+    }
+}
+
+extern "C" fn arena_mouse_exited(_this: Id, _sel: *mut c_void, _ev: Id) {
+    unsafe {
+        if let Some(st) = studio_instance() {
+            st.play_hover_arena = false;
+        }
+    }
+}
+
+extern "C" fn arena_mouse_down(this: Id, _sel: *mut c_void, ev: Id) {
+    unsafe {
+        let (x, y) = arena_local_pt(this, ev);
+        let flags: usize = msg0(ev, c"modifierFlags");
+        let ctrl = (flags & (1 << 18)) != 0;
+        let now_ms = CACurrentMediaTime() * 1000.0;
+        if let Some(st) = studio_instance() {
+            if st.meow_card.open_modal != 0 {
+                return;
+            }
+            st.play_demo.mode = 0;
+            st.play_demo.active_btn = None;
+            st.play_btn_pressed = true;
+            st.play_input_ms = now_ms;
+            st.play_pointer = (x, y);
+            let (ycx, ycy) = st.play_yarn.center_2d();
+            if (x - ycx).hypot(y - ycy) <= st.play_yarn.r + 18.0 {
+                st.play_yarn_held = true;
+                st.play_ctrl.pointer_move(x, y, now_ms);
+                st.play_ctrl.grab(st.play_yarn.r * 1.45 / 1.25, st.play_yarn.r * COS_E, None);
+            } else {
+                st.play_ctrl.press(if ctrl { SwatSide::Right } else { SwatSide::Left }, x, y, now_ms);
+            }
+        }
+    }
+}
+
+extern "C" fn arena_mouse_dragged(this: Id, _sel: *mut c_void, ev: Id) {
+    unsafe {
+        let (x, y) = arena_local_pt(this, ev);
+        let now_ms = CACurrentMediaTime() * 1000.0;
+        if let Some(st) = studio_instance() {
+            st.play_input_ms = now_ms;
+            st.play_pointer = (x, y);
+            st.play_ctrl.pointer_move(x, y, now_ms);
+        }
+    }
+}
+
+extern "C" fn arena_mouse_up(_this: Id, _sel: *mut c_void, _ev: Id) {
+    unsafe {
+        if let Some(st) = studio_instance() {
+            st.play_btn_pressed = false;
+            if st.play_yarn_held {
+                st.play_yarn_held = false;
+                st.play_ctrl.drop();
+                let spd = st.play_yarn.vx.hypot(st.play_yarn.vz);
+                let cap = if spd < 60.0 { 0.0 } else { (1100.0 / spd).min(1.0) };
+                st.play_yarn.vx *= cap;
+                st.play_yarn.vz *= cap;
+            }
+        }
+    }
+}
+
+extern "C" fn arena_right_down(this: Id, _sel: *mut c_void, ev: Id) {
+    unsafe {
+        let (x, y) = arena_local_pt(this, ev);
+        if let Some(st) = studio_instance() {
+            st.play_btn_pressed = true;
+            st.play_ctrl.press(SwatSide::Right, x, y, CACurrentMediaTime() * 1000.0);
+        }
+    }
+}
+
+extern "C" fn arena_other_down(this: Id, _sel: *mut c_void, ev: Id) {
+    unsafe {
+        let (x, y) = arena_local_pt(this, ev);
+        if let Some(st) = studio_instance() {
+            st.play_btn_pressed = true;
+            st.play_ctrl.press(SwatSide::Both, x, y, CACurrentMediaTime() * 1000.0);
+        }
+    }
+}
+
+extern "C" fn arena_scroll(this: Id, _sel: *mut c_void, ev: Id) {
+    unsafe {
+        let (x, y) = arena_local_pt(this, ev);
+        let precise: i8 = msg0(ev, c"hasPreciseScrollingDeltas");
+        let dx: f64 = msg0(ev, c"scrollingDeltaX");
+        let dy: f64 = msg0(ev, c"scrollingDeltaY");
+        let mul = if precise != 0 { 2.8 } else { 28.0 };
+        if let Some(st) = studio_instance() {
+            st.play_pointer = (x, y);
+            st.play_ctrl.scroll((-dx * mul) as f32, (-dy * mul) as f32, CACurrentMediaTime() * 1000.0);
+        }
+    }
+}
+
+unsafe fn set_volume_from_y(st: &mut StudioWindow, y_local: f32) {
+    // Bottom 40px is speaker icon zone; upper [14..186] maps 1.0 -> 0.0
+    let track_top = 14.0f32;
+    let track_bot = 186.0f32;
+    let v = ((track_bot - y_local) / (track_bot - track_top)).clamp(0.0, 1.0);
+    st.volume = v;
+    st.sound_on = v > 0.01;
+    st.refresh_vol_ui();
+    st.pending_cmd = StudioCommand::SetVolume(v);
+}
+
+extern "C" fn vol_mouse_entered(_this: Id, _sel: *mut c_void, _ev: Id) {
+    unsafe {
+        if let Some(st) = studio_instance() {
+            st.vol_hover = true;
+        }
+    }
+}
+
+extern "C" fn vol_mouse_exited(_this: Id, _sel: *mut c_void, _ev: Id) {
+    unsafe {
+        if let Some(st) = studio_instance() {
+            st.vol_hover = false;
+        }
+    }
+}
+
+extern "C" fn vol_mouse_down(this: Id, _sel: *mut c_void, ev: Id) {
+    unsafe {
+        let (_, y) = arena_local_pt(this, ev);
+        if let Some(st) = studio_instance() {
+            st.vol_hover = true;
+            if y >= 188.0 {
+                let next_on = !st.sound_on;
+                st.sound_on = next_on;
+                if next_on && st.volume < 0.1 {
+                    st.volume = 0.5;
+                }
+                st.refresh_vol_ui();
+                st.pending_cmd = StudioCommand::ToggleSound;
+            } else {
+                st.vol_dragging = true;
+                set_volume_from_y(st, y);
+            }
+        }
+    }
+}
+
+extern "C" fn vol_mouse_dragged(this: Id, _sel: *mut c_void, ev: Id) {
+    unsafe {
+        let (_, y) = arena_local_pt(this, ev);
+        if let Some(st) = studio_instance() {
+            if st.vol_dragging {
+                set_volume_from_y(st, y);
+            }
+        }
+    }
+}
+
+extern "C" fn vol_mouse_up(_this: Id, _sel: *mut c_void, _ev: Id) {
+    unsafe {
+        if let Some(st) = studio_instance() {
+            if st.vol_dragging {
+                st.vol_dragging = false;
+                let loud = (st.volume - 0.12).max(0.0);
+                st.play_ctrl.meow(loud);
+            }
+        }
+    }
+}
+
+extern "C" fn vol_scroll(_this: Id, _sel: *mut c_void, ev: Id) {
+    unsafe {
+        let dy: f64 = msg0(ev, c"scrollingDeltaY");
+        if let Some(st) = studio_instance() {
+            let next = (st.volume + (dy as f32) * 0.015).clamp(0.0, 1.0);
+            st.volume = next;
+            st.sound_on = next > 0.01;
+            st.refresh_vol_ui();
+            st.pending_cmd = StudioCommand::SetVolume(next);
+        }
+    }
+}
+
+extern "C" fn meow_card_down(this: Id, _sel: *mut c_void, ev: Id) {
+    unsafe {
+        let clicks: isize = msg0(ev, c"clickCount");
+        let flags: usize = msg0(ev, c"modifierFlags");
+        let ctrl = (flags & (1 << 18)) != 0;
+        let now_ms = CACurrentMediaTime() * 1000.0;
+        let is_copy = if let Some(st) = studio_instance() {
+            this == st.meow_copy_view
+        } else {
+            false
+        };
+        if let Some(st) = studio_instance() {
+            if clicks >= 2 {
+                st.open_meow_modal(1);
+                return;
+            }
+            let (ax, ay) = arena_local_pt(st.play_arena_view, ev);
+            st.meow_card.dragging = true;
+            st.meow_card.ctrl_down = ctrl;
+            st.play_btn_pressed = true;
+            st.play_input_ms = now_ms;
+            st.play_pointer = (ax, ay);
+            let (bx, by) = if is_copy {
+                (st.meow_card.copy_x, st.meow_card.copy_y)
+            } else {
+                (st.meow_card.x, st.meow_card.y)
+            };
+            st.meow_card.drag_off_x = ax - bx;
+            st.meow_card.drag_off_y = ay - by;
+            st.meow_card.moved_px = 0.0;
+        }
+    }
+}
+
+extern "C" fn meow_card_drag(this: Id, _sel: *mut c_void, ev: Id) {
+    unsafe {
+        if let Some(st) = studio_instance() {
+            if !st.meow_card.dragging {
+                return;
+            }
+            let now_ms = CACurrentMediaTime() * 1000.0;
+            let is_copy = this == st.meow_copy_view;
+            let (ax, ay) = arena_local_pt(st.play_arena_view, ev);
+            let r: CGRect = msg0(st.play_arena_view, c"bounds");
+            let nx = (ax - st.meow_card.drag_off_x).clamp(72.0, r.size.width as f32 - 84.0);
+            let ny = (ay - st.meow_card.drag_off_y).clamp(16.0, r.size.height as f32 - 96.0);
+            if is_copy {
+                st.meow_card.moved_px += (nx - st.meow_card.copy_x).hypot(ny - st.meow_card.copy_y);
+                st.meow_card.copy_x = nx;
+                st.meow_card.copy_y = ny;
+            } else {
+                st.meow_card.moved_px += (nx - st.meow_card.x).hypot(ny - st.meow_card.y);
+                st.meow_card.x = nx;
+                st.meow_card.y = ny;
+            }
+            let _: () = msg1(this, c"setFrame:", CGRect::new(nx as f64, ny as f64, 72.0, 82.0));
+            st.play_input_ms = now_ms;
+            st.play_pointer = (ax, ay);
+            st.play_ctrl.pointer_move(nx + 36.0, ny + 44.0, now_ms);
+        }
+    }
+}
+
+extern "C" fn meow_card_up(this: Id, _sel: *mut c_void, _ev: Id) {
+    unsafe {
+        if let Some(st) = studio_instance() {
+            let now_ms = CACurrentMediaTime() * 1000.0;
+            st.meow_card.dragging = false;
+            st.play_btn_pressed = false;
+            st.play_input_ms = now_ms;
+            if st.meow_card.moved_px < 10.0 {
+                let is_copy = this == st.meow_copy_view;
+                let (cx, cy) = if is_copy {
+                    (st.meow_card.copy_x + 36.0, st.meow_card.copy_y + 52.0)
+                } else {
+                    (st.meow_card.x + 36.0, st.meow_card.y + 52.0)
+                };
+                let ctrl = st.meow_card.ctrl_down || (CGEventSourceFlagsState(0) & 0x0004_0000) != 0;
+                st.play_ctrl.press(if ctrl { SwatSide::Right } else { SwatSide::Left }, cx, cy, now_ms);
+                st.play_ctrl.meow((st.volume - 0.1).max(0.25));
+            }
+        }
+    }
+}
+
+extern "C" fn meow_card_right_down(this: Id, _sel: *mut c_void, ev: Id) {
+    unsafe {
+        if let Some(st) = studio_instance() {
+            let _: () = msg3(
+                cls(c"NSMenu"),
+                c"popUpContextMenu:withEvent:forView:",
+                st.meow_menu,
+                ev,
+                this,
+            );
+        }
+    }
+}
+
+extern "C" fn on_meow_menu_item(_this: Id, _sel: *mut c_void, sender: Id) {
+    unsafe {
+        let tag: isize = msg0(sender, c"tag");
+        if let Some(st) = studio_instance() {
+            match tag {
+                0 => st.open_meow_modal(1),
+                1 => st.open_meow_modal(2),
+                2 => {
+                    st.meow_card.duplicated = true;
+                    st.meow_card.copy_x = st.meow_card.x;
+                    st.meow_card.copy_y = (st.meow_card.y + 92.0).min(st.win_h as f32 - 260.0);
+                    let _: () = msg1(st.meow_copy_view, c"setHidden:", NO);
+                    let _: () = msg1(
+                        st.meow_copy_view,
+                        c"setFrame:",
+                        CGRect::new(st.meow_card.copy_x as f64, st.meow_card.copy_y as f64, 72.0, 82.0),
+                    );
+                }
+                3 => {
+                    st.meow_card.renamed_purr = !st.meow_card.renamed_purr;
+                    let name = if st.meow_card.renamed_purr { "purr.txt" } else { "meow.txt" };
+                    set_label_text(st.meow_name_lbl, name, 11.5, false, [0.16, 0.16, 0.16], 1);
+                }
+                4 => {
+                    st.meow_card.trashed = true;
+                    st.meow_card.open_modal = 0;
+                    let _: () = msg1(st.meow_card_view, c"setHidden:", YES);
+                    let _: () = msg1(st.meow_copy_view, c"setHidden:", YES);
+                    let _: () = msg1(st.meow_modal_view, c"setHidden:", YES);
+                    let _: () = msg1(st.restore_meow_btn, c"setHidden:", NO);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+extern "C" fn on_restore_meow(_this: Id, _sel: *mut c_void, _sender: Id) {
+    unsafe {
+        if let Some(st) = studio_instance() {
+            st.meow_card.trashed = false;
+            st.meow_card.duplicated = false;
+            let _: () = msg1(st.meow_card_view, c"setHidden:", NO);
+            let _: () = msg1(st.meow_copy_view, c"setHidden:", YES);
+            let _: () = msg1(st.restore_meow_btn, c"setHidden:", YES);
+        }
+    }
+}
+
+extern "C" fn on_meow_modal_close(_this: Id, _sel: *mut c_void, _sender: Id) {
+    unsafe {
+        if let Some(st) = studio_instance() {
+            st.meow_card.open_modal = 0;
+            let _: () = msg1(st.meow_modal_view, c"setHidden:", YES);
+            let _: () = msg1(st.window, c"invalidateCursorRectsForView:", st.play_container);
+        }
+    }
+}
+
+extern "C" fn dock_btn_entered(this: Id, _sel: *mut c_void, _ev: Id) {
+    unsafe {
+        let tag: isize = msg0(this, c"tag");
+        if let Some(st) = studio_instance() {
+            st.dock_hover_idx = Some(tag as usize);
+            st.refresh_dock_highlight();
+        }
+    }
+}
+
+extern "C" fn dock_btn_exited(this: Id, _sel: *mut c_void, _ev: Id) {
+    unsafe {
+        let tag: isize = msg0(this, c"tag");
+        if let Some(st) = studio_instance() {
+            if st.dock_hover_idx == Some(tag as usize) {
+                st.dock_hover_idx = None;
+                st.refresh_dock_highlight();
+            }
+        }
+    }
+}
+
+extern "C" fn dock_btn_update_tracking(this: Id, _sel: *mut c_void) {
+    unsafe {
+        let areas: Id = msg0(this, c"trackingAreas");
+        let n: usize = msg0(areas, c"count");
+        for i in 0..n {
+            let ta: Id = msg1(areas, c"objectAtIndex:", i);
+            let _: () = msg1(this, c"removeTrackingArea:", ta);
+        }
+        let bounds: CGRect = msg0(this, c"bounds");
+        let ta: Id = msg4(
+            msg0::<Id>(cls(c"NSTrackingArea"), c"alloc"),
+            c"initWithRect:options:owner:userInfo:",
+            bounds,
+            0x1usize | 0x80 | 0x200,
+            this,
+            NIL,
+        );
+        let _: () = msg1(this, c"addTrackingArea:", ta);
+        let _: () = msg0(ta, c"release");
+    }
+}
+
+extern "C" fn sheet_stage_down(this: Id, _sel: *mut c_void, ev: Id) {
+    unsafe {
+        let (x, _) = arena_local_pt(this, ev);
+        let clicks: isize = msg0(ev, c"clickCount");
+        if let Some(st) = studio_instance() {
+            if clicks >= 2 {
+                st.sheet_orbit_yaw = 0.0;
+                st.turntable_dirty = true;
+            }
+            st.sheet_dragging = true;
+            st.sheet_last_x = x;
+        }
+    }
+}
+
+extern "C" fn sheet_stage_drag(this: Id, _sel: *mut c_void, ev: Id) {
+    unsafe {
+        let (x, _) = arena_local_pt(this, ev);
+        if let Some(st) = studio_instance() {
+            if st.sheet_dragging {
+                let dx = x - st.sheet_last_x;
+                st.sheet_last_x = x;
+                st.sheet_orbit_yaw = (st.sheet_orbit_yaw - dx * 0.015).rem_euclid(std::f32::consts::TAU);
+                st.turntable_dirty = true;
+            }
+        }
+    }
+}
+
+extern "C" fn sheet_stage_up(_this: Id, _sel: *mut c_void, _ev: Id) {
+    unsafe {
+        if let Some(st) = studio_instance() {
+            st.sheet_dragging = false;
+        }
+    }
+}
+
+extern "C" fn sheet_strip_down_or_drag(this: Id, _sel: *mut c_void, ev: Id) {
+    unsafe {
+        let (x, _) = arena_local_pt(this, ev);
+        let b: CGRect = msg0(this, c"bounds");
+        let n_frames = if let Some(st) = studio_instance() {
+            st.sheet_clip.meta().frames.max(1)
+        } else {
+            16
+        };
+        let n_cells = n_frames.min(16);
+        let idx = ((x / (b.size.width as f32).max(1.0)) * n_cells as f32)
+            .floor()
+            .clamp(0.0, (n_cells - 1) as f32) as usize;
+        if let Some(st) = studio_instance() {
+            st.sheet_playing = false;
+            st.sheet_phase = idx as f32 / n_cells as f32;
+            st.turntable_dirty = true;
+            st.refresh_sheet_controls();
+        }
+    }
+}
+
+extern "C" fn on_studio_tab(_this: Id, _sel: *mut c_void, sender: Id) {
+    unsafe {
+        let tag: isize = msg0(sender, c"tag");
+        if let Some(st) = studio_instance() {
+            st.set_tab(if tag == 1 { StudioTab::SpriteSheet } else { StudioTab::Play });
+        }
+    }
+}
+
+extern "C" fn on_studio_desktop_toggle(_this: Id, _sel: *mut c_void, _sender: Id) {
+    unsafe {
+        if let Some(st) = studio_instance() {
+            st.pending_cmd = StudioCommand::ToggleDesktopPause;
+        }
+    }
+}
+
+extern "C" fn on_studio_replace_toggle(_this: Id, _sel: *mut c_void, _sender: Id) {
+    unsafe {
+        if let Some(st) = studio_instance() {
+            st.pending_cmd = StudioCommand::ToggleDesktopReplace;
+        }
+    }
+}
+
+extern "C" fn on_studio_scroll_unlock(_this: Id, _sel: *mut c_void, _sender: Id) {
+    unsafe {
+        if let Some(st) = studio_instance() {
+            st.pending_cmd = StudioCommand::RequestScrollPermission;
+        }
+    }
+}
+
+extern "C" fn on_studio_sound_toggle(_this: Id, _sel: *mut c_void, _sender: Id) {
+    unsafe {
+        if let Some(st) = studio_instance() {
+            st.pending_cmd = StudioCommand::ToggleSound;
+        }
+    }
+}
+
+extern "C" fn on_studio_avatar_click(_this: Id, _sel: *mut c_void, sender: Id) {
+    unsafe {
+        let idx: isize = msg0(sender, c"tag");
+        if let Some(&coat) = CoatId::ALL.get(idx as usize) {
+            if let Some(st) = studio_instance() {
+                st.pending_cmd = StudioCommand::SelectCoat(coat);
+            }
+        }
+    }
+}
+
+extern "C" fn on_studio_dock(_this: Id, _sel: *mut c_void, sender: Id) {
+    unsafe {
+        let idx = msg0::<isize>(sender, c"tag") as usize;
+        if let Some(st) = studio_instance() {
+            st.trigger_dock_action(idx);
+        }
+    }
+}
+
+extern "C" fn on_sheet_clip(_this: Id, _sel: *mut c_void, sender: Id) {
+    unsafe {
+        let idx = msg0::<isize>(sender, c"tag") as usize;
+        if let Some(&clip) = ClipId::ALL.get(idx) {
+            if let Some(st) = studio_instance() {
+                st.sheet_clip = clip;
+                st.sheet_phase = 0.0;
+                st.sheet_playing = true;
+                st.turntable_dirty = true;
+                st.refresh_sheet_controls();
+            }
+        }
+    }
+}
+
+extern "C" fn on_sheet_play_pause(_this: Id, _sel: *mut c_void, _sender: Id) {
+    unsafe {
+        if let Some(st) = studio_instance() {
+            st.sheet_playing = !st.sheet_playing;
+            st.turntable_dirty = true;
+            st.refresh_sheet_controls();
+        }
+    }
+}
+
+extern "C" fn on_sheet_step(_this: Id, _sel: *mut c_void, sender: Id) {
+    unsafe {
+        let delta: isize = msg0(sender, c"tag");
+        if let Some(st) = studio_instance() {
+            let n_frames = st.sheet_clip.meta().frames.max(1) as isize;
+            st.sheet_playing = false;
+            let cur = (st.sheet_phase * n_frames as f32).round() as isize;
+            let next = (cur + delta).rem_euclid(n_frames);
+            st.sheet_phase = next as f32 / n_frames as f32;
+            st.turntable_dirty = true;
+            st.refresh_sheet_controls();
+        }
+    }
+}
+
+extern "C" fn on_sheet_scrubber(_this: Id, _sel: *mut c_void, sender: Id) {
+    unsafe {
+        let v: f64 = msg0(sender, c"doubleValue");
+        if let Some(st) = studio_instance() {
+            st.sheet_playing = false;
+            st.sheet_phase = (v as f32).clamp(0.0, 0.999);
+            st.turntable_dirty = true;
+            st.refresh_sheet_controls();
+        }
+    }
+}
+
+extern "C" fn on_sheet_speed(_this: Id, _sel: *mut c_void, sender: Id) {
+    unsafe {
+        let idx = msg0::<isize>(sender, c"tag") as usize;
+        if let Some(&spd) = SPEEDS.get(idx) {
+            if let Some(st) = studio_instance() {
+                st.sheet_speed = spd;
+                st.refresh_sheet_controls();
+            }
+        }
+    }
+}
+
+extern "C" fn on_sheet_dir(_this: Id, _sel: *mut c_void, sender: Id) {
+    unsafe {
+        let idx = msg0::<isize>(sender, c"tag") as usize;
+        if let Some(&(_, _, yaw)) = COMPASS_DIRS.get(idx) {
+            if let Some(st) = studio_instance() {
+                st.sheet_dir_idx = idx;
+                st.sheet_base_yaw = yaw;
+                if idx == 4 {
+                    st.sheet_orbit_yaw = 0.0;
+                }
+                st.turntable_dirty = true;
+                st.refresh_sheet_controls();
+            }
+        }
+    }
+}
+
+extern "C" fn on_sheet_bones(_this: Id, _sel: *mut c_void, _sender: Id) {
+    unsafe {
+        if let Some(st) = studio_instance() {
+            st.sheet_show_bones = !st.sheet_show_bones;
+            st.turntable_dirty = true;
+            st.refresh_sheet_controls();
+        }
+    }
+}
+
+unsafe fn register_studio_classes() -> (Class, Class, Class, Class, Class, Class, Class, Class, Class, Class) {
+    let flipped_cls = objc_allocateClassPair(cls(c"NSView"), c"CatFlippedView".as_ptr(), 0);
+    class_addMethod(flipped_cls, sel(c"isFlipped"), view_is_flipped as *const c_void, c"c@:".as_ptr());
+    objc_registerClassPair(flipped_cls);
+
+    let pass_cls = objc_allocateClassPair(cls(c"NSView"), c"CatMetalPassView".as_ptr(), 0);
+    class_addMethod(pass_cls, sel(c"isFlipped"), view_is_flipped as *const c_void, c"c@:".as_ptr());
+    class_addMethod(pass_cls, sel(c"hitTest:"), passthrough_hit_test as *const c_void, c"@@:{CGPoint=dd}".as_ptr());
+    objc_registerClassPair(pass_cls);
+
+    let play_cls = objc_allocateClassPair(cls(c"NSView"), c"CatPlayView".as_ptr(), 0);
+    for (name, imp, sig) in [
+        (c"isFlipped", view_is_flipped as *const c_void, c"c@:"),
+        (c"resetCursorRects", play_reset_cursor_rects as *const c_void, c"v@:"),
+    ] {
+        class_addMethod(play_cls, sel(name), imp, sig.as_ptr());
+    }
+    objc_registerClassPair(play_cls);
+
+    let arena_cls = objc_allocateClassPair(cls(c"NSView"), c"CatArenaView".as_ptr(), 0);
+    for (name, imp, sig) in [
+        (c"isFlipped", view_is_flipped as *const c_void, c"c@:"),
+        (c"resetCursorRects", play_reset_cursor_rects as *const c_void, c"v@:"),
+        (c"updateTrackingAreas", arena_update_tracking as *const c_void, c"v@:"),
+        (c"mouseMoved:", arena_mouse_moved as *const c_void, c"v@:@"),
+        (c"mouseExited:", arena_mouse_exited as *const c_void, c"v@:@"),
+        (c"mouseDown:", arena_mouse_down as *const c_void, c"v@:@"),
+        (c"mouseDragged:", arena_mouse_dragged as *const c_void, c"v@:@"),
+        (c"mouseUp:", arena_mouse_up as *const c_void, c"v@:@"),
+        (c"rightMouseDown:", arena_right_down as *const c_void, c"v@:@"),
+        (c"rightMouseUp:", arena_mouse_up as *const c_void, c"v@:@"),
+        (c"otherMouseDown:", arena_other_down as *const c_void, c"v@:@"),
+        (c"otherMouseUp:", arena_mouse_up as *const c_void, c"v@:@"),
+        (c"scrollWheel:", arena_scroll as *const c_void, c"v@:@"),
+    ] {
+        class_addMethod(arena_cls, sel(name), imp, sig.as_ptr());
+    }
+    objc_registerClassPair(arena_cls);
+
+    let vol_cls = objc_allocateClassPair(cls(c"NSView"), c"CatVolPillView".as_ptr(), 0);
+    for (name, imp, sig) in [
+        (c"isFlipped", view_is_flipped as *const c_void, c"c@:"),
+        (c"resetCursorRects", play_reset_cursor_rects as *const c_void, c"v@:"),
+        (c"updateTrackingAreas", arena_update_tracking as *const c_void, c"v@:"),
+        (c"mouseEntered:", vol_mouse_entered as *const c_void, c"v@:@"),
+        (c"mouseExited:", vol_mouse_exited as *const c_void, c"v@:@"),
+        (c"mouseDown:", vol_mouse_down as *const c_void, c"v@:@"),
+        (c"mouseDragged:", vol_mouse_dragged as *const c_void, c"v@:@"),
+        (c"mouseUp:", vol_mouse_up as *const c_void, c"v@:@"),
+        (c"scrollWheel:", vol_scroll as *const c_void, c"v@:@"),
+    ] {
+        class_addMethod(vol_cls, sel(name), imp, sig.as_ptr());
+    }
+    objc_registerClassPair(vol_cls);
+
+    let meow_cls = objc_allocateClassPair(cls(c"NSView"), c"CatMeowDocView".as_ptr(), 0);
+    for (name, imp, sig) in [
+        (c"isFlipped", view_is_flipped as *const c_void, c"c@:"),
+        (c"resetCursorRects", play_reset_cursor_rects as *const c_void, c"v@:"),
+        (c"mouseDown:", meow_card_down as *const c_void, c"v@:@"),
+        (c"mouseDragged:", meow_card_drag as *const c_void, c"v@:@"),
+        (c"mouseUp:", meow_card_up as *const c_void, c"v@:@"),
+        (c"rightMouseDown:", meow_card_right_down as *const c_void, c"v@:@"),
+    ] {
+        class_addMethod(meow_cls, sel(name), imp, sig.as_ptr());
+    }
+    objc_registerClassPair(meow_cls);
+
+    let dock_btn_cls = objc_allocateClassPair(cls(c"NSButton"), c"CatDockButton".as_ptr(), 0);
+    for (name, imp, sig) in [
+        (c"resetCursorRects", play_reset_cursor_rects as *const c_void, c"v@:"),
+        (c"updateTrackingAreas", dock_btn_update_tracking as *const c_void, c"v@:"),
+        (c"mouseEntered:", dock_btn_entered as *const c_void, c"v@:@"),
+        (c"mouseExited:", dock_btn_exited as *const c_void, c"v@:@"),
+    ] {
+        class_addMethod(dock_btn_cls, sel(name), imp, sig.as_ptr());
+    }
+    objc_registerClassPair(dock_btn_cls);
+
+    let stage_cls = objc_allocateClassPair(cls(c"NSView"), c"CatSheetStageView".as_ptr(), 0);
+    for (name, imp, sig) in [
+        (c"isFlipped", view_is_flipped as *const c_void, c"c@:"),
+        (c"mouseDown:", sheet_stage_down as *const c_void, c"v@:@"),
+        (c"mouseDragged:", sheet_stage_drag as *const c_void, c"v@:@"),
+        (c"mouseUp:", sheet_stage_up as *const c_void, c"v@:@"),
+    ] {
+        class_addMethod(stage_cls, sel(name), imp, sig.as_ptr());
+    }
+    objc_registerClassPair(stage_cls);
+
+    let strip_cls = objc_allocateClassPair(cls(c"NSView"), c"CatSheetStripView".as_ptr(), 0);
+    for (name, imp, sig) in [
+        (c"isFlipped", view_is_flipped as *const c_void, c"c@:"),
+        (c"mouseDown:", sheet_strip_down_or_drag as *const c_void, c"v@:@"),
+        (c"mouseDragged:", sheet_strip_down_or_drag as *const c_void, c"v@:@"),
+    ] {
+        class_addMethod(strip_cls, sel(name), imp, sig.as_ptr());
+    }
+    objc_registerClassPair(strip_cls);
+
+    let ctrl_cls = objc_allocateClassPair(cls(c"NSObject"), c"CatStudioCtrl".as_ptr(), 0);
+    for (name, imp, sig) in [
+        (c"windowShouldClose:", win_should_close as *const c_void, c"c@:@"),
+        (c"windowDidResize:", win_did_resize as *const c_void, c"v@:@"),
+        (c"onStudioTab:", on_studio_tab as *const c_void, c"v@:@"),
+        (c"onStudioDesktopToggle:", on_studio_desktop_toggle as *const c_void, c"v@:@"),
+        (c"onStudioReplaceToggle:", on_studio_replace_toggle as *const c_void, c"v@:@"),
+        (c"onStudioScrollUnlock:", on_studio_scroll_unlock as *const c_void, c"v@:@"),
+        (c"onStudioSoundToggle:", on_studio_sound_toggle as *const c_void, c"v@:@"),
+        (c"onStudioAvatarClick:", on_studio_avatar_click as *const c_void, c"v@:@"),
+        (c"onStudioDock:", on_studio_dock as *const c_void, c"v@:@"),
+        (c"onMeowMenuItem:", on_meow_menu_item as *const c_void, c"v@:@"),
+        (c"onRestoreMeow:", on_restore_meow as *const c_void, c"v@:@"),
+        (c"onMeowModalClose:", on_meow_modal_close as *const c_void, c"v@:@"),
+        (c"onSheetClip:", on_sheet_clip as *const c_void, c"v@:@"),
+        (c"onSheetPlayPause:", on_sheet_play_pause as *const c_void, c"v@:@"),
+        (c"onSheetStep:", on_sheet_step as *const c_void, c"v@:@"),
+        (c"onSheetScrubber:", on_sheet_scrubber as *const c_void, c"v@:@"),
+        (c"onSheetSpeed:", on_sheet_speed as *const c_void, c"v@:@"),
+        (c"onSheetDir:", on_sheet_dir as *const c_void, c"v@:@"),
+        (c"onSheetBones:", on_sheet_bones as *const c_void, c"v@:@"),
+    ] {
+        class_addMethod(ctrl_cls, sel(name), imp, sig.as_ptr());
+    }
+    objc_registerClassPair(ctrl_cls);
+
+    (flipped_cls, pass_cls, play_cls, arena_cls, vol_cls, meow_cls, dock_btn_cls, stage_cls, strip_cls, ctrl_cls)
+}
+
+unsafe fn make_meow_doc_view(flipped_cls: Class, meow_cls: Class, label_txt: &str) -> (Id, Id) {
+    let view: Id = msg1(msg0::<Id>(meow_cls, c"alloc"), c"initWithFrame:", CGRect::new(0.0, 0.0, 72.0, 82.0));
+    let badge: Id = msg1(msg0::<Id>(flipped_cls, c"alloc"), c"initWithFrame:", CGRect::new(13.0, 4.0, 46.0, 54.0));
+    style_view(badge, [0.985, 0.985, 0.975, 1.0], 7.0, 1.0, [0.80, 0.80, 0.78, 1.0]);
+    let txt_lbl = make_label("TXT", 10.5, true, [0.48, 0.48, 0.48], 1);
+    let _: () = msg1(txt_lbl, c"setFrame:", CGRect::new(4.0, 20.0, 38.0, 16.0));
+    let _: () = msg1(badge, c"addSubview:", txt_lbl);
+    let name_lbl = make_label(label_txt, 11.5, false, [0.16, 0.16, 0.16], 1);
+    let _: () = msg1(name_lbl, c"setFrame:", CGRect::new(0.0, 62.0, 72.0, 16.0));
+    let _: () = msg1(view, c"addSubview:", badge);
+    let _: () = msg1(view, c"addSubview:", name_lbl);
+    (view, name_lbl)
+}
+
+impl StudioWindow {
+    pub fn create(metal: &MetalContext, coat: CoatId, backing: f64) -> Box<Self> {
+        unsafe {
+            let (flipped_cls, pass_cls, play_cls, arena_cls, vol_cls, meow_cls, dock_btn_cls, stage_cls, strip_cls, ctrl_cls) =
+                register_studio_classes();
+            let empty_cursor = make_empty_cursor();
+            let ctrl: Id = msg0(ctrl_cls, c"new");
+            let win_w = 1120.0;
+            let win_h = 740.0;
+
+            let window: Id = msg4(
+                msg0::<Id>(cls(c"NSWindow"), c"alloc"),
+                c"initWithContentRect:styleMask:backing:defer:",
+                CGRect::new(120.0, 110.0, win_w, win_h),
+                15usize,
+                2usize,
+                NO,
+            );
+            let _: () = msg1(window, c"setTitle:", ns_string("Cat cursor"));
+            let aqua: Id = msg1(cls(c"NSAppearance"), c"appearanceNamed:", ns_string("NSAppearanceNameAqua"));
+            if !aqua.is_null() {
+                let _: () = msg1(window, c"setAppearance:", aqua);
+            }
+            let _: () = msg1(window, c"setMinSize:", CGSize { width: 960.0, height: 630.0 });
+            let _: () = msg1(window, c"setReleasedWhenClosed:", NO);
+            let _: () = msg1(window, c"setAcceptsMouseMovedEvents:", YES);
+            let _: () = msg1(window, c"setDelegate:", ctrl);
+
+            let root_view: Id = msg1(msg0::<Id>(flipped_cls, c"alloc"), c"initWithFrame:", CGRect::new(0.0, 0.0, win_w, win_h));
+            style_view(root_view, [0.918, 0.918, 0.918, 1.0], 0.0, 0.0, [0.0; 4]);
+            let _: () = msg1(window, c"setContentView:", root_view);
+
+            // Header bar matching cat-cursor-xi.vercel.app + circular 7-pet avatar switcher
+            let header_view: Id = msg1(msg0::<Id>(flipped_cls, c"alloc"), c"initWithFrame:", CGRect::new(0.0, 0.0, win_w, 66.0));
+            style_view(header_view, [0.918, 0.918, 0.918, 1.0], 0.0, 0.0, [0.0; 4]);
+            let _: () = msg1(root_view, c"addSubview:", header_view);
+
+            let logo_iv: Id = msg1(msg0::<Id>(cls(c"NSImageView"), c"alloc"), c"initWithFrame:", CGRect::new(18.0, 17.0, 32.0, 32.0));
+            let _: () = msg1(logo_iv, c"setImageScaling:", 3usize);
+            let _: () = msg1(header_view, c"addSubview:", logo_iv);
+
+            let title_lbl = make_label("Cat cursor", 17.0, true, [0.09, 0.09, 0.09], 0);
+            let _: () = msg1(header_view, c"addSubview:", title_lbl);
+
+            let tab_play_btn = make_pill_btn(ctrl, c"onStudioTab:", 0, "Play", 13.0, true);
+            let tab_sheet_btn = make_pill_btn(ctrl, c"onStudioTab:", 1, "Sprite sheet", 13.0, true);
+            let desktop_mode_btn = make_pill_btn(ctrl, c"onStudioDesktopToggle:", 0, "Desktop: On", 11.5, true);
+            let replace_btn = make_pill_btn(ctrl, c"onStudioReplaceToggle:", 0, "Pointer: Arrow", 11.5, false);
+            let scroll_unlock_btn = make_pill_btn(ctrl, c"onStudioScrollUnlock:", 0, "Unlock Scroll", 11.0, true);
+            let sound_btn = make_pill_btn(ctrl, c"onStudioSoundToggle:", 0, "", 12.0, false);
+
+            let mut pet_avatar_btns = Vec::with_capacity(CoatId::ALL.len());
+            for (idx, _) in CoatId::ALL.iter().enumerate() {
+                let b: Id = msg1(msg0::<Id>(cls(c"NSButton"), c"alloc"), c"initWithFrame:", CGRect::new(0.0, 0.0, 38.0, 38.0));
+                let _: () = msg1(b, c"setBordered:", NO);
+                let _: () = msg1(b, c"setButtonType:", 0usize);
+                let _: () = msg1(b, c"setImagePosition:", 1usize);
+                let _: () = msg1(b, c"setImageScaling:", 3usize);
+                let _: () = msg1(b, c"setTarget:", ctrl);
+                let _: () = msg1(b, c"setAction:", sel(c"onStudioAvatarClick:"));
+                let _: () = msg1(b, c"setTag:", idx as isize);
+                let _: () = msg1(header_view, c"addSubview:", b);
+                pet_avatar_btns.push(b);
+            }
+
+            for v in [tab_play_btn, tab_sheet_btn, scroll_unlock_btn, desktop_mode_btn, replace_btn, sound_btn] {
+                let _: () = msg1(header_view, c"addSubview:", v);
+            }
+
+            // -------- Tab 1: Play Container --------
+            let play_container: Id = msg1(msg0::<Id>(play_cls, c"alloc"), c"initWithFrame:", CGRect::new(0.0, 66.0, win_w, win_h - 66.0));
+            let _: () = msg1(root_view, c"addSubview:", play_container);
+
+            let play_arena_view: Id = msg1(msg0::<Id>(arena_cls, c"alloc"), c"initWithFrame:", CGRect::new(0.0, 0.0, win_w, win_h - 180.0));
+            let _: () = msg1(play_container, c"addSubview:", play_arena_view);
+
+            let play_metal_view: Id = msg1(msg0::<Id>(pass_cls, c"alloc"), c"initWithFrame:", CGRect::new(0.0, 0.0, win_w, win_h - 180.0));
+            let play_surface = metal.create_surface(play_metal_view, win_w, win_h - 180.0, backing);
+            play_surface.set_opaque(true);
+            let _: () = msg1(play_arena_view, c"addSubview:", play_metal_view);
+
+            // #vol Vertical Volume Pill Slider on left (40 x 230 matching site)
+            let vol_view: Id = msg1(msg0::<Id>(vol_cls, c"alloc"), c"initWithFrame:", CGRect::new(26.0, 140.0, 40.0, 230.0));
+            style_view(vol_view, [0.965, 0.965, 0.953, 0.96], 20.0, 1.0, [0.83, 0.83, 0.80, 1.0]);
+            let v_root: Id = msg0(vol_view, c"layer");
+            let vol_track: Id = msg0(cls(c"CALayer"), c"layer");
+            let _: () = msg1(vol_track, c"setFrame:", CGRect::new(17.5, 16.0, 5.0, 170.0));
+            let _: () = msg1(vol_track, c"setCornerRadius:", 2.5f64);
+            let _: () = msg1(vol_track, c"setBackgroundColor:", cg_color(0.84, 0.84, 0.81, 1.0));
+            let _: () = msg1(v_root, c"addSublayer:", vol_track);
+
+            let vol_fill_layer: Id = msg0(cls(c"CALayer"), c"layer");
+            let _: () = msg1(vol_fill_layer, c"setCornerRadius:", 2.5f64);
+            let _: () = msg1(vol_fill_layer, c"setBackgroundColor:", cg_color(0.10, 0.10, 0.10, 1.0));
+            let _: () = msg1(v_root, c"addSublayer:", vol_fill_layer);
+
+            let vol_knob_layer: Id = msg0(cls(c"CALayer"), c"layer");
+            let _: () = msg1(vol_knob_layer, c"setCornerRadius:", 7.0f64);
+            let _: () = msg1(vol_knob_layer, c"setBackgroundColor:", cg_color(0.10, 0.10, 0.10, 1.0));
+            let _: () = msg1(vol_knob_layer, c"setBorderColor:", cg_color(0.97, 0.97, 0.96, 1.0));
+            let _: () = msg1(vol_knob_layer, c"setBorderWidth:", 2.0f64);
+            let _: () = msg1(v_root, c"addSublayer:", vol_knob_layer);
+
+            let vol_icon_iv: Id = msg1(msg0::<Id>(cls(c"NSImageView"), c"alloc"), c"initWithFrame:", CGRect::new(10.0, 198.0, 20.0, 20.0));
+            let _: () = msg1(vol_view, c"addSubview:", vol_icon_iv);
+            let _: () = msg1(play_arena_view, c"addSubview:", vol_view);
+
+            // Draggable meow.txt (+ copy & Finder context menu + Open/Get Info modal)
+            let meow_x = (win_w as f32) - 108.0;
+            let meow_y = 24.0f32;
+            let (meow_card_view, meow_name_lbl) = make_meow_doc_view(flipped_cls, meow_cls, "meow.txt");
+            let _: () = msg1(meow_card_view, c"setFrame:", CGRect::new(meow_x as f64, meow_y as f64, 72.0, 82.0));
+            let _: () = msg1(play_arena_view, c"addSubview:", meow_card_view);
+
+            let (meow_copy_view, _) = make_meow_doc_view(flipped_cls, meow_cls, "meow copy.txt");
+            let _: () = msg1(meow_copy_view, c"setHidden:", YES);
+            let _: () = msg1(play_arena_view, c"addSubview:", meow_copy_view);
+
+            let restore_meow_btn = make_pill_btn(ctrl, c"onRestoreMeow:", 0, "Restore meow.txt", 11.5, true);
+            paint_pill(restore_meow_btn, "Restore meow.txt", 11.5, true, true, 12.0);
+            let _: () = msg1(restore_meow_btn, c"setHidden:", YES);
+            let _: () = msg1(play_arena_view, c"addSubview:", restore_meow_btn);
+
+            let meow_menu: Id = msg0(cls(c"NSMenu"), c"new");
+            for (tag, title) in [(0, "Open"), (1, "Get Info"), (2, "Duplicate"), (3, "Rename"), (4, "Move to Trash")] {
+                let it: Id = msg3(
+                    msg0::<Id>(cls(c"NSMenuItem"), c"alloc"),
+                    c"initWithTitle:action:keyEquivalent:",
+                    ns_string(title),
+                    sel(c"onMeowMenuItem:"),
+                    ns_string(""),
+                );
+                let _: () = msg1(it, c"setTarget:", ctrl);
+                let _: () = msg1(it, c"setTag:", tag as isize);
+                let _: () = msg1(meow_menu, c"addItem:", it);
+                let _: () = msg0(it, c"release");
+            }
+
+            // Floating meow.txt Open / Get Info modal
+            let meow_modal_view: Id = msg1(msg0::<Id>(flipped_cls, c"alloc"), c"initWithFrame:", CGRect::new(0.0, 0.0, 320.0, 190.0));
+            style_view(meow_modal_view, [0.98, 0.98, 0.97, 1.0], 14.0, 1.0, [0.78, 0.78, 0.76, 1.0]);
+            let _: () = msg1(meow_modal_view, c"setHidden:", YES);
+            let meow_modal_title = make_label("meow.txt", 13.0, true, [0.1, 0.1, 0.1], 0);
+            let _: () = msg1(meow_modal_title, c"setFrame:", CGRect::new(16.0, 12.0, 220.0, 20.0));
+            let meow_modal_body = make_label("meow meow meow", 12.5, false, [0.22, 0.22, 0.22], 0);
+            let _: () = msg1(meow_modal_body, c"setFrame:", CGRect::new(16.0, 44.0, 288.0, 128.0));
+            let meow_modal_close = make_pill_btn(ctrl, c"onMeowModalClose:", 0, "✕", 11.5, true);
+            paint_pill(meow_modal_close, "✕", 11.5, true, true, 11.0);
+            let _: () = msg1(meow_modal_close, c"setFrame:", CGRect::new(280.0, 10.0, 24.0, 24.0));
+            for v in [meow_modal_title, meow_modal_body, meow_modal_close] {
+                let _: () = msg1(meow_modal_view, c"addSubview:", v);
+            }
+            let _meow_modal_close = meow_modal_close;
+            let _: () = msg1(play_arena_view, c"addSubview:", meow_modal_view);
+
+            // Bottom #moves dock: borderless transparent ground row with hover/amber oval halos
+            let dock_bg: Id = msg1(msg0::<Id>(flipped_cls, c"alloc"), c"initWithFrame:", CGRect::new(20.0, win_h - 178.0, win_w - 40.0, 102.0));
+            style_view(dock_bg, [0.918, 0.918, 0.918, 0.0], 0.0, 0.0, [0.0; 4]);
+            let _: () = msg1(play_container, c"addSubview:", dock_bg);
+
+            let mut dock_halos = Vec::with_capacity(DOCK_SPECS.len());
+            let mut dock_btns = Vec::with_capacity(DOCK_SPECS.len());
+            for (idx, &(lbl, _, _)) in DOCK_SPECS.iter().enumerate() {
+                let halo: Id = msg1(msg0::<Id>(flipped_cls, c"alloc"), c"initWithFrame:", CGRect::new(0.0, 0.0, 56.0, 20.0));
+                style_view(halo, [0.85, 0.85, 0.83, 0.0], 10.0, 0.0, [0.0; 4]);
+                let _: () = msg1(dock_bg, c"addSubview:", halo);
+                dock_halos.push(halo);
+
+                let b: Id = msg1(msg0::<Id>(dock_btn_cls, c"alloc"), c"initWithFrame:", CGRect::new(0.0, 0.0, 70.0, 90.0));
+                let _: () = msg1(b, c"setBordered:", NO);
+                let _: () = msg1(b, c"setButtonType:", 0usize);
+                let _: () = msg1(b, c"setTarget:", ctrl);
+                let _: () = msg1(b, c"setAction:", sel(c"onStudioDock:"));
+                let _: () = msg1(b, c"setTag:", idx as isize);
+                let _: () = msg1(b, c"setImagePosition:", 5usize);
+                let _: () = msg1(b, c"setImageScaling:", 0usize);
+                style_view(b, [1.0, 1.0, 1.0, 0.0], 12.0, 0.0, [0.0; 4]);
+                let astr = make_attributed(lbl, 11.0, false, [0.22, 0.22, 0.22], 1);
+                let _: () = msg1(b, c"setAttributedTitle:", astr);
+                let _: () = msg0(astr, c"release");
+                let _: () = msg1(dock_bg, c"addSubview:", b);
+                dock_btns.push(b);
+            }
+            let load_progress_layer: Id = msg0(cls(c"CALayer"), c"layer");
+            let _: () = msg1(load_progress_layer, c"setBackgroundColor:", cg_color(0.914, 0.710, 0.227, 1.0));
+            let _: () = msg1(load_progress_layer, c"setCornerRadius:", 2.0f64);
+            let _: () = msg1(load_progress_layer, c"setHidden:", YES);
+            let d_root: Id = msg0(dock_bg, c"layer");
+            let _: () = msg1(d_root, c"addSublayer:", load_progress_layer);
+
+            // -------- Tab 2: Sprite Sheet Container --------
+            let sheet_container: Id = msg1(msg0::<Id>(flipped_cls, c"alloc"), c"initWithFrame:", CGRect::new(0.0, 66.0, win_w, win_h - 66.0));
+            let _: () = msg1(sheet_container, c"setHidden:", YES);
+            let _: () = msg1(root_view, c"addSubview:", sheet_container);
+
+            let turntable_stage: Id = msg1(msg0::<Id>(stage_cls, c"alloc"), c"initWithFrame:", CGRect::new(18.0, 12.0, 700.0, 520.0));
+            style_view(turntable_stage, [0.955, 0.955, 0.945, 1.0], 18.0, 1.0, [0.84, 0.84, 0.82, 1.0]);
+            let _: () = msg1(sheet_container, c"addSubview:", turntable_stage);
+
+            let st_layer: Id = msg0(turntable_stage, c"layer");
+            let turntable_disc_layer: Id = msg0(cls(c"CAShapeLayer"), c"layer");
+            let _: () = msg1(turntable_disc_layer, c"setFillColor:", cg_color(0.895, 0.895, 0.875, 0.65));
+            let _: () = msg1(turntable_disc_layer, c"setStrokeColor:", cg_color(0.81, 0.81, 0.78, 0.85));
+            let _: () = msg1(turntable_disc_layer, c"setLineWidth:", 1.0f64);
+            let _: () = msg1(st_layer, c"addSublayer:", turntable_disc_layer);
+
+            let mut turntable_dir_dots = Vec::with_capacity(8);
+            for _ in 0..8 {
+                let d: Id = msg0(cls(c"CALayer"), c"layer");
+                let _: () = msg1(d, c"setCornerRadius:", 4.0f64);
+                let _: () = msg1(d, c"setBackgroundColor:", cg_color(0.75, 0.75, 0.72, 1.0));
+                let _: () = msg1(st_layer, c"addSublayer:", d);
+                turntable_dir_dots.push(d);
+            }
+
+            let turntable_metal_view: Id = msg1(msg0::<Id>(pass_cls, c"alloc"), c"initWithFrame:", CGRect::new(0.0, 0.0, 700.0, 520.0));
+            let turntable_surface = metal.create_surface(turntable_metal_view, 700.0, 520.0, backing);
+            let _: () = msg1(turntable_stage, c"addSubview:", turntable_metal_view);
+
+            let turntable_hint_lbl = make_label("Drag to turn · Double-click to reset", 11.0, false, [0.55, 0.55, 0.53], 1);
+            let _: () = msg1(turntable_stage, c"addSubview:", turntable_hint_lbl);
+
+            let inspector_card: Id = msg1(msg0::<Id>(flipped_cls, c"alloc"), c"initWithFrame:", CGRect::new(734.0, 12.0, 344.0, 520.0));
+            style_view(inspector_card, [0.965, 0.965, 0.953, 1.0], 18.0, 1.0, [0.84, 0.84, 0.82, 1.0]);
+            let _: () = msg1(sheet_container, c"addSubview:", inspector_card);
+
+            let mut clip_btns = Vec::with_capacity(ClipId::ALL.len());
+            for (idx, clip) in ClipId::ALL.iter().enumerate() {
+                let name = clip.sheet_label(coat.animal());
+                let b = make_pill_btn(ctrl, c"onSheetClip:", idx as isize, name, 11.0, false);
+                let _: () = msg1(inspector_card, c"addSubview:", b);
+                clip_btns.push(b);
+            }
+
+            let play_pause_btn = make_pill_btn(ctrl, c"onSheetPlayPause:", 0, "⏸ Pause", 12.0, true);
+            let prev_btn = make_pill_btn(ctrl, c"onSheetStep:", -1, "‹", 13.0, true);
+            let next_btn = make_pill_btn(ctrl, c"onSheetStep:", 1, "›", 13.0, true);
+            let frame_lbl = make_label("Frame 1 of 32", 11.5, true, [0.22, 0.22, 0.22], 2);
+            let scrubber: Id = msg1(msg0::<Id>(cls(c"NSSlider"), c"alloc"), c"initWithFrame:", CGRect::new(14.0, 240.0, 296.0, 22.0));
+            let _: () = msg1(scrubber, c"setMinValue:", 0.0f64);
+            let _: () = msg1(scrubber, c"setMaxValue:", 0.999f64);
+            let _: () = msg1(scrubber, c"setContinuous:", YES);
+            let _: () = msg1(scrubber, c"setTarget:", ctrl);
+            let _: () = msg1(scrubber, c"setAction:", sel(c"onSheetScrubber:"));
+            for v in [play_pause_btn, prev_btn, next_btn, frame_lbl, scrubber] {
+                let _: () = msg1(inspector_card, c"addSubview:", v);
+            }
+
+            let mut speed_btns = Vec::with_capacity(SPEEDS.len());
+            for (idx, &spd) in SPEEDS.iter().enumerate() {
+                let txt = if (spd - 1.0).abs() < 0.01 { "1x".to_string() } else { format!("{spd}x") };
+                let b = make_pill_btn(ctrl, c"onSheetSpeed:", idx as isize, &txt, 11.0, false);
+                let _: () = msg1(inspector_card, c"addSubview:", b);
+                speed_btns.push(b);
+            }
+
+            let mut compass_btns = Vec::with_capacity(9);
+            for (idx, sym, _) in COMPASS_DIRS {
+                let b = make_pill_btn(ctrl, c"onSheetDir:", idx, sym, 12.5, true);
+                let _: () = msg1(inspector_card, c"addSubview:", b);
+                compass_btns.push(b);
+            }
+            let bones_btn = make_pill_btn(ctrl, c"onSheetBones:", 0, "Show bones", 12.0, false);
+            let _: () = msg1(inspector_card, c"addSubview:", bones_btn);
+
+            let strip_card: Id = msg1(msg0::<Id>(flipped_cls, c"alloc"), c"initWithFrame:", CGRect::new(18.0, 544.0, win_w - 36.0, 108.0));
+            style_view(strip_card, [0.965, 0.965, 0.953, 1.0], 16.0, 1.0, [0.84, 0.84, 0.82, 1.0]);
+            let _: () = msg1(sheet_container, c"addSubview:", strip_card);
+
+            let strip_view: Id = msg1(msg0::<Id>(strip_cls, c"alloc"), c"initWithFrame:", CGRect::new(8.0, 6.0, win_w - 52.0, 96.0));
+            let _: () = msg1(strip_card, c"addSubview:", strip_view);
+            let strip_metal_view: Id = msg1(msg0::<Id>(flipped_cls, c"alloc"), c"initWithFrame:", CGRect::new(0.0, 0.0, win_w - 52.0, 96.0));
+            let strip_surface = metal.create_surface(strip_metal_view, win_w - 52.0, 96.0, backing);
+            strip_surface.set_opaque(true);
+            let _: () = msg1(strip_view, c"addSubview:", strip_metal_view);
+
+            let strip_cursor_layer: Id = msg0(cls(c"CALayer"), c"layer");
+            let _: () = msg1(strip_cursor_layer, c"setBackgroundColor:", cg_color(0.914, 0.710, 0.227, 0.14));
+            let _: () = msg1(strip_cursor_layer, c"setBorderColor:", cg_color(0.914, 0.710, 0.227, 0.95));
+            let _: () = msg1(strip_cursor_layer, c"setBorderWidth:", 2.0f64);
+            let _: () = msg1(strip_cursor_layer, c"setCornerRadius:", 10.0f64);
+            let sm_root: Id = msg0(strip_metal_view, c"layer");
+            let _: () = msg1(sm_root, c"addSublayer:", strip_cursor_layer);
+
+            let arena_w = win_w as f32;
+            let arena_h = (win_h - 180.0) as f32;
+            let mut play_ctrl = PetController::new(coat, arena_w * 0.52, arena_h * 0.55, 1.25, false);
+            play_ctrl.set_bounds(arena_w, arena_h);
+            let mut play_yarn = YarnBall::new();
+            play_yarn.set_bounds(76.0, arena_w - 30.0, 30.0, arena_h - 24.0, 1.25, true);
+            play_yarn.x = arena_w * 0.34;
+            play_yarn.z = (arena_h * 0.36) / SIN_E;
+
+            let strip_frames = vec![GpuFrame::default(); 16];
+
+            let mut st = Box::new(Self {
+                window,
+                visible: true,
+                pointer_inside: false,
+                tab: StudioTab::Play,
+                _root_view: root_view,
+                header_view,
+                logo_iv,
+                title_lbl,
+                tab_play_btn,
+                tab_sheet_btn,
+                pet_avatar_btns,
+                scroll_unlock_btn,
+                desktop_mode_btn,
+                replace_btn,
+                sound_btn,
+                play_container,
+                play_arena_view,
+                play_metal_view,
+                play_surface,
+                vol_view,
+                vol_fill_layer,
+                vol_knob_layer,
+                vol_icon_iv,
+                vol_dragging: false,
+                vol_hover: false,
+                meow_card_view,
+                meow_name_lbl,
+                meow_copy_view,
+                meow_modal_view,
+                meow_modal_title,
+                meow_modal_body,
+                _meow_modal_close,
+                meow_menu,
+                restore_meow_btn,
+                dock_bg,
+                dock_halos,
+                dock_btns,
+                dock_hover_idx: None,
+                dock_anim_prev: None,
+                dock_anim_phase: 0.0,
+                dock_anim_accum: 0.0,
+                dock_live_img: NIL,
+                load_progress_layer,
+                play_ctrl,
+                play_yarn,
+                play_yarn_held: false,
+                play_pointer: (arena_w * 0.52, arena_h * 0.55),
+                play_inside: false,
+                play_hover_arena: false,
+                play_btn_pressed: false,
+                play_input_ms: 0.0,
+                empty_cursor,
+                cocoa_cursor_hidden: false,
+                play_ripple: None,
+                play_prev_pos: None,
+                play_state: PetState::Idle,
+                play_away: 0.0,
+                meow_card: MeowCardState {
+                    x: meow_x,
+                    y: meow_y,
+                    dragging: false,
+                    drag_off_x: 0.0,
+                    drag_off_y: 0.0,
+                    moved_px: 0.0,
+                    trashed: false,
+                    renamed_purr: false,
+                    duplicated: false,
+                    ctrl_down: false,
+                    copy_x: meow_x,
+                    copy_y: meow_y + 92.0,
+                    open_modal: 0,
+                },
+                play_demo: PlayDemo {
+                    active_btn: None,
+                    timer: 0.0,
+                    mode: 0,
+                },
+                sheet_container,
+                turntable_stage,
+                turntable_metal_view,
+                turntable_surface,
+                turntable_hint_lbl,
+                turntable_disc_layer,
+                turntable_dir_dots,
+                inspector_card,
+                clip_btns,
+                play_pause_btn,
+                prev_btn,
+                next_btn,
+                frame_lbl,
+                scrubber,
+                speed_btns,
+                compass_btns,
+                bones_btn,
+                strip_card,
+                strip_view,
+                strip_metal_view,
+                strip_surface,
+                strip_cursor_layer,
+                sheet_clip: ClipId::Idle,
+                sheet_phase: 0.0,
+                sheet_playing: true,
+                sheet_speed: 1.0,
+                sheet_dir_idx: 6,
+                sheet_base_yaw: -0.7854,
+                sheet_orbit_yaw: 0.0,
+                sheet_dragging: false,
+                sheet_last_x: 0.0,
+                sheet_show_bones: false,
+                last_scrub_frame: -1,
+                turntable_dirty: true,
+                cached_strip_key: None,
+                win_w,
+                win_h,
+                backing,
+                coat,
+                volume: 0.5,
+                sound_on: true,
+                listen_ok: false,
+                pending_cmd: StudioCommand::None,
+                cached_thumb_coat: None,
+                gpu_frame: Box::new(GpuFrame::default()),
+                strip_frames,
+                avatar_imgs: Vec::new(),
+                dock_imgs: Vec::new(),
+            });
+
+            STUDIO_PTR = &mut *st;
+            st.rebuild_pet_avatars(metal);
+            st.rebuild_dock_icons(metal, coat);
+            st.refresh_avatar_rings();
+            st.refresh_vol_ui();
+            st.layout(win_w, win_h);
+            st.refresh_tab_buttons();
+            st.refresh_sheet_controls();
+            st.show_and_focus();
+            st
+        }
+    }
+
+    pub fn wants_play_dot(&self) -> bool {
+        self.visible
+            && self.tab == StudioTab::Play
+            && self.play_inside
+            && self.meow_card.open_modal == 0
+    }
+
+    pub fn set_play_cursor_hidden(&mut self, hide: bool) {
+        unsafe {
+            if hide {
+                if !self.cocoa_cursor_hidden {
+                    let _: () = msg0(self.window, c"disableCursorRects");
+                    let _: () = msg0(cls(c"NSCursor"), c"hide");
+                    self.cocoa_cursor_hidden = true;
+                }
+                if !self.empty_cursor.is_null() {
+                    let _: () = msg0(self.empty_cursor, c"set");
+                }
+            } else if self.cocoa_cursor_hidden {
+                let _: () = msg0(cls(c"NSCursor"), c"unhide");
+                let _: () = msg0(self.window, c"enableCursorRects");
+                self.cocoa_cursor_hidden = false;
+            }
+        }
+    }
+
+    pub fn sync_pointer_from_screen(&mut self, gx_cocoa: f64, gy_cocoa: f64, now_ms: f64) {
+        if !self.visible || self.tab != StudioTab::Play || self.meow_card.open_modal != 0 {
+            return;
+        }
+        unsafe {
+            let win_pt: CGPoint = msg1(self.window, c"convertPointFromScreen:", CGPoint { x: gx_cocoa, y: gy_cocoa });
+            let f_conv: unsafe extern "C" fn(Id, crate::macos::objc::Sel, CGPoint, Id) -> CGPoint =
+                std::mem::transmute(crate::macos::objc::objc_msgSend as *const c_void);
+            let ap = f_conv(self.play_arena_view, sel(c"convertPoint:fromView:"), win_pt, NIL);
+            let ar: CGRect = msg0(self.play_arena_view, c"bounds");
+            if ap.x >= 0.0 && ap.x <= ar.size.width && ap.y >= 0.0 && ap.y <= ar.size.height {
+                let ax = ap.x as f32;
+                let ay = ap.y as f32;
+                if (ax - self.play_pointer.0).abs() > 0.4 || (ay - self.play_pointer.1).abs() > 0.4 {
+                    self.play_pointer = (ax, ay);
+                    self.play_input_ms = now_ms;
+                    if self.play_demo.mode != 1 {
+                        self.play_ctrl.pointer_move(ax, ay, now_ms);
+                    }
+                }
+            }
+            let dp = f_conv(self.dock_bg, sel(c"convertPoint:fromView:"), win_pt, NIL);
+            let dr: CGRect = msg0(self.dock_bg, c"bounds");
+            let mut next_hover = None;
+            if dp.x >= 0.0 && dp.x <= dr.size.width && dp.y >= 0.0 && dp.y <= dr.size.height {
+                for (i, &b) in self.dock_btns.iter().enumerate() {
+                    let bf: CGRect = msg0(b, c"frame");
+                    if dp.x >= bf.origin.x
+                        && dp.x <= bf.origin.x + bf.size.width
+                        && dp.y >= bf.origin.y
+                        && dp.y <= bf.origin.y + bf.size.height
+                    {
+                        next_hover = Some(i);
+                        break;
+                    }
+                }
+                let clamp_y = (ar.size.height as f32 - 6.0).max(20.0);
+                let clamp_x = (dp.x as f32).clamp(24.0, (ar.size.width as f32 - 24.0).max(24.0));
+                if (clamp_x - self.play_pointer.0).abs() > 0.5 && self.play_demo.mode != 1 {
+                    self.play_pointer = (clamp_x, clamp_y);
+                    self.play_input_ms = now_ms;
+                    self.play_ctrl.pointer_move(clamp_x, clamp_y, now_ms);
+                }
+            }
+            if next_hover != self.dock_hover_idx {
+                self.dock_hover_idx = next_hover;
+                self.refresh_dock_highlight();
+            }
+        }
+    }
+
+    pub fn desired_hz(&self) -> f64 {
+        if !self.visible {
+            return 12.0;
+        }
+        match self.tab {
+            StudioTab::SpriteSheet => {
+                if self.sheet_playing || self.turntable_dirty { 60.0 } else { 10.0 }
+            }
+            StudioTab::Play => {
+                let yarn_moving = self.play_yarn_held || self.play_yarn.vx.hypot(self.play_yarn.vz) > 4.0 || self.play_yarn.y > 0.5;
+                let dock_anim = self.dock_hover_idx.is_some() || self.play_demo.active_btn.is_some();
+                let recent_in = unsafe { (CACurrentMediaTime() * 1000.0 - self.play_input_ms) < 260.0 };
+                if self.play_demo.mode != 0
+                    || dock_anim
+                    || recent_in
+                    || yarn_moving
+                    || self.play_ripple.is_some()
+                    || self.play_away > 1.5
+                {
+                    60.0
+                } else {
+                    match self.play_state {
+                        PetState::Sleep => 12.0,
+                        PetState::Idle | PetState::Sit => 20.0,
+                        _ => 60.0,
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn on_scroll(&mut self, dx: f32, dy: f32, now_ms: f64) {
+        if !self.visible {
+            return;
+        }
+        match self.tab {
+            StudioTab::Play => {
+                if self.vol_hover {
+                    self.volume = (self.volume - dy * 0.002).clamp(0.0, 1.0);
+                    self.sound_on = self.volume > 0.01;
+                    self.refresh_vol_ui();
+                    self.pending_cmd = StudioCommand::SetVolume(self.volume);
+                } else {
+                    self.play_ctrl.scroll(dx, dy, now_ms);
+                }
+            }
+            StudioTab::SpriteSheet => {
+                self.sheet_orbit_yaw = (self.sheet_orbit_yaw + dx * 0.006 - dy * 0.006).rem_euclid(std::f32::consts::TAU);
+                self.turntable_dirty = true;
+            }
+        }
+    }
+
+    pub fn show_and_focus(&mut self) {
+        self.visible = true;
+        unsafe {
+            let _: () = msg1(self.window, c"makeKeyAndOrderFront:", NIL);
+            let app: Id = msg0(cls(c"NSApplication"), c"sharedApplication");
+            let _: () = msg1(app, c"activateIgnoringOtherApps:", YES);
+        }
+    }
+
+    pub fn is_cursor_inside(&mut self, gx_cocoa: f64, gy_cocoa: f64) -> bool {
+        if !self.visible {
+            self.pointer_inside = false;
+            self.play_inside = false;
+            return false;
+        }
+        unsafe {
+            let wf: CGRect = msg0(self.window, c"frame");
+            let inside = gx_cocoa >= wf.origin.x
+                && gx_cocoa <= wf.origin.x + wf.size.width
+                && gy_cocoa >= wf.origin.y
+                && gy_cocoa <= wf.origin.y + wf.size.height;
+            self.pointer_inside = inside;
+            let cv: Id = msg0(self.window, c"contentView");
+            let cf: CGRect = msg0(cv, c"bounds");
+            let top_in_win = (wf.origin.y + cf.size.height) - gy_cocoa;
+            self.play_inside = inside && self.tab == StudioTab::Play && top_in_win >= 66.0;
+            inside
+        }
+    }
+
+    fn open_meow_modal(&mut self, kind: u8) {
+        self.meow_card.open_modal = kind;
+        unsafe {
+            let name = if self.meow_card.renamed_purr { "purr.txt" } else { "meow.txt" };
+            let cw = (self.win_w - 320.0) * 0.5;
+            let ch = (self.win_h - 360.0) * 0.5;
+            let _: () = msg1(self.meow_modal_view, c"setFrame:", CGRect::new(cw, ch, 320.0, 190.0));
+            if kind == 1 {
+                set_label_text(self.meow_modal_title, name, 13.0, true, [0.09, 0.09, 0.09], 0);
+                set_label_text(
+                    self.meow_modal_body,
+                    "meow.\nmeow meow meow...\npurr ~ (cat cursor note)",
+                    12.5,
+                    false,
+                    [0.20, 0.20, 0.20],
+                    0,
+                );
+            } else {
+                set_label_text(self.meow_modal_title, &format!("{name} Info"), 13.0, true, [0.09, 0.09, 0.09], 0);
+                set_label_text(
+                    self.meow_modal_body,
+                    "Kind: Plain Text Document\nSize: 34 bytes on disk\nWhere: ~/Play/Desktop\nCreated: Today",
+                    11.5,
+                    false,
+                    [0.25, 0.25, 0.25],
+                    0,
+                );
+            }
+            let _: () = msg1(self.meow_modal_view, c"setHidden:", NO);
+            let _: () = msg1(self.window, c"invalidateCursorRectsForView:", self.play_container);
+        }
+    }
+
+    fn refresh_vol_ui(&self) {
+        unsafe {
+            ca_transaction_begin_no_actions();
+            let v = if self.sound_on { self.volume.clamp(0.0, 1.0) } else { 0.0 };
+            let track_h = 170.0;
+            let fill_h = (track_h * v as f64).max(3.0);
+            let knob_y = 16.0 + track_h * (1.0 - v as f64) - 7.0;
+            let _: () = msg1(self.vol_fill_layer, c"setFrame:", CGRect::new(17.5, 186.0 - fill_h, 5.0, fill_h));
+            let _: () = msg1(self.vol_knob_layer, c"setFrame:", CGRect::new(13.0, knob_y, 14.0, 14.0));
+            let sym_name = if !self.sound_on || v <= 0.01 {
+                "speaker.slash.fill"
+            } else if v < 0.45 {
+                "speaker.wave.1.fill"
+            } else {
+                "speaker.wave.2.fill"
+            };
+            let sym: Id = msg2(
+                cls(c"NSImage"),
+                c"imageWithSystemSymbolName:accessibilityDescription:",
+                ns_string(sym_name),
+                ns_string("Volume"),
+            );
+            if !sym.is_null() {
+                let _: () = msg1(sym, c"setTemplate:", YES);
+                let _: () = msg1(self.vol_icon_iv, c"setImage:", sym);
+            }
+            ca_transaction_commit();
+        }
+    }
+
+    pub fn sync_header_state(
+        &mut self,
+        metal: &MetalContext,
+        coat: CoatId,
+        paused: bool,
+        cursor_replace: bool,
+        sound: bool,
+        volume: f32,
+        listen_ok: bool,
+    ) {
+        if self.coat != coat {
+            self.coat = coat;
+            self.play_ctrl.set_coat(coat);
+            self.turntable_dirty = true;
+            self.cached_strip_key = None;
+            self.rebuild_dock_icons(metal, coat);
+            self.refresh_avatar_rings();
+            self.refresh_sheet_controls();
+        }
+        if (self.volume - volume).abs() > 0.01 || self.sound_on != sound {
+            self.volume = volume;
+            self.sound_on = sound;
+            self.refresh_vol_ui();
+        }
+        self.listen_ok = listen_ok;
+        unsafe {
+            let d_txt = if paused { "Desktop: Off" } else { "Desktop: On" };
+            paint_amber_pill(self.desktop_mode_btn, d_txt, 11.5, true, !paused, 16.0);
+            let r_txt = if cursor_replace { "Pointer: Dot" } else { "Pointer: Arrow" };
+            paint_amber_pill(self.replace_btn, r_txt, 11.5, false, cursor_replace, 16.0);
+            let _: () = msg1(self.scroll_unlock_btn, c"setHidden:", if listen_ok { YES } else { NO });
+            if !listen_ok {
+                paint_amber_pill(self.scroll_unlock_btn, "Unlock Scroll", 11.0, true, true, 16.0);
+            }
+            let sound_sym = if sound { "speaker.wave.2.fill" } else { "speaker.slash.fill" };
+            let sym: Id = msg2(
+                cls(c"NSImage"),
+                c"imageWithSystemSymbolName:accessibilityDescription:",
+                ns_string(sound_sym),
+                ns_string("Sound"),
+            );
+            if !sym.is_null() {
+                let _: () = msg1(sym, c"setTemplate:", YES);
+                let _: () = msg1(self.sound_btn, c"setImage:", sym);
+                let _: () = msg1(self.sound_btn, c"setImagePosition:", 1usize);
+                paint_pill(self.sound_btn, "", 12.0, false, false, 16.0);
+            } else {
+                paint_pill(self.sound_btn, if sound { "On" } else { "Mute" }, 11.5, false, false, 16.0);
+            }
+        }
+    }
+
+    fn refresh_avatar_rings(&self) {
+        unsafe {
+            for (i, &c) in CoatId::ALL.iter().enumerate() {
+                let active = c == self.coat;
+                let bg = if active { [0.99, 0.99, 0.98, 1.0] } else { [0.96, 0.96, 0.945, 0.85] };
+                let bd = if active { [0.914, 0.710, 0.227, 1.0] } else { [0.83, 0.83, 0.81, 0.9] };
+                style_view(self.pet_avatar_btns[i], bg, 19.0, if active { 2.4 } else { 1.0 }, bd);
+            }
+        }
+    }
+
+    pub fn set_tab(&mut self, tab: StudioTab) {
+        self.tab = tab;
+        self.turntable_dirty = true;
+        unsafe {
+            let _: () = msg1(self.play_container, c"setHidden:", if tab == StudioTab::Play { NO } else { YES });
+            let _: () = msg1(self.sheet_container, c"setHidden:", if tab == StudioTab::SpriteSheet { NO } else { YES });
+            let _: () = msg1(self.window, c"invalidateCursorRectsForView:", self.play_container);
+        }
+        self.refresh_tab_buttons();
+    }
+
+    pub fn set_sheet_preview(&mut self, clip: ClipId, bones: bool, orbit_yaw: f32) {
+        self.sheet_clip = clip;
+        self.sheet_show_bones = bones;
+        self.sheet_orbit_yaw = orbit_yaw;
+        self.sheet_playing = true;
+        self.turntable_dirty = true;
+        self.refresh_sheet_controls();
+    }
+
+    fn refresh_tab_buttons(&mut self) {
+        unsafe {
+            paint_pill(self.tab_play_btn, "Play", 13.0, true, self.tab == StudioTab::Play, 16.0);
+            paint_pill(self.tab_sheet_btn, "Sprite sheet", 13.0, true, self.tab == StudioTab::SpriteSheet, 16.0);
+        }
+    }
+
+    fn refresh_sheet_controls(&mut self) {
+        let meta = self.sheet_clip.meta();
+        let n_frames = meta.frames.max(1);
+        let animal = self.coat.animal();
+        unsafe {
+            for (i, &clip) in ClipId::ALL.iter().enumerate() {
+                let name = clip.sheet_label(animal);
+                paint_amber_pill(self.clip_btns[i], name, 11.0, clip == self.sheet_clip, clip == self.sheet_clip, 9.0);
+            }
+            paint_amber_pill(
+                self.play_pause_btn,
+                if self.sheet_playing { "⏸ Pause" } else { "▶ Play" },
+                11.5,
+                true,
+                self.sheet_playing,
+                10.0,
+            );
+            paint_pill(self.prev_btn, "‹", 13.0, true, false, 9.0);
+            paint_pill(self.next_btn, "›", 13.0, true, false, 9.0);
+            paint_amber_pill(self.bones_btn, "Show bones", 11.5, self.sheet_show_bones, self.sheet_show_bones, 10.0);
+            for (i, &spd) in SPEEDS.iter().enumerate() {
+                let txt = if (spd - 1.0).abs() < 0.01 { "1x".to_string() } else { format!("{spd}x") };
+                paint_amber_pill(self.speed_btns[i], &txt, 11.0, true, (self.sheet_speed - spd).abs() < 0.05, 9.0);
+            }
+            for (i, &(_, sym, _)) in COMPASS_DIRS.iter().enumerate() {
+                paint_amber_pill(self.compass_btns[i], sym, 12.0, true, self.sheet_dir_idx == i, 8.0);
+            }
+            let frame_num = ((self.sheet_phase * n_frames as f32).floor() as usize).min(n_frames - 1) + 1;
+            set_label_text(self.frame_lbl, &format!("Frame {frame_num} of {n_frames}"), 11.5, true, [0.22, 0.22, 0.22], 2);
+            let _: () = msg1(self.scrubber, c"setDoubleValue:", self.sheet_phase as f64);
+
+            // Highlight active azimuth dot on turntable disc
+            let total_yaw = (self.sheet_base_yaw + self.sheet_orbit_yaw).rem_euclid(std::f32::consts::TAU);
+            let nearest_dot = ((total_yaw / std::f32::consts::TAU) * 8.0).round() as usize % 8;
+            for (i, &dot) in self.turntable_dir_dots.iter().enumerate() {
+                let col = if i == nearest_dot {
+                    cg_color(0.914, 0.710, 0.227, 1.0)
+                } else {
+                    cg_color(0.75, 0.75, 0.72, 1.0)
+                };
+                let _: () = msg1(dot, c"setBackgroundColor:", col);
+            }
+        }
+    }
+
+    pub fn trigger_dock_action(&mut self, idx: usize) {
+        self.play_demo.active_btn = Some(idx);
+        self.play_demo.timer = 0.0;
+        self.play_demo.mode = 0;
+        self.play_ctrl.set_loading(false);
+        let r: CGRect = unsafe { msg0(self.play_arena_view, c"bounds") };
+        let aw = r.size.width as f32;
+        let ah = r.size.height as f32;
+        let now_ms = unsafe { CACurrentMediaTime() } * 1000.0;
+        match idx {
+            0 => {
+                self.play_demo.mode = 1;
+                self.play_demo.timer = 2.4;
+            }
+            1 => self.play_ctrl.press(SwatSide::Left, aw * 0.52, ah * 0.55, now_ms),
+            2 => self.play_ctrl.press(SwatSide::Right, aw * 0.52, ah * 0.55, now_ms),
+            3 => self.play_ctrl.press(SwatSide::Both, aw * 0.52, ah * 0.55, now_ms),
+            4 => {
+                self.play_demo.mode = 2;
+                self.play_demo.timer = 2.4;
+                self.play_yarn.push(460.0, 140.0, 190.0);
+                self.play_ctrl.pointer_move(self.play_yarn.x, self.play_yarn.z * SIN_E, now_ms);
+            }
+            5 => {
+                self.play_ctrl.set_loading(true);
+                self.play_demo.mode = 3;
+                self.play_demo.timer = 3.0;
+            }
+            6 => self.play_ctrl.scroll(0.0, -90.0, now_ms),
+            7 => self.play_ctrl.meow(1.0),
+            8 => self.play_ctrl.trigger(ClipId::Purr360),
+            9 => self.play_ctrl.trigger(ClipId::SpinFall),
+            10 => self.play_ctrl.trigger(ClipId::LieDown),
+            _ => {}
+        }
+        self.refresh_dock_highlight();
+    }
+
+    fn refresh_dock_highlight(&self) {
+        unsafe {
+            ca_transaction_begin_no_actions();
+            for (i, &(lbl, _, _)) in DOCK_SPECS.iter().enumerate() {
+                let active = self.play_demo.active_btn == Some(i);
+                let hover = self.dock_hover_idx == Some(i);
+                let halo_bg = if active {
+                    [0.914, 0.710, 0.227, 0.92]
+                } else if hover {
+                    [0.84, 0.84, 0.81, 0.88]
+                } else {
+                    [0.85, 0.85, 0.83, 0.0]
+                };
+                style_view(self.dock_halos[i], halo_bg, 9.0, 0.0, [0.0; 4]);
+                let astr = make_attributed(lbl, 11.0, active || hover, [0.16, 0.16, 0.16], 1);
+                let _: () = msg1(self.dock_btns[i], c"setAttributedTitle:", astr);
+                let _: () = msg0(astr, c"release");
+            }
+            if self.play_demo.mode == 3 && self.play_demo.timer > 0.0 {
+                let bframe: CGRect = msg0(self.dock_btns[5], c"frame");
+                let frac = (1.0 - (self.play_demo.timer / 3.0)).clamp(0.0, 1.0) as f64;
+                let _: () = msg1(self.load_progress_layer, c"setHidden:", NO);
+                let _: () = msg1(
+                    self.load_progress_layer,
+                    c"setFrame:",
+                    CGRect::new(bframe.origin.x + 12.0, bframe.origin.y + bframe.size.height - 4.0, (bframe.size.width - 24.0) * frac, 3.0),
+                );
+            } else {
+                let _: () = msg1(self.load_progress_layer, c"setHidden:", YES);
+            }
+            ca_transaction_commit();
+        }
+    }
+
+    unsafe fn rebuild_pet_avatars(&mut self, metal: &MetalContext) {
+        for old in self.avatar_imgs.drain(..) {
+            let _: () = msg0(old, c"release");
+        }
+        let mut f = Box::new(GpuFrame::default());
+        for (i, &c) in CoatId::ALL.iter().enumerate() {
+            let mut pose = eval_clip(c.animal(), ClipId::Sit, 0.1, -0.58);
+            pose.root.yaw += -0.58;
+            pack_gpu_frame_opts(&mut f, c, &pose, 0.78, 64.0, 64.0, 32.0, 48.0, None, false);
+            let bgra = metal.render_pet_offscreen_bgra(&f, 64, 64);
+            let img = nsimage_from_bgra(64, 64, &bgra, 28.0, 28.0);
+            if !img.is_null() {
+                let _: () = msg1(self.pet_avatar_btns[i], c"setImage:", img);
+                self.avatar_imgs.push(img);
+            }
+        }
+    }
+
+    unsafe fn render_dock_btn_img(
+        metal: &MetalContext,
+        frame: &mut GpuFrame,
+        coat: CoatId,
+        clip: ClipId,
+        phase: f32,
+        yu: Option<(&crate::yarn::GpuYarnUniforms, [f32; 4])>,
+    ) -> Id {
+        let mut pose = eval_clip(coat.animal(), clip, phase, -0.78);
+        pose.root.yaw += -0.78;
+        if clip == ClipId::Meow {
+            pose.fx.loud = 1.0;
+            pose.fx.boil = 1.0;
+        }
+        let ay = if clip == ClipId::Meow { 68.0 } else { 64.0 };
+        pack_gpu_frame_opts(frame, coat, &pose, 0.56, 96.0, 84.0, 50.0, ay, None, false);
+        let yarns: &[(&crate::yarn::GpuYarnUniforms, [f32; 4])] = if let Some(ref pair) = yu {
+            std::slice::from_ref(pair)
+        } else {
+            &[]
+        };
+        let bgra = metal.render_offscreen_scene_bgra(
+            128,
+            112,
+            96.0,
+            84.0,
+            [0.0, 0.0, 0.0, 0.0],
+            yarns,
+            &[(frame, [0.0, 0.0, 96.0, 84.0])],
+        );
+        nsimage_from_bgra(128, 112, &bgra, 48.0, 42.0)
+    }
+
+    fn rebuild_dock_icons(&mut self, metal: &MetalContext, coat: CoatId) {
+        if self.cached_thumb_coat == Some(coat) {
+            return;
+        }
+        self.cached_thumb_coat = Some(coat);
+        unsafe {
+            if !self.dock_live_img.is_null() {
+                let _: () = msg0(self.dock_live_img, c"release");
+                self.dock_live_img = NIL;
+                self.dock_anim_prev = None;
+            }
+            for old in self.dock_imgs.drain(..) {
+                let _: () = msg0(old, c"release");
+            }
+            let mut frame = Box::new(GpuFrame::default());
+            let mut yarn = YarnBall::new();
+            yarn.set_bounds(0.0, 96.0, 0.0, 84.0, 0.72, true);
+            yarn.x = 24.0;
+            yarn.z = 54.0 / SIN_E;
+            let yu = yarn.pack_uniforms(96.0, 84.0, 0.0, 0.0);
+
+            let mut badge_pose = eval_clip(coat.animal(), ClipId::Sit, 0.1, -0.62);
+            badge_pose.root.yaw += -0.62;
+            pack_gpu_frame_opts(&mut frame, coat, &badge_pose, 0.68, 64.0, 64.0, 32.0, 48.0, None, false);
+            let h_bgra = metal.render_pet_offscreen_bgra(&frame, 64, 64);
+            let h_img = nsimage_from_bgra(64, 64, &h_bgra, 28.0, 28.0);
+            if !h_img.is_null() {
+                let _: () = msg1(self.logo_iv, c"setImage:", h_img);
+                self.dock_imgs.push(h_img);
+            }
+
+            for (i, &(_, clip, phase)) in DOCK_SPECS.iter().enumerate() {
+                let y_pair = if i == 4 { Some((&yu, [0.0, 0.0, 96.0, 84.0])) } else { None };
+                let img = Self::render_dock_btn_img(metal, &mut frame, coat, clip, phase, y_pair);
+                if !img.is_null() {
+                    let _: () = msg1(self.dock_btns[i], c"setImage:", img);
+                    self.dock_imgs.push(img);
+                }
+            }
+        }
+    }
+
+    pub fn layout(&mut self, w: f64, h: f64) {
+        self.win_w = w;
+        self.win_h = h;
+        self.turntable_dirty = true;
+        unsafe {
+            let _: () = msg1(self.header_view, c"setFrame:", CGRect::new(0.0, 0.0, w, 66.0));
+            let _: () = msg1(self.title_lbl, c"setFrame:", CGRect::new(56.0, 21.0, 112.0, 24.0));
+            let _: () = msg1(self.tab_play_btn, c"setFrame:", CGRect::new(172.0, 17.0, 68.0, 32.0));
+            let _: () = msg1(self.tab_sheet_btn, c"setFrame:", CGRect::new(246.0, 17.0, 108.0, 32.0));
+
+            let right = w - 18.0;
+            let _: () = msg1(self.sound_btn, c"setFrame:", CGRect::new(right - 36.0, 17.0, 36.0, 32.0));
+            let _: () = msg1(self.replace_btn, c"setFrame:", CGRect::new(right - 154.0, 17.0, 112.0, 32.0));
+            let _: () = msg1(self.desktop_mode_btn, c"setFrame:", CGRect::new(right - 266.0, 17.0, 106.0, 32.0));
+            let _: () = msg1(self.scroll_unlock_btn, c"setFrame:", CGRect::new(right - 376.0, 17.0, 104.0, 32.0));
+
+            let avatars_end = if self.listen_ok { right - 278.0 } else { right - 386.0 };
+            let mut ax = (avatars_end - 7.0 * 42.0).max(366.0);
+            for &b in &self.pet_avatar_btns {
+                let _: () = msg1(b, c"setFrame:", CGRect::new(ax, 14.0, 38.0, 38.0));
+                ax += 42.0;
+            }
+
+            // Play Tab
+            let ch = (h - 66.0).max(200.0);
+            let _: () = msg1(self.play_container, c"setFrame:", CGRect::new(0.0, 66.0, w, ch));
+            let arena_h = (ch - 118.0).max(120.0);
+            let _: () = msg1(self.play_arena_view, c"setFrame:", CGRect::new(0.0, 0.0, w, arena_h));
+            let _: () = msg1(self.play_metal_view, c"setFrame:", CGRect::new(0.0, 0.0, w, arena_h));
+            self.play_surface.resize(w, arena_h, self.backing);
+            self.play_ctrl.set_bounds(w as f32, arena_h as f32);
+            self.play_yarn.set_bounds(76.0, w as f32 - 26.0, 26.0, arena_h as f32 - 24.0, 1.25, false);
+
+            let vy = ((arena_h - 230.0) * 0.45).max(18.0);
+            let _: () = msg1(self.vol_view, c"setFrame:", CGRect::new(26.0, vy, 40.0, 230.0));
+
+            self.meow_card.x = self.meow_card.x.clamp(74.0, (w as f32 - 84.0).max(74.0));
+            self.meow_card.y = self.meow_card.y.clamp(16.0, (arena_h as f32 - 96.0).max(16.0));
+            let _: () = msg1(
+                self.meow_card_view,
+                c"setFrame:",
+                CGRect::new(self.meow_card.x as f64, self.meow_card.y as f64, 72.0, 82.0),
+            );
+            let _: () = msg1(self.restore_meow_btn, c"setFrame:", CGRect::new(w - 148.0, 20.0, 128.0, 28.0));
+
+            let dock_w = (w - 36.0).min(1040.0);
+            let dock_x = (w - dock_w) * 0.5;
+            let _: () = msg1(self.dock_bg, c"setFrame:", CGRect::new(dock_x, ch - 116.0, dock_w, 102.0));
+            let cell_w = ((dock_w - 24.0) / 11.0).max(58.0);
+            for (i, &b) in self.dock_btns.iter().enumerate() {
+                let bx = 12.0 + i as f64 * cell_w;
+                let _: () = msg1(b, c"setFrame:", CGRect::new(bx, 6.0, cell_w - 2.0, 90.0));
+                let _: () = msg1(self.dock_halos[i], c"setFrame:", CGRect::new(bx + (cell_w - 58.0) * 0.5, 48.0, 56.0, 18.0));
+            }
+
+            // Sprite Sheet Tab
+            let _: () = msg1(self.sheet_container, c"setFrame:", CGRect::new(0.0, 66.0, w, ch));
+            let insp_w = 344.0;
+            let stage_w = (w - insp_w - 50.0).max(300.0);
+            let top_h = (ch - 134.0).max(260.0);
+            let _: () = msg1(self.turntable_stage, c"setFrame:", CGRect::new(18.0, 10.0, stage_w, top_h));
+            let tm_w = stage_w.min(420.0);
+            let tm_h = top_h.min(390.0);
+            let tm_x = (stage_w - tm_w) * 0.5;
+            let tm_y = ((top_h - tm_h) * 0.5 - 8.0).max(0.0);
+            let _: () = msg1(self.turntable_metal_view, c"setFrame:", CGRect::new(tm_x, tm_y, tm_w, tm_h));
+            self.turntable_surface.resize(tm_w, tm_h, self.backing);
+            let _: () = msg1(self.turntable_hint_lbl, c"setFrame:", CGRect::new(14.0, top_h - 28.0, stage_w - 28.0, 18.0));
+
+            let disc_rx = (stage_w * 0.24).min(130.0);
+            let disc_ry = disc_rx * 0.38;
+            let disc_cx = stage_w * 0.5;
+            let disc_cy = tm_y + tm_h * 0.68;
+            let _: () = msg1(
+                self.turntable_disc_layer,
+                c"setFrame:",
+                CGRect::new(0.0, 0.0, stage_w, top_h),
+            );
+            let path = CGPathCreateWithEllipseInRect(
+                CGRect::new(disc_cx - disc_rx, disc_cy - disc_ry, disc_rx * 2.0, disc_ry * 2.0),
+                null_mut(),
+            );
+            let _: () = msg1(self.turntable_disc_layer, c"setPath:", path);
+            CGPathRelease(path);
+            for (i, &dot) in self.turntable_dir_dots.iter().enumerate() {
+                let ang = (i as f64 / 8.0) * std::f64::consts::TAU;
+                let dx = disc_cx + ang.sin() * (disc_rx + 14.0) - 4.0;
+                let dy = disc_cy + ang.cos() * (disc_ry + 10.0) - 4.0;
+                let _: () = msg1(dot, c"setFrame:", CGRect::new(dx, dy, 8.0, 8.0));
+            }
+
+            let _: () = msg1(self.inspector_card, c"setFrame:", CGRect::new(stage_w + 32.0, 10.0, insp_w, top_h));
+            let col_w = (insp_w - 40.0) / 3.0;
+            for (i, &b) in self.clip_btns.iter().enumerate() {
+                let col = (i % 3) as f64;
+                let row = (i / 3) as f64;
+                let _: () = msg1(b, c"setFrame:", CGRect::new(14.0 + col * (col_w + 5.0), 14.0 + row * 33.0, col_w, 28.0));
+            }
+            let y_ctrl = 14.0 + 6.0 * 33.0 + 6.0;
+            let _: () = msg1(self.play_pause_btn, c"setFrame:", CGRect::new(14.0, y_ctrl, 88.0, 30.0));
+            let _: () = msg1(self.prev_btn, c"setFrame:", CGRect::new(108.0, y_ctrl, 32.0, 30.0));
+            let _: () = msg1(self.next_btn, c"setFrame:", CGRect::new(144.0, y_ctrl, 32.0, 30.0));
+            let _: () = msg1(self.frame_lbl, c"setFrame:", CGRect::new(182.0, y_ctrl + 6.0, 148.0, 18.0));
+            let _: () = msg1(self.scrubber, c"setFrame:", CGRect::new(14.0, y_ctrl + 36.0, insp_w - 28.0, 22.0));
+
+            let spd_w = (insp_w - 46.0) / 4.0;
+            for (i, &b) in self.speed_btns.iter().enumerate() {
+                let _: () = msg1(b, c"setFrame:", CGRect::new(14.0 + i as f64 * (spd_w + 6.0), y_ctrl + 66.0, spd_w, 27.0));
+            }
+
+            let c_y = y_ctrl + 104.0;
+            for (i, &b) in self.compass_btns.iter().enumerate() {
+                let col = (i % 3) as f64;
+                let row = (i / 3) as f64;
+                let _: () = msg1(b, c"setFrame:", CGRect::new(14.0 + col * 40.0, c_y + row * 34.0, 35.0, 29.0));
+            }
+            let _: () = msg1(self.bones_btn, c"setFrame:", CGRect::new(152.0, c_y + 34.0, insp_w - 166.0, 32.0));
+
+            let strip_y = ch - 114.0;
+            let _: () = msg1(self.strip_card, c"setFrame:", CGRect::new(18.0, strip_y, w - 36.0, 102.0));
+            let _: () = msg1(self.strip_view, c"setFrame:", CGRect::new(8.0, 6.0, w - 52.0, 90.0));
+            let _: () = msg1(self.strip_metal_view, c"setFrame:", CGRect::new(0.0, 0.0, w - 52.0, 90.0));
+            self.strip_surface.resize(w - 52.0, 90.0, self.backing);
+        }
+    }
+
+    pub fn tick(&mut self, dt: f32, now_ms: f64, metal: &MetalContext, audio: &mut AudioEngine) {
+        if !self.visible {
+            return;
+        }
+        match self.tab {
+            StudioTab::Play => {
+                if self.play_demo.timer > 0.0 {
+                    self.play_demo.timer -= dt;
+                    let aw = self.play_surface.width_pt as f32;
+                    let ah = self.play_surface.height_pt as f32;
+                    if self.play_demo.mode == 1 {
+                        let a = (2.4 - self.play_demo.timer) * 2.8;
+                        let px = aw * 0.5 + a.cos() * (aw * 0.24);
+                        let py = ah * 0.5 + (a * 2.0).sin() * (ah * 0.16);
+                        self.play_pointer = (px, py);
+                        self.play_ctrl.pointer_move(px, py, now_ms);
+                    } else if self.play_demo.mode == 3 {
+                        self.refresh_dock_highlight();
+                    }
+                    if self.play_demo.timer <= 0.0 {
+                        if self.play_demo.mode == 3 {
+                            self.play_ctrl.set_loading(false);
+                        }
+                        self.play_demo.mode = 0;
+                        self.play_demo.active_btn = None;
+                        self.refresh_dock_highlight();
+                    }
+                }
+
+                let out = self.play_ctrl.update(dt, Some(now_ms));
+                self.play_state = out.state;
+                self.play_away = out.away;
+                if let Some((prev, next)) = out.state_change {
+                    audio.on_state_change(prev, next, now_ms);
+                }
+                if let Some(loud) = out.meow_event {
+                    audio.play_meow(loud, now_ms);
+                }
+                if let Some(hit) = out.hit {
+                    audio.play_paw(hit.side);
+                    self.play_ripple = Some((
+                        (hit.x - out.x) / out.scale,
+                        (hit.y - out.y) / out.scale,
+                        0.0,
+                        if hit.side == SwatSide::Both { 1.4 } else { 1.0 },
+                    ));
+                    let dx = self.play_yarn.x - hit.x;
+                    let dz = self.play_yarn.z - hit.y / SIN_E;
+                    let dist = dx.hypot(dz);
+                    if dist <= self.play_yarn.r + 28.0 * out.scale {
+                        let b = out.pose.root.yaw;
+                        let ix = b.sin() + dx * 0.1;
+                        let iz = b.cos() + dz * 0.1;
+                        let il = ix.hypot(iz).max(1.0);
+                        self.play_yarn.vx *= 0.2;
+                        self.play_yarn.vz *= 0.2;
+                        self.play_yarn.push(ix / il * 820.0, iz / il * 820.0, 210.0);
+                    }
+                }
+                audio.update_loops(out.state, now_ms);
+
+                if self.play_yarn_held {
+                    let g = out.grip.map_or(0.0, |gr| gr.g);
+                    let hx = out.hotspot_x;
+                    let hy = out.hotspot_y + self.play_yarn.r * COS_E;
+                    let gx = out.grip.map_or(0.0, |gr| gr.x + out.pose.root.yaw.sin() * self.play_yarn.r * 0.85);
+                    let gy = out.grip.map_or(0.0, |gr| gr.y + out.pose.root.yaw.cos() * self.play_yarn.r * 0.85 * SIN_E);
+                    self.play_yarn.carry(
+                        self.play_yarn.x + ((hx + (gx - hx) * g) - self.play_yarn.x) * 0.55,
+                        self.play_yarn.z + ((hy + (gy - hy) * g) / SIN_E - self.play_yarn.z) * 0.55,
+                        dt,
+                    );
+                    self.play_prev_pos = None;
+                } else {
+                    let yaw = out.pose.root.yaw;
+                    let cp = out.y / SIN_E;
+                    let tx = out.x + yaw.sin() * 6.0 * out.scale;
+                    let tz = cp + yaw.cos() * 6.0 * out.scale;
+                    let (cvx, cvz) = self
+                        .play_prev_pos
+                        .map_or((0.0, 0.0), |(px, pz)| ((out.x - px) / dt, (cp - pz) / dt));
+                    self.play_prev_pos = Some((out.x, cp));
+                    if self.play_yarn.y <= self.play_yarn.r * 1.5 {
+                        let dx = self.play_yarn.x - tx;
+                        let dz = self.play_yarn.z - tz;
+                        let dist = dx.hypot(dz).max(1.0);
+                        let min_d = 13.0 * out.scale + self.play_yarn.r;
+                        if dist < min_d {
+                            let ex = dx / dist;
+                            let ez = dz / dist;
+                            let rel = (cvx - self.play_yarn.vx) * ex + (cvz - self.play_yarn.vz) * ez;
+                            self.play_yarn.x += ex * (min_d - dist);
+                            self.play_yarn.z += ez * (min_d - dist);
+                            if rel > 0.0 {
+                                self.play_yarn.push(ex * rel * 1.12, ez * rel * 1.12, if rel > 500.0 { 90.0 } else { 0.0 });
+                            }
+                        }
+                    }
+                }
+                self.play_yarn.step(dt, self.play_yarn_held);
+
+                let ripple_info = if let Some(mut rp) = self.play_ripple {
+                    rp.2 += dt;
+                    if rp.2 >= 0.5 {
+                        self.play_ripple = None;
+                        None
+                    } else {
+                        self.play_ripple = Some(rp);
+                        Some((rp.0, rp.1, rp.2 / 0.5, rp.3))
+                    }
+                } else {
+                    None
+                };
+
+                let vw = self.play_surface.width_pt as f32;
+                let vh = self.play_surface.height_pt as f32;
+                pack_gpu_frame_opts(
+                    &mut self.gpu_frame,
+                    self.coat,
+                    &out.pose,
+                    out.scale,
+                    vw,
+                    vh,
+                    out.x,
+                    out.y,
+                    ripple_info,
+                    false,
+                );
+                let yu = self.play_yarn.pack_uniforms(vw, vh, 0.0, 0.0);
+                let dot = if self.play_demo.mode == 1 && !self.wants_play_dot() {
+                    Some(GpuDotUniforms {
+                        geom: [self.play_pointer.0, self.play_pointer.1, 4.4, 2.5],
+                        opts: [1.0, if self.play_btn_pressed { 0.84 } else { 1.0 }, 0.18, 0.0],
+                    })
+                } else {
+                    None
+                };
+                let prect = pet_tight_rect(&self.gpu_frame, vw, vh);
+                let yrect = yarn_tight_rect(&yu, vw, vh);
+                metal.render_scene(
+                    &mut self.play_surface,
+                    [0.918, 0.918, 0.918, 1.0],
+                    &[(&yu, yrect)],
+                    &[(&self.gpu_frame, prect)],
+                    dot.as_ref(),
+                );
+
+                // Animate active or hovered #moves dock button icon smoothly (~24 Hz)
+                let anim_idx = self.dock_hover_idx.or(self.play_demo.active_btn);
+                if anim_idx != self.dock_anim_prev {
+                    unsafe {
+                        if let Some(prev) = self.dock_anim_prev {
+                            if let Some(&rest_img) = self.dock_imgs.get(prev + 1) {
+                                let _: () = msg1(self.dock_btns[prev], c"setImage:", rest_img);
+                            }
+                        }
+                        if !self.dock_live_img.is_null() {
+                            let _: () = msg0(self.dock_live_img, c"release");
+                            self.dock_live_img = NIL;
+                        }
+                    }
+                    self.dock_anim_prev = anim_idx;
+                    self.dock_anim_phase = 0.0;
+                    self.dock_anim_accum = 0.05;
+                }
+                if let Some(idx) = anim_idx {
+                    let (_, clip, _) = DOCK_SPECS[idx];
+                    self.dock_anim_phase = (self.dock_anim_phase + dt / clip.meta().duration.max(0.35)).fract();
+                    self.dock_anim_accum += dt;
+                    if self.dock_anim_accum >= 0.042 {
+                        self.dock_anim_accum = 0.0;
+                        let mut yarn_t = YarnBall::new();
+                        yarn_t.set_bounds(0.0, 96.0, 0.0, 84.0, 0.72, true);
+                        yarn_t.x = 24.0 + (self.dock_anim_phase * std::f32::consts::TAU).sin() * 6.0;
+                        yarn_t.z = 54.0 / SIN_E;
+                        let yu_t = yarn_t.pack_uniforms(96.0, 84.0, 0.0, 0.0);
+                        let y_pair = if idx == 4 { Some((&yu_t, [0.0, 0.0, 96.0, 84.0])) } else { None };
+                        unsafe {
+                            let next_img = Self::render_dock_btn_img(
+                                metal,
+                                &mut self.gpu_frame,
+                                self.coat,
+                                clip,
+                                self.dock_anim_phase,
+                                y_pair,
+                            );
+                            if !next_img.is_null() {
+                                if !self.dock_live_img.is_null() {
+                                    let _: () = msg0(self.dock_live_img, c"release");
+                                }
+                                self.dock_live_img = next_img;
+                                let _: () = msg1(self.dock_btns[idx], c"setImage:", next_img);
+                            }
+                        }
+                    }
+                }
+            }
+            StudioTab::SpriteSheet => {
+                let meta = self.sheet_clip.meta();
+                let n_frames = meta.frames.max(1);
+                if self.sheet_playing {
+                    self.sheet_phase = (self.sheet_phase + (dt * self.sheet_speed) / meta.duration.max(0.2)).fract();
+                    self.turntable_dirty = true;
+                    let cur_f = ((self.sheet_phase * n_frames as f32).floor() as isize).clamp(0, n_frames as isize - 1);
+                    if cur_f != self.last_scrub_frame {
+                        self.last_scrub_frame = cur_f;
+                        unsafe {
+                            let fnum = cur_f + 1;
+                            set_label_text(self.frame_lbl, &format!("Frame {fnum} of {n_frames}"), 11.5, true, [0.22, 0.22, 0.22], 2);
+                            let _: () = msg1(self.scrubber, c"setDoubleValue:", self.sheet_phase as f64);
+                        }
+                    }
+                }
+
+                let yaw = self.sheet_base_yaw + self.sheet_orbit_yaw;
+                if self.turntable_dirty {
+                    self.turntable_dirty = false;
+                    let tw = self.turntable_surface.width_pt as f32;
+                    let th = self.turntable_surface.height_pt as f32;
+                    let mut pose = eval_clip(self.coat.animal(), self.sheet_clip, self.sheet_phase, yaw);
+                    pose.root.yaw += yaw;
+                    if self.sheet_clip == ClipId::Meow {
+                        pose.fx.loud = 1.0;
+                        pose.fx.boil = 1.0;
+                    }
+                    let scale = (self.win_h as f32 / 340.0).clamp(1.6, 2.35);
+                    pack_gpu_frame_opts(
+                        &mut self.gpu_frame,
+                        self.coat,
+                        &pose,
+                        scale,
+                        tw,
+                        th,
+                        tw * 0.5,
+                        th * 0.68,
+                        None,
+                        self.sheet_show_bones,
+                    );
+                    let trect = pet_tight_rect(&self.gpu_frame, tw, th);
+                    metal.render_scene(
+                        &mut self.turntable_surface,
+                        [0.0, 0.0, 0.0, 0.0],
+                        &[],
+                        &[(&self.gpu_frame, trect)],
+                        None,
+                    );
+                }
+
+                // Cache the 16-cell Metal strip; update ONLY when coat, clip, yaw, bones, or width changes!
+                let sw = self.strip_surface.width_pt as f32;
+                let sh = self.strip_surface.height_pt as f32;
+                let n_cells = n_frames.min(16);
+                let cell_w = sw / n_cells as f32;
+                let strip_key = (
+                    self.coat,
+                    self.sheet_clip,
+                    (yaw * 100.0).round() as i32,
+                    self.sheet_show_bones,
+                    sw.round() as i32,
+                    sh.round() as i32,
+                );
+                if self.cached_strip_key != Some(strip_key) {
+                    self.cached_strip_key = Some(strip_key);
+                    let f_scale = (sh / 165.0).clamp(0.42, 0.62);
+                    let mut pet_draws: Vec<(&GpuFrame, [f32; 4])> = Vec::with_capacity(n_cells);
+                    for i in 0..n_cells {
+                        let ph = i as f32 / n_cells as f32;
+                        let mut p = eval_clip(self.coat.animal(), self.sheet_clip, ph, yaw);
+                        p.root.yaw += yaw;
+                        if self.sheet_clip == ClipId::Meow {
+                            p.fx.loud = 1.0;
+                        }
+                        pack_gpu_frame_opts(
+                            &mut self.strip_frames[i],
+                            self.coat,
+                            &p,
+                            f_scale,
+                            sw,
+                            sh,
+                            cell_w * (i as f32 + 0.5),
+                            sh * 0.68,
+                            None,
+                            self.sheet_show_bones,
+                        );
+                    }
+                    for i in 0..n_cells {
+                        let x0 = cell_w * i as f32;
+                        pet_draws.push((&self.strip_frames[i], [x0, 0.0, x0 + cell_w, sh]));
+                    }
+                    metal.render_scene(
+                        &mut self.strip_surface,
+                        [0.965, 0.965, 0.953, 1.0],
+                        &[],
+                        &pet_draws,
+                        None,
+                    );
+                }
+
+                // Zero-GPU CoreAnimation highlight frame on active strip frame
+                let act_idx = ((self.sheet_phase * n_cells as f32).floor() as usize).min(n_cells - 1);
+                unsafe {
+                    ca_transaction_begin_no_actions();
+                    let _: () = msg1(
+                        self.strip_cursor_layer,
+                        c"setFrame:",
+                        CGRect::new(act_idx as f64 * cell_w as f64 + 3.0, 3.0, (cell_w as f64 - 6.0).max(16.0), sh as f64 - 6.0),
+                    );
+                    ca_transaction_commit();
+                }
+            }
+        }
+        let _ = PetState::Idle;
+    }
+}

@@ -1,0 +1,7 @@
+target/
+CatCursor.app/
+.DS_Store
+*.log
+*.ppm
+*.mov
+*.png
