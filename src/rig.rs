@@ -2063,3 +2063,71 @@ pub fn pack_gpu_frame_opts(
         bbox: [min_x, min_y, max_x, max_y],
     };
 }
+
+/// Fast visual state hash for eliding redundant GPU/CPU renders on unchanged or sub-1/64px frames.
+pub fn scene_signature(
+    frame: Option<&GpuFrame>,
+    dot_geom: Option<[f32; 8]>,
+    yarn: Option<&crate::yarn::GpuYarnUniforms>,
+) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    #[inline]
+    fn mix(h: &mut u64, v: u64) {
+        *h ^= v;
+        *h = h.wrapping_mul(0x100000001b3);
+    }
+    #[inline]
+    fn qf(v: f32) -> u64 {
+        (v * 64.0).round() as i64 as u64
+    }
+
+    if let Some(f) = frame {
+        let u = &f.uniforms;
+        mix(&mut h, qf(u.viewport_w));
+        mix(&mut h, qf(u.viewport_h));
+        mix(&mut h, qf(u.anchor_x));
+        mix(&mut h, qf(u.anchor_y));
+        mix(&mut h, qf(u.scale));
+        mix(&mut h, ((u.animal_id as u64) << 32) | (u.coat_id as u64));
+        mix(&mut h, ((u.count as u64) << 32) | (u.decal_count as u64));
+        for v in [
+            u.shadow_alpha, u.shadow_scale, u.root_y, u.root_z,
+            u.eye_params[3], u.eye_state[0], u.eye_state[1], u.eye_state[2], u.eye_state[3],
+            u.eye_extra[0], u.eye_extra[1], u.eye_extra[2], u.eye_extra[3],
+            u.fx_state[0], u.fx_state[1], u.fx_state[2], u.fx_state[3],
+            u.fx_meow[0], u.fx_meow[1], u.fx_meow[3],
+            u.fx_impact[0], u.fx_impact[1], u.fx_ripple[2],
+            u.nose_proj[3],
+        ] {
+            mix(&mut h, qf(v));
+        }
+        let n = (u.count as usize).min(MAX_ELLIPSOIDS);
+        for e in &f.ellipsoids[..n] {
+            mix(&mut h, qf(e.cx));
+            mix(&mut h, qf(e.cy));
+            mix(&mut h, qf(e.rad_approx));
+            mix(&mut h, (e.inv_xx * 256.0).round() as i64 as u64);
+            mix(&mut h, (e.inv_yy * 256.0).round() as i64 as u64);
+        }
+    }
+    if let Some(d) = dot_geom {
+        for v in d {
+            mix(&mut h, qf(v));
+        }
+    }
+    if let Some(y) = yarn {
+        for v in [
+            y.center_x, y.center_y, y.radius, y.ground_y, y.ball_y,
+            y.mat_row0[0], y.mat_row0[1], y.mat_row1[0], y.mat_row1[1],
+        ] {
+            mix(&mut h, qf(v));
+        }
+        mix(&mut h, y.tail_count as u64);
+        let tc = (y.tail_count as usize).min(y.tail_pts.len());
+        for pt in &y.tail_pts[..tc] {
+            mix(&mut h, qf(pt[0]));
+            mix(&mut h, qf(pt[1]));
+        }
+    }
+    h
+}

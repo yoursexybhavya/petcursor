@@ -6,23 +6,23 @@ use crate::macos::metal::{
 };
 use crate::macos::objc::{
     ca_transaction_begin_no_actions, ca_transaction_commit, cf_str, class_addMethod, cls, msg0,
-    msg1, msg2, msg3, msg4, ns_string, objc_allocateClassPair, objc_registerClassPair, sel,
-    AXIsProcessTrusted, AXIsProcessTrustedWithOptions, AutoreleasePool, BlockDescriptor,
-    CACurrentMediaTime, CFArrayGetCount, CFArrayGetValueAtIndex, CFDictionaryGetValue, CFEqual,
-    CFMachPortCreateRunLoopSource, CFMachPortInvalidate, CFNumberGetValue, CFRelease,
-    CFRunLoopAddSource, CFRunLoopGetMain, CGDisplayHideCursor, CGDisplayShowCursor, CGEventCreate,
-    CGEventGetDoubleValueField, CGEventGetFlags, CGEventGetIntegerValueField, CGEventGetLocation,
-    CGEventRef, CGEventSourceButtonState, CGEventSourceCounterForEventType,
-    CGEventSourceFlagsState, CGEventTapCreate, CGEventTapEnable, CGMainDisplayID, CGPoint,
-    CGPreflightListenEventAccess, CGRect, CGRequestListenEventAccess, CGSMainConnectionID,
-    CGSSetConnectionProperty, CGWindowLevelForKey, CGWindowListCopyWindowInfo, Class, GlobalBlock,
-    GlobalMonitorBlock, Id, Sel, kCFBooleanTrue, kCFRunLoopCommonModes, kCGWindowAlpha,
-    kCGWindowOwnerName, kCGWindowOwnerPID, _NSConcreteGlobalBlock, NIL, NO, YES,
+    msg1, msg2, msg3, msg4, ns_string, nsimage_from_bgra, objc_allocateClassPair,
+    objc_registerClassPair, sel, AXIsProcessTrusted, AXIsProcessTrustedWithOptions,
+    AutoreleasePool, BlockDescriptor, CACurrentMediaTime, CFArrayGetCount, CFArrayGetValueAtIndex,
+    CFDictionaryGetValue, CFEqual, CFMachPortCreateRunLoopSource, CFMachPortInvalidate,
+    CFNumberGetValue, CFRelease, CFRunLoopAddSource, CFRunLoopGetMain, CGDisplayHideCursor,
+    CGDisplayShowCursor, CGEventCreate, CGEventGetDoubleValueField, CGEventGetFlags,
+    CGEventGetIntegerValueField, CGEventGetLocation, CGEventRef, CGEventSourceButtonState,
+    CGEventSourceCounterForEventType, CGEventSourceFlagsState, CGEventTapCreate, CGEventTapEnable,
+    CGMainDisplayID, CGPoint, CGPreflightListenEventAccess, CGRect, CGRequestListenEventAccess,
+    CGSMainConnectionID, CGSSetConnectionProperty, CGWindowLevelForKey, CGWindowListCopyWindowInfo,
+    Class, GlobalBlock, GlobalMonitorBlock, Id, Sel, kCFBooleanTrue, kCFRunLoopCommonModes,
+    kCGWindowAlpha, kCGWindowOwnerName, kCGWindowOwnerPID, _NSConcreteGlobalBlock, NIL, NO, YES,
 };
 use crate::macos::studio::{StudioCommand, StudioTab, StudioWindow};
 use crate::math::SIN_E;
 use crate::pose::CoatId;
-use crate::rig::{pack_gpu_frame_opts, GpuFrame};
+use crate::rig::{pack_gpu_frame_opts, scene_signature, GpuFrame};
 use crate::updater::{
     check_for_updates_async, current_state, open_url, UpdateState, APP_VERSION,
 };
@@ -53,6 +53,8 @@ extern "C" {
     fn CFRunLoopAddTimer(rl: *mut c_void, timer: *mut c_void, mode: *const c_void);
     fn signal(sig: i32, handler: extern "C" fn(i32));
     fn flock(fd: i32, op: i32) -> i32;
+    fn proc_listallpids(buffer: *mut c_void, buffersize: i32) -> i32;
+    fn proc_name(pid: i32, buffer: *mut c_void, buffersize: u32) -> i32;
 }
 
 fn petcursor_support_file(name: &str) -> Option<PathBuf> {
@@ -267,7 +269,7 @@ impl CursorGuard {
                     CFRelease(key);
                     self.bg_set = true;
                 }
-                if (now_ms - self.last_pid_poll_ms) >= 220.0 || !self.hidden {
+                if (now_ms - self.last_pid_poll_ms) >= 350.0 || !self.hidden {
                     self.last_pid_poll_ms = now_ms;
                     let cur_front = Self::current_front_pid();
                     if !self.hidden {
@@ -289,7 +291,7 @@ impl CursorGuard {
                     }
                 }
                 if (zone != self.last_zone && zone != 0)
-                    || (now_ms - self.last_refresh_ms) >= 350.0
+                    || (now_ms - self.last_refresh_ms) >= 1500.0
                 {
                     CGDisplayShowCursor(did);
                     CGDisplayHideCursor(did);
@@ -347,13 +349,29 @@ pub struct AppState {
     overlay_panel: Id,
     overlay_surface: MetalSurface,
     overlay_visible: bool,
-    last_overlay_rect: CGRect,
+    overlay_cg_rect: CGRect,
+    last_overlay_sig: u64,
+
+    dot_panel: Id,
+    dot_view: Id,
+    dot_img_up: Id,
+    dot_img_down: Id,
+    dot_pressed_shown: bool,
+    dot_visible: bool,
+    last_dot_origin: (f64, f64),
+
+    yarn_panel: Id,
+    yarn_surface: MetalSurface,
+    yarn_visible: bool,
+    yarn_cg_rect: CGRect,
+    last_yarn_sig: u64,
 
     screen_cocoa_rect: CGRect,
     screen_top: (f32, f32, f32, f32),
     screen_scale: f64,
 
     yarn_hit_panel: Id,
+    yarn_hit_visible: bool,
     last_yarn_hit_rect: CGRect,
     last_yarn_hover: bool,
 
@@ -436,7 +454,7 @@ impl AppState {
             let fps: isize = msg0(chosen, c"maximumFramesPerSecond");
             let top_x = frame.origin.x as f32;
             let top_y = (prim_h - (frame.origin.y + frame.size.height)) as f32;
-            (frame, top_x, top_y, backing.max(1.0), (fps as f64).clamp(60.0, 120.0))
+            (frame, top_x, top_y, backing.max(1.0), (fps as f64).clamp(60.0, 60.0))
         }
     }
 
@@ -476,43 +494,47 @@ impl AppState {
                 ]
             });
 
-            // Collect locale-independent PIDs for com.apple.screencaptureui / screencapture when active
-            let mut cap_pids = [0i64; 4];
+            // Fast zero-IPC kernel scan via libproc; only query SkyLight window list when a capture tool is running.
+            let est_bytes = proc_listallpids(null_mut(), 0);
+            if est_bytes <= 0 {
+                return false;
+            }
+            let cap = (est_bytes as usize / std::mem::size_of::<i32>()) + 64;
+            let mut pids = vec![0i32; cap];
+            let bytes = proc_listallpids(
+                pids.as_mut_ptr() as *mut c_void,
+                (pids.len() * std::mem::size_of::<i32>()) as i32,
+            );
+            if bytes <= 0 {
+                return false;
+            }
+            let n_pids = (bytes as usize / std::mem::size_of::<i32>()).min(pids.len());
+            let mut cap_pids = [0i64; 8];
             let mut cap_pid_n = 0usize;
-            for bid_s in ["com.apple.screencaptureui", "com.apple.screencapture"] {
-                let ras: Id = msg1(
-                    cls(c"NSRunningApplication"),
-                    c"runningApplicationsWithBundleIdentifier:",
-                    ns_string(bid_s),
-                );
-                if !ras.is_null() {
-                    let n: usize = msg0(ras, c"count");
-                    for i in 0..n {
-                        if cap_pid_n < cap_pids.len() {
-                            let ra: Id = msg1(ras, c"objectAtIndex:", i);
-                            cap_pids[cap_pid_n] = msg0::<i32>(ra, c"processIdentifier") as i64;
-                            cap_pid_n += 1;
-                        }
+            let mut name_buf = [0u8; 40];
+            for &pid in &pids[..n_pids] {
+                if pid <= 0 {
+                    continue;
+                }
+                let nl = proc_name(pid, name_buf.as_mut_ptr() as *mut c_void, name_buf.len() as u32);
+                if nl <= 0 {
+                    continue;
+                }
+                let s = std::str::from_utf8(&name_buf[..(nl as usize).min(name_buf.len())]).unwrap_or("");
+                let low = s.to_ascii_lowercase();
+                if low.starts_with("screencapture")
+                    || low.starts_with("screenshot")
+                    || low.starts_with("cleanshot")
+                    || low.starts_with("shottr")
+                {
+                    if cap_pid_n < cap_pids.len() {
+                        cap_pids[cap_pid_n] = pid as i64;
+                        cap_pid_n += 1;
                     }
                 }
             }
-
-            let ws: Id = msg0(cls(c"NSWorkspace"), c"sharedWorkspace");
-            let fg: Id = msg0(ws, c"frontmostApplication");
-            if !fg.is_null() {
-                let bid: Id = msg0(fg, c"bundleIdentifier");
-                if !bid.is_null() {
-                    let p: *const i8 = msg0(bid, c"UTF8String");
-                    if !p.is_null() {
-                        let s = std::ffi::CStr::from_ptr(p).to_string_lossy();
-                        if s.starts_with("com.apple.screencapture")
-                            || s.contains("cleanshot")
-                            || s.contains("Shottr")
-                        {
-                            return true;
-                        }
-                    }
-                }
+            if cap_pid_n == 0 {
+                return false;
             }
 
             let arr = CGWindowListCopyWindowInfo(1 | 16, 0);
@@ -533,16 +555,14 @@ impl AppState {
                             continue;
                         }
                     }
-                    if cap_pid_n > 0 {
-                        let pid_ref = CFDictionaryGetValue(dict, kCGWindowOwnerPID);
-                        let mut pid = 0i64;
-                        if !pid_ref.is_null()
-                            && CFNumberGetValue(pid_ref, 4, &mut pid as *mut i64 as *mut c_void) != 0
-                            && cap_pids[..cap_pid_n].contains(&pid)
-                        {
-                            found = true;
-                            break;
-                        }
+                    let pid_ref = CFDictionaryGetValue(dict, kCGWindowOwnerPID);
+                    let mut pid = 0i64;
+                    if !pid_ref.is_null()
+                        && CFNumberGetValue(pid_ref, 4, &mut pid as *mut i64 as *mut c_void) != 0
+                        && cap_pids[..cap_pid_n].contains(&pid)
+                    {
+                        found = true;
+                        break;
                     }
                     let owner_ref = CFDictionaryGetValue(dict, kCGWindowOwnerName);
                     if !owner_ref.is_null() {
@@ -578,19 +598,51 @@ impl AppState {
                     self.overlay_visible = false;
                     let _: () = msg1(self.overlay_panel, c"orderOut:", NIL);
                 }
-                let _: () = msg1(self.yarn_hit_panel, c"orderOut:", NIL);
+                if self.dot_visible {
+                    self.dot_visible = false;
+                    let _: () = msg1(self.dot_panel, c"orderOut:", NIL);
+                }
+                if self.yarn_visible {
+                    self.yarn_visible = false;
+                    let _: () = msg1(self.yarn_panel, c"orderOut:", NIL);
+                }
+                if self.yarn_hit_visible {
+                    self.yarn_hit_visible = false;
+                    let _: () = msg1(self.yarn_hit_panel, c"orderOut:", NIL);
+                }
             } else if allow_show_panels {
                 if !self.overlay_visible {
                     self.overlay_visible = true;
                     let _: () = msg1(self.overlay_panel, c"orderFrontRegardless", NIL);
                 }
                 if self.prefs.yarn {
-                    let _: () = msg1(self.yarn_hit_panel, c"orderFrontRegardless", NIL);
+                    if !self.yarn_visible {
+                        self.yarn_visible = true;
+                        let _: () = msg1(self.yarn_panel, c"orderFrontRegardless", NIL);
+                    }
+                    if !self.yarn_hit_visible {
+                        self.yarn_hit_visible = true;
+                        let _: () = msg1(self.yarn_hit_panel, c"orderFrontRegardless", NIL);
+                    }
                 } else {
-                    let _: () = msg1(self.yarn_hit_panel, c"orderOut:", NIL);
+                    if self.yarn_visible {
+                        self.yarn_visible = false;
+                        let _: () = msg1(self.yarn_panel, c"orderOut:", NIL);
+                    }
+                    if self.yarn_hit_visible {
+                        self.yarn_hit_visible = false;
+                        let _: () = msg1(self.yarn_hit_panel, c"orderOut:", NIL);
+                    }
                 }
             } else if !self.prefs.yarn {
-                let _: () = msg1(self.yarn_hit_panel, c"orderOut:", NIL);
+                if self.yarn_visible {
+                    self.yarn_visible = false;
+                    let _: () = msg1(self.yarn_panel, c"orderOut:", NIL);
+                }
+                if self.yarn_hit_visible {
+                    self.yarn_hit_visible = false;
+                    let _: () = msg1(self.yarn_hit_panel, c"orderOut:", NIL);
+                }
             }
         }
     }
@@ -610,6 +662,9 @@ impl AppState {
     fn apply_studio_commands(&mut self) {
         let cmd = self.studio.pending_cmd;
         self.studio.pending_cmd = StudioCommand::None;
+        if matches!(cmd, StudioCommand::None) {
+            return;
+        }
         match cmd {
             StudioCommand::None => {}
             StudioCommand::ToggleDesktopPause => {
@@ -863,7 +918,20 @@ impl AppState {
 
         if (now_ms - self.last_listen_check_ms) >= 500.0 {
             self.last_listen_check_ms = now_ms;
-            self.listen_access_ok = unsafe { AXIsProcessTrusted() != 0 || CGPreflightListenEventAccess() != 0 };
+            let new_listen = unsafe { AXIsProcessTrusted() != 0 || CGPreflightListenEventAccess() != 0 };
+            if new_listen != self.listen_access_ok {
+                self.listen_access_ok = new_listen;
+                self.rebuild_menu();
+                self.studio.sync_header_state(
+                    &self.metal,
+                    self.prefs.coat,
+                    self.paused,
+                    self.prefs.cursor_replace,
+                    self.prefs.sound,
+                    self.prefs.volume,
+                    self.listen_access_ok,
+                );
+            }
         }
         self.apply_studio_commands();
         self.poll_pointer_and_buttons(now_ms);
@@ -937,12 +1005,15 @@ impl AppState {
             }
         }
 
-        if (now_ms - self.last_capture_check_ms).abs() >= 60.0 {
-            self.last_capture_check_ms = now_ms;
-            let active = Self::detect_capture_ui_active();
-            if active != self.screenshot_ui_active {
-                self.screenshot_ui_active = active;
-                self.sync_cursor_visibility(true, now_ms);
+        if (!self.paused && !self.inside_studio) || self.screenshot_ui_active {
+            let interval = if self.screenshot_ui_active { 60.0 } else { 150.0 };
+            if (now_ms - self.last_capture_check_ms).abs() >= interval {
+                self.last_capture_check_ms = now_ms;
+                let active = Self::detect_capture_ui_active();
+                if active != self.screenshot_ui_active {
+                    self.screenshot_ui_active = active;
+                    self.sync_cursor_visibility(true, now_ms);
+                }
             }
         }
         if (now_ms - self.last_flag_check_ms).abs() >= 250.0 {
@@ -1014,9 +1085,10 @@ impl AppState {
 
         self.sync_cursor_visibility(false, now_ms);
 
-        // Update Studio Window when visible (Play view draws #dot directly in its own Metal surface)
-        if self.studio.visible {
-            self.studio.tick(dt, now_ms, &self.metal, &mut self.audio);
+        let studio_on_screen = self.studio.is_on_screen();
+        let studio_owns_audio = studio_on_screen && (self.inside_studio || self.paused || self.screenshot_ui_active);
+        if studio_on_screen {
+            self.studio.tick(dt, now_ms, &self.metal, &mut self.audio, studio_owns_audio);
         }
 
         let mut desktop_state = PetState::Sleep;
@@ -1026,22 +1098,15 @@ impl AppState {
             let (s_rect, top_x, top_y, backing, fps) =
                 Self::active_screen_info(self.last_poll_pos.0, self.last_poll_pos.1);
             self.max_fps = fps;
-            if (s_rect.origin.x - self.last_overlay_rect.origin.x).abs() > 0.5
-                || (s_rect.origin.y - self.last_overlay_rect.origin.y).abs() > 0.5
-                || (s_rect.size.width - self.last_overlay_rect.size.width).abs() > 0.5
-                || (s_rect.size.height - self.last_overlay_rect.size.height).abs() > 0.5
+            if (s_rect.origin.x - self.screen_cocoa_rect.origin.x).abs() > 0.5
+                || (s_rect.origin.y - self.screen_cocoa_rect.origin.y).abs() > 0.5
+                || (s_rect.size.width - self.screen_cocoa_rect.size.width).abs() > 0.5
+                || (s_rect.size.height - self.screen_cocoa_rect.size.height).abs() > 0.5
                 || (backing - self.screen_scale).abs() > 0.01
             {
                 self.screen_cocoa_rect = s_rect;
-                self.last_overlay_rect = s_rect;
                 self.screen_top = (top_x, top_y, s_rect.size.width as f32, s_rect.size.height as f32);
                 self.screen_scale = backing;
-                unsafe {
-                    ca_transaction_begin_no_actions();
-                    let _: () = msg2(self.overlay_panel, c"setFrame:display:", s_rect, NO);
-                    self.overlay_surface.resize(s_rect.size.width, s_rect.size.height, backing);
-                    ca_transaction_commit();
-                }
                 self.sync_yarn_bounds(false);
             }
 
@@ -1182,72 +1247,197 @@ impl AppState {
                 None
             };
 
-            // Stationary per-screen Metal overlay: zero setFrameOrigin per frame, zero waitUntilScheduled stalls,
-            // and yarn + pet + #dot composite together identically to Studio Play.
-            let (sx, sy, vp_w, vp_h) = self.screen_top;
-            let anchor_local_x = out.x - sx;
-            let anchor_local_y = out.y - sy;
+            // Compact deadband Metal overlay around the pet (~19x fewer pixels than full-screen -> minimal GPU & WindowServer work)
+            let prim_h = Self::primary_screen_height();
+            let eff_scale = self.prefs.scale.max(1.0);
+            let ov_sz = (280.0 * eff_scale).ceil() as f64;
+            let ideal_cg_x = (out.x as f64 - ov_sz * 0.5).round();
+            let ideal_cg_y = (out.y as f64 - ov_sz * 0.62).round();
+            let cur_x = self.overlay_cg_rect.origin.x;
+            let cur_y = self.overlay_cg_rect.origin.y;
+            let cur_w = self.overlay_cg_rect.size.width;
+            let need_shift = cur_w < 10.0
+                || (cur_w - ov_sz).abs() > 0.5
+                || (self.screen_scale - self.overlay_surface.scale).abs() > 0.01
+                || (out.x as f64 - cur_x) < 100.0 * eff_scale as f64
+                || (out.x as f64 - cur_x) > ov_sz - 100.0 * eff_scale as f64
+                || (out.y as f64 - cur_y) < 135.0 * eff_scale as f64
+                || (out.y as f64 - cur_y) > ov_sz - 60.0 * eff_scale as f64;
+            let (ov_cg_x, ov_cg_y) = if need_shift {
+                (ideal_cg_x, ideal_cg_y)
+            } else {
+                (cur_x, cur_y)
+            };
+
+            let vp_sz = ov_sz as f32;
+            let anchor_local_x = out.x - ov_cg_x as f32;
+            let anchor_local_y = out.y - ov_cg_y as f32;
 
             pack_gpu_frame_opts(
                 &mut self.gpu_frame,
                 self.prefs.coat,
                 &out.pose,
                 out.scale,
-                vp_w,
-                vp_h,
+                vp_sz,
+                vp_sz,
                 anchor_local_x,
                 anchor_local_y,
                 ripple_info,
                 self.prefs.show_bones,
             );
-            let pet_rect = pet_tight_rect(&self.gpu_frame, vp_w, vp_h);
-            let dot_opt = if self.prefs.cursor_replace && !self.menu_open {
+            let dot_local_x = out.hotspot_x - ov_cg_x as f32;
+            let dot_local_y = out.hotspot_y - ov_cg_y as f32;
+            let want_dot = self.prefs.cursor_replace && !self.menu_open;
+            let dot_in_ov = want_dot
+                && dot_local_x >= 12.0
+                && dot_local_x <= vp_sz - 12.0
+                && dot_local_y >= 12.0
+                && dot_local_y <= vp_sz - 12.0;
+
+            let dot_opt = if dot_in_ov {
                 Some(GpuDotUniforms {
-                    geom: [out.hotspot_x - sx, out.hotspot_y - sy, 4.4, 2.5],
+                    geom: [dot_local_x, dot_local_y, 4.4, 2.5],
                     opts: [1.0, if self.dot_pressed { 0.84 } else { 1.0 }, 0.18, 0.0],
                 })
             } else {
                 None
             };
-            if self.prefs.yarn {
-                let yu = self.yarn.pack_uniforms(vp_w, vp_h, sx, sy);
-                let y_rect = yarn_tight_rect(&yu, vp_w, vp_h);
-                self.metal.render_scene(
-                    &mut self.overlay_surface,
-                    [0.0, 0.0, 0.0, 0.0],
-                    &[(&yu, y_rect)],
-                    &[(&self.gpu_frame, pet_rect)],
-                    dot_opt.as_ref(),
-                );
-            } else {
-                self.metal.render_scene(
-                    &mut self.overlay_surface,
-                    [0.0, 0.0, 0.0, 0.0],
-                    &[],
-                    &[(&self.gpu_frame, pet_rect)],
-                    dot_opt.as_ref(),
-                );
+            let dot_sig = dot_opt.as_ref().map(|d| [
+                d.geom[0], d.geom[1], d.geom[2], d.geom[3],
+                d.opts[0], d.opts[1], d.opts[2], d.opts[3],
+            ]);
+            let sig = scene_signature(Some(&self.gpu_frame), dot_sig, None);
+            if need_shift || sig != self.last_overlay_sig || !self.overlay_visible {
+                self.last_overlay_sig = sig;
+                let pet_rect = pet_tight_rect(&self.gpu_frame, vp_sz, vp_sz);
+                unsafe {
+                    if need_shift {
+                        self.overlay_cg_rect = CGRect::new(ov_cg_x, ov_cg_y, ov_sz, ov_sz);
+                        let cocoa_rect = CGRect::new(ov_cg_x, prim_h - (ov_cg_y + ov_sz), ov_sz, ov_sz);
+                        self.overlay_surface.set_presents_with_tx(true);
+                        ca_transaction_begin_no_actions();
+                        let _: () = msg2(self.overlay_panel, c"setFrame:display:", cocoa_rect, NO);
+                        self.overlay_surface.resize(ov_sz, ov_sz, self.screen_scale);
+                        self.metal.render_scene(
+                            &mut self.overlay_surface,
+                            [0.0, 0.0, 0.0, 0.0],
+                            &[],
+                            &[(&self.gpu_frame, pet_rect)],
+                            dot_opt.as_ref(),
+                        );
+                        ca_transaction_commit();
+                    } else {
+                        self.overlay_surface.set_presents_with_tx(false);
+                        self.metal.render_scene(
+                            &mut self.overlay_surface,
+                            [0.0, 0.0, 0.0, 0.0],
+                            &[],
+                            &[(&self.gpu_frame, pet_rect)],
+                            dot_opt.as_ref(),
+                        );
+                    }
+                }
             }
+
+            // Fallback standalone dot panel only during long dashes when pointer separates from pet window
+            if want_dot && !dot_in_ov {
+                unsafe {
+                    let img = if self.dot_pressed { self.dot_img_down } else { self.dot_img_up };
+                    if self.dot_pressed != self.dot_pressed_shown {
+                        self.dot_pressed_shown = self.dot_pressed;
+                        let _: () = msg1(self.dot_view, c"setImage:", img);
+                    }
+                    let dx = (out.hotspot_x as f64 - 12.0).round();
+                    let dy = (prim_h - (out.hotspot_y as f64 + 12.0)).round();
+                    let moved_d = (dx - self.last_dot_origin.0).abs() >= 0.5 || (dy - self.last_dot_origin.1).abs() >= 0.5;
+                    if moved_d || !self.dot_visible {
+                        self.last_dot_origin = (dx, dy);
+                        ca_transaction_begin_no_actions();
+                        let _: () = msg2(
+                            self.dot_panel,
+                            c"setFrame:display:",
+                            CGRect::new(dx, dy, 24.0, 24.0),
+                            NO,
+                        );
+                        if !self.dot_visible {
+                            self.dot_visible = true;
+                            let _: () = msg1(self.dot_panel, c"orderFrontRegardless", NIL);
+                        }
+                        ca_transaction_commit();
+                    }
+                }
+            } else if self.dot_visible {
+                self.dot_visible = false;
+                unsafe {
+                    let _: () = msg1(self.dot_panel, c"orderOut:", NIL);
+                }
+            }
+
+            if self.prefs.yarn {
+                let (ycx, ycy) = self.yarn.center_2d();
+                let y_sz = 300.0f64;
+                let y_ideal_x = (ycx as f64 - y_sz * 0.5).round();
+                let y_ideal_y = (ycy as f64 - y_sz * 0.5).round();
+                let y_moved = self.yarn_cg_rect.size.width < 10.0
+                    || (self.screen_scale - self.yarn_surface.scale).abs() > 0.01
+                    || (y_ideal_x - self.yarn_cg_rect.origin.x).abs() >= 0.5
+                    || (y_ideal_y - self.yarn_cg_rect.origin.y).abs() >= 0.5;
+                let yu = self.yarn.pack_uniforms(y_sz as f32, y_sz as f32, y_ideal_x as f32, y_ideal_y as f32);
+                let y_sig = scene_signature(None, None, Some(&yu));
+                if y_moved || y_sig != self.last_yarn_sig || !self.yarn_visible {
+                    self.last_yarn_sig = y_sig;
+                    let y_rect = yarn_tight_rect(&yu, y_sz as f32, y_sz as f32);
+                    unsafe {
+                        if y_moved {
+                            self.yarn_cg_rect = CGRect::new(y_ideal_x, y_ideal_y, y_sz, y_sz);
+                            let cocoa_y = CGRect::new(y_ideal_x, prim_h - (y_ideal_y + y_sz), y_sz, y_sz);
+                            self.yarn_surface.set_presents_with_tx(true);
+                            ca_transaction_begin_no_actions();
+                            let _: () = msg2(self.yarn_panel, c"setFrame:display:", cocoa_y, NO);
+                            self.yarn_surface.resize(y_sz, y_sz, self.screen_scale);
+                            self.metal.render_scene(
+                                &mut self.yarn_surface,
+                                [0.0, 0.0, 0.0, 0.0],
+                                &[(&yu, y_rect)],
+                                &[],
+                                None,
+                            );
+                            ca_transaction_commit();
+                        } else {
+                            self.yarn_surface.set_presents_with_tx(false);
+                            self.metal.render_scene(
+                                &mut self.yarn_surface,
+                                [0.0, 0.0, 0.0, 0.0],
+                                &[(&yu, y_rect)],
+                                &[],
+                                None,
+                            );
+                        }
+                    }
+                }
+            }
+        } else if !studio_owns_audio {
+            self.audio.update_loops(PetState::Idle, now_ms);
         }
 
         self.sync_cursor_visibility(true, now_ms);
 
-        // Adaptive frame pacing: full display rate (60–120 Hz) during motion/active states, 30 Hz settled Idle/Sit, 15 Hz Sleep
+        // Adaptive frame pacing: smooth 60 Hz active motion, 15 Hz settled Idle/Sit, 8 Hz Sleep
         let input_active = (now_ms - self.last_input_ms) < 500.0 || self.dot_pressed;
         let yarn_moving = self.yarn_held
             || (self.prefs.yarn && (self.yarn.vx.hypot(self.yarn.vz) > 4.0 || self.yarn.y > 0.5));
-        let desktop_hz = if self.paused || self.inside_studio {
-            if self.inside_studio { 15.0 } else { 10.0 }
+        let desktop_hz = if self.paused || self.inside_studio || self.screenshot_ui_active {
+            8.0
         } else if input_active || desktop_away > 1.0 || self.ripples.is_some() || yarn_moving {
             self.max_fps
         } else {
             match desktop_state {
-                PetState::Sleep => 15.0,
-                PetState::Idle | PetState::Sit => 30.0,
+                PetState::Sleep => 8.0,
+                PetState::Idle | PetState::Sit => 15.0,
                 _ => self.max_fps,
             }
         };
-        let target_hz = if self.studio.visible {
+        let target_hz = if studio_on_screen {
             self.studio.desired_hz().max(desktop_hz).min(self.max_fps)
         } else {
             desktop_hz.min(self.max_fps)
@@ -1978,12 +2168,41 @@ pub fn run_app() {
             true,
         );
 
-        // Single stationary per-screen Metal overlay covering active screen (draws yarn + pet + #dot atomically)
+        // Compact floating Metal overlay around the pet (~19x fewer pixels than fullscreen -> minimal GPU & WindowServer work)
         // Use kCGCursorWindowLevel (2147483630) so it stays above Dock/MenuBar while yielding to system screenshot pickers.
         let max_level = CGWindowLevelForKey(19) as isize;
-        let overlay_panel = make_overlay_panel(overlay_panel_cls, s_rect, max_level, true, None);
+        let ov_sz = (280.0 * prefs.scale.max(1.0)).ceil() as f64;
+        let ov_init = CGRect::new(0.0, 0.0, ov_sz, ov_sz);
+        let overlay_panel = make_overlay_panel(overlay_panel_cls, ov_init, max_level, true, None);
         let overlay_view: Id = msg0(overlay_panel, c"contentView");
-        let overlay_surface = metal.create_surface(overlay_view, s_rect.size.width, s_rect.size.height, backing);
+        let overlay_surface = metal.create_surface(overlay_view, ov_sz, ov_sz, backing);
+
+        let dot_panel = make_overlay_panel(overlay_panel_cls, CGRect::new(0.0, 0.0, 24.0, 24.0), max_level, true, None);
+        let dot_view: Id = msg1(msg0::<Id>(cls(c"NSImageView"), c"alloc"), c"initWithFrame:", CGRect::new(0.0, 0.0, 24.0, 24.0));
+        let _: () = msg1(dot_panel, c"setContentView:", dot_view);
+        let dot_bgra_up = metal.render_dot_offscreen_bgra(
+            24.0,
+            24.0,
+            &GpuDotUniforms { geom: [12.0, 12.0, 4.4, 2.5], opts: [1.0, 1.0, 0.18, 0.0] },
+            48,
+            48,
+        );
+        let dot_bgra_down = metal.render_dot_offscreen_bgra(
+            24.0,
+            24.0,
+            &GpuDotUniforms { geom: [12.0, 12.0, 4.4, 2.5], opts: [1.0, 0.84, 0.18, 0.0] },
+            48,
+            48,
+        );
+        let dot_img_up = nsimage_from_bgra(48, 48, &dot_bgra_up, 24.0, 24.0);
+        let dot_img_down = nsimage_from_bgra(48, 48, &dot_bgra_down, 24.0, 24.0);
+        if !dot_img_up.is_null() {
+            let _: () = msg1(dot_view, c"setImage:", dot_img_up);
+        }
+
+        let yarn_panel = make_overlay_panel(overlay_panel_cls, CGRect::new(0.0, 0.0, 300.0, 300.0), max_level - 1, true, None);
+        let yarn_view: Id = msg0(yarn_panel, c"contentView");
+        let yarn_surface = metal.create_surface(yarn_view, 300.0, 300.0, backing);
 
         let yarn_hit_panel = make_overlay_panel(
             overlay_panel_cls,
@@ -2083,11 +2302,25 @@ pub fn run_app() {
             overlay_panel,
             overlay_surface,
             overlay_visible: false,
-            last_overlay_rect: s_rect,
+            overlay_cg_rect: CGRect::default(),
+            last_overlay_sig: 0,
+            dot_panel,
+            dot_view,
+            dot_img_up,
+            dot_img_down,
+            dot_pressed_shown: false,
+            dot_visible: false,
+            last_dot_origin: (0.0, 0.0),
+            yarn_panel,
+            yarn_surface,
+            yarn_visible: false,
+            yarn_cg_rect: CGRect::default(),
+            last_yarn_sig: 0,
             screen_cocoa_rect: s_rect,
             screen_top: (top_x, top_y, s_rect.size.width as f32, s_rect.size.height as f32),
             screen_scale: backing,
             yarn_hit_panel,
+            yarn_hit_visible: false,
             last_yarn_hit_rect: CGRect::default(),
             last_yarn_hover: false,
             studio,

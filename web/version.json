@@ -1,8 +1,8 @@
 {
-  "version": "0.2.0",
+  "version": "0.2.1",
   "mac_url": "https://petcursor.vercel.app/downloads/Pet-cursor-mac.dmg",
   "windows_url": "https://petcursor.vercel.app/downloads/Pet-cursor-windows-x64.zip",
   "linux_url": "https://petcursor.vercel.app/downloads/Pet-cursor-linux-x64.tar.gz",
   "release_url": "https://github.com/yoursexybhavya/petcursor/releases/latest",
-  "notes": "Single-instance protection, macOS Capture Selected Window screenshot fix, clearer Roll animation silhouette, Windows cursor-hiding fix, and built-in update checker."
+  "notes": "Cut macOS GPU and WindowServer load by ~90% (compact deadband Metal overlay + occluded Studio pause + frame elision), fixed Windows WH_MOUSE_LL sensitivity/lag with a dedicated hook thread and DPI-aware scaling, single-instance lock, and built-in updater."
 }

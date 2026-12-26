@@ -2,10 +2,10 @@
 
 use crate::audio::AudioEngine;
 use crate::clips::{eval_clip, ClipId};
-use crate::controller::{PetController, SwatSide};
+use crate::controller::{PetController, PetState, SwatSide};
 use crate::pose::CoatId;
 use crate::raster::{pet_tight_rect, render_scene_bgra, yarn_tight_rect, GpuDotUniforms};
-use crate::rig::{pack_gpu_frame_opts, GpuFrame};
+use crate::rig::{pack_gpu_frame_opts, scene_signature, GpuFrame};
 use crate::studio_ui::{StudioCommand, StudioUi};
 use crate::updater::{
     check_for_updates_async, current_state, open_url, UpdateState, APP_VERSION,
@@ -16,7 +16,9 @@ use std::ffi::c_void;
 use std::fs;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::JoinHandle;
 
 type Hwnd = *mut c_void;
 type Hinstance = *mut c_void;
@@ -160,9 +162,16 @@ extern "system" {
     fn GetModuleHandleA(name: *const i8) -> Hinstance;
     fn GetProcAddress(mod_: Hinstance, name: *const i8) -> *mut c_void;
     fn GetTickCount64() -> u64;
+    fn GetCurrentThreadId() -> u32;
     fn CreateMutexW(attrs: *mut c_void, initial_owner: i32, name: *const u16) -> *mut c_void;
     fn GetLastError() -> u32;
     fn CloseHandle(h: *mut c_void) -> i32;
+}
+
+#[link(name = "winmm")]
+extern "system" {
+    fn timeBeginPeriod(u_period: u32) -> u32;
+    fn timeEndPeriod(u_period: u32) -> u32;
 }
 
 #[link(name = "user32")]
@@ -243,6 +252,8 @@ extern "system" {
     fn InvalidateRect(hwnd: Hwnd, rect: *const Rect, erase: i32) -> i32;
     fn FindWindowA(cls: *const i8, title: *const i8) -> Hwnd;
     fn IsWindowVisible(hwnd: Hwnd) -> i32;
+    fn IsIconic(hwnd: Hwnd) -> i32;
+    fn PostThreadMessageW(id_thread: u32, msg: u32, wp: usize, lp: isize) -> i32;
     fn ScreenToClient(hwnd: Hwnd, pt: *mut Point) -> i32;
     fn SetCapture(hwnd: Hwnd) -> Hwnd;
     fn ReleaseCapture() -> i32;
@@ -478,12 +489,37 @@ static HOOK_QUEUE: OnceLock<Mutex<VecDeque<HookEvent>>> = OnceLock::new();
 
 fn push_hook_event(ev: HookEvent) {
     let q = HOOK_QUEUE.get_or_init(|| Mutex::new(VecDeque::with_capacity(64)));
-    if let Ok(mut guard) = q.lock() {
+    // Non-blocking try_lock guarantees WH_MOUSE_LL never stalls Windows cursor sensitivity during heavy frames
+    if let Ok(mut guard) = q.try_lock() {
         if guard.len() >= 128 {
             guard.pop_front();
         }
         guard.push_back(ev);
     }
+}
+
+fn spawn_mouse_hook_thread() -> (Arc<AtomicBool>, Arc<AtomicU32>, Option<JoinHandle<()>>) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let tid = Arc::new(AtomicU32::new(0));
+    let stop_c = stop.clone();
+    let tid_c = tid.clone();
+    let handle = std::thread::Builder::new()
+        .name("pet-mouse-hook".into())
+        .spawn(move || unsafe {
+            tid_c.store(GetCurrentThreadId(), Ordering::SeqCst);
+            let hinst = GetModuleHandleW(null());
+            let hook = SetWindowsHookExW(14, ll_mouse_proc, hinst, 0);
+            let mut msg = Msg::default();
+            while !stop_c.load(Ordering::Relaxed) && GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if !hook.is_null() {
+                UnhookWindowsHookEx(hook);
+            }
+        })
+        .ok();
+    (stop, tid, handle)
 }
 
 struct CursorGuard {
@@ -515,7 +551,7 @@ impl CursorGuard {
         unsafe {
             if hide && !self.blank.is_null() {
                 let fg = GetForegroundWindow();
-                if !self.hidden || fg != self.last_fg || (now_ms - self.last_apply_ms) >= 600.0 {
+                if !self.hidden || fg != self.last_fg || (now_ms - self.last_apply_ms) >= 3000.0 {
                     for id in OCR_IDS {
                         let mut c = CopyImage(self.blank, 2, 0, 0, 0);
                         if c.is_null() {
@@ -572,7 +608,9 @@ struct WinState {
     dot_hwnd: Hwnd,
     yarn_hwnd: Hwnd,
     tray_icon: Hicon,
-    hook: Hhook,
+    hook_stop: Arc<AtomicBool>,
+    hook_tid: Arc<AtomicU32>,
+    hook_thread: Option<JoinHandle<()>>,
     cursor: CursorGuard,
 
     ctrl: PetController,
@@ -593,7 +631,18 @@ struct WinState {
     studio_h: usize,
     studio: StudioUi,
 
+    dpi_scale: f32,
+    ov_shown: bool,
+    dot_shown: bool,
+    yarn_shown: bool,
+    last_ov_sig: u64,
+    last_dot_sig: u64,
+    last_yarn_sig: u64,
+    last_topmost_ms: f64,
+    cur_timer_ms: u32,
+
     last_tick_ms: f64,
+    last_input_ms: f64,
     lbtn_down: bool,
     last_ptr: (f32, f32),
     menu_open: bool,
@@ -769,7 +818,7 @@ impl WinState {
             300..=303 => {
                 const S: [f32; 4] = [0.85, 1.0, 1.3, 1.65];
                 self.prefs.scale = S[id - 300];
-                self.ctrl.set_scale(self.prefs.scale);
+                self.ctrl.set_scale(self.prefs.scale * self.dpi_scale);
                 self.prefs.save();
             }
             400 => {
@@ -819,6 +868,7 @@ impl WinState {
                     if inside_studio || self.paused || self.menu_open {
                         continue;
                     }
+                    self.last_input_ms = now_ms;
                     match ev {
                         HookEvent::Move(x, y, t) => {
                             self.last_ptr = (x, y);
@@ -826,10 +876,10 @@ impl WinState {
                         }
                         HookEvent::Press(side, x, y, t) => {
                             let (ycx, ycy) = self.yarn.center_2d();
-                            if self.prefs.yarn && side == SwatSide::Left && (x - ycx).hypot(y - ycy) <= self.yarn.r + 22.0 {
+                            if self.prefs.yarn && side == SwatSide::Left && (x - ycx).hypot(y - ycy) <= self.yarn.r + 22.0 * self.dpi_scale {
                                 self.yarn_held = true;
                                 self.ctrl.pointer_move(x, y, t);
-                                self.ctrl.grab(self.yarn.r * 1.45 / self.prefs.scale, self.yarn.r * crate::math::COS_E, None);
+                                self.ctrl.grab(self.yarn.r * 1.45 / (self.prefs.scale * self.dpi_scale), self.yarn.r * crate::math::COS_E, None);
                             } else {
                                 self.ctrl.press(side, x, y, t);
                             }
@@ -845,6 +895,9 @@ impl WinState {
                     }
                 }
             }
+        }
+        if lbtn_now {
+            self.last_input_ms = now_ms;
         }
 
         // File / Explorer drag detection on Windows ("wool-effect" copy)
@@ -862,8 +915,12 @@ impl WinState {
         }
         self.lbtn_down = lbtn_now;
 
-        if self.studio_visible {
-            self.studio.tick(dt, now_ms, &mut self.audio);
+        let snip = unsafe { is_snipping_active() };
+        let studio_on_screen = self.studio_visible
+            && unsafe { IsWindowVisible(self.studio_hwnd) != 0 && IsIconic(self.studio_hwnd) == 0 };
+        let studio_owns_audio = studio_on_screen && (inside_studio || self.paused || snip);
+        if studio_on_screen {
+            self.studio.tick(dt, now_ms, &mut self.audio, studio_owns_audio);
             for cmd in self.studio.take_commands() {
                 match cmd {
                     StudioCommand::ToggleDesktopPause => self.paused = !self.paused,
@@ -894,7 +951,9 @@ impl WinState {
                     StudioCommand::CheckUpdates => self.trigger_update_action(true),
                 }
             }
-            unsafe { InvalidateRect(self.studio_hwnd, null(), 0) };
+            if self.studio.needs_repaint(self.paused, self.prefs.cursor_replace) {
+                unsafe { InvalidateRect(self.studio_hwnd, null(), 0) };
+            }
         }
 
         if self.manual_upd_pending {
@@ -925,13 +984,16 @@ impl WinState {
             }
         }
 
-        let snip = unsafe { is_snipping_active() };
         let show_desktop = !self.paused && !inside_studio && !snip;
         self.cursor.maintain(show_desktop && self.prefs.cursor_replace && !self.menu_open, now_ms);
 
+        let mut desktop_state = PetState::Sleep;
+        let mut desktop_away = 0.0f32;
         if show_desktop {
             self.ctrl.pointer_move(pt.x as f32, pt.y as f32, now_ms);
             let out = self.ctrl.update(dt, Some(now_ms));
+            desktop_state = out.state;
+            desktop_away = out.away;
             if let Some((p, n)) = out.state_change {
                 self.audio.on_state_change(p, n, now_ms);
             }
@@ -954,10 +1016,15 @@ impl WinState {
             }
             let ripple_info = self.ripples.map(|r| (r.0, r.1, r.2 / 0.5, r.3));
 
+            let topmost_due = (now_ms - self.last_topmost_ms) >= 900.0;
+            if topmost_due {
+                self.last_topmost_ms = now_ms;
+            }
+
             if self.prefs.yarn {
                 self.yarn.interact_with_pet(&out, &mut self.prev_cat_pos, self.yarn_held, dt);
                 let (ycx, ycy) = self.yarn.center_2d();
-                let hover = self.yarn_held || (out.hotspot_x - ycx).hypot(out.hotspot_y - ycy) <= self.yarn.r + 18.0;
+                let hover = self.yarn_held || (out.hotspot_x - ycx).hypot(out.hotspot_y - ycy) <= self.yarn.r + 18.0 * self.dpi_scale;
                 if hover != self.yarn_hover {
                     self.yarn_hover = hover;
                     unsafe {
@@ -969,13 +1036,24 @@ impl WinState {
                 let yx = (ycx - YARN_SZ as f32 * 0.5).floor() as i32;
                 let yy = (ycy - YARN_SZ as f32 * 0.5).floor() as i32;
                 let yu = self.yarn.pack_uniforms(YARN_SZ as f32, YARN_SZ as f32, yx as f32, yy as f32);
-                let yrect = yarn_tight_rect(&yu, YARN_SZ as f32, YARN_SZ as f32);
-                unsafe {
-                    render_scene_bgra(self.yarn_dib.slice_mut(), YARN_SZ, YARN_SZ as f32, YARN_SZ as f32, 1.0, Some([0.0; 4]), &[(&yu, yrect)], &[], None);
-                    ShowWindow(self.yarn_hwnd, 8);
-                    update_layered(self.yarn_hwnd, &self.yarn_dib, yx, yy);
+                let ysig = scene_signature(None, None, Some(&yu)) ^ (((yx as i64 as u64) << 32) | (yy as u32 as u64));
+                if ysig != self.last_yarn_sig || !self.yarn_shown || topmost_due {
+                    self.last_yarn_sig = ysig;
+                    let yrect = yarn_tight_rect(&yu, YARN_SZ as f32, YARN_SZ as f32);
+                    unsafe {
+                        render_scene_bgra(self.yarn_dib.slice_mut(), YARN_SZ, YARN_SZ as f32, YARN_SZ as f32, 1.0, Some([0.0; 4]), &[(&yu, yrect)], &[], None);
+                        if !self.yarn_shown {
+                            self.yarn_shown = true;
+                            ShowWindow(self.yarn_hwnd, 8);
+                        }
+                        if topmost_due {
+                            SetWindowPos(self.yarn_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                        }
+                        update_layered(self.yarn_hwnd, &self.yarn_dib, yx, yy);
+                    }
                 }
-            } else {
+            } else if self.yarn_shown {
+                self.yarn_shown = false;
                 unsafe { ShowWindow(self.yarn_hwnd, 0) };
             }
 
@@ -984,10 +1062,10 @@ impl WinState {
             let dot_local_x = out.hotspot_x - ox as f32;
             let dot_local_y = out.hotspot_y - oy as f32;
             let dot_inside = self.prefs.cursor_replace
-                && dot_local_x >= 10.0
-                && dot_local_x <= OVERLAY_SZ as f32 - 10.0
-                && dot_local_y >= 10.0
-                && dot_local_y <= OVERLAY_SZ as f32 - 10.0;
+                && dot_local_x >= 12.0 * self.dpi_scale
+                && dot_local_x <= OVERLAY_SZ as f32 - 12.0 * self.dpi_scale
+                && dot_local_y >= 12.0 * self.dpi_scale
+                && dot_local_y <= OVERLAY_SZ as f32 - 12.0 * self.dpi_scale;
             pack_gpu_frame_opts(
                 &mut self.gpu_frame,
                 self.prefs.coat,
@@ -1000,61 +1078,127 @@ impl WinState {
                 ripple_info,
                 false,
             );
-            let prect = pet_tight_rect(&self.gpu_frame, OVERLAY_SZ as f32, OVERLAY_SZ as f32);
             let dot_in = if dot_inside {
                 Some(GpuDotUniforms {
-                    geom: [dot_local_x, dot_local_y, 4.4, 2.5],
+                    geom: [dot_local_x, dot_local_y, 4.4 * self.dpi_scale, 2.5 * self.dpi_scale],
                     opts: [1.0, if lbtn_now { 0.84 } else { 1.0 }, 0.18, 0.0],
                 })
             } else {
                 None
             };
-            unsafe {
-                render_scene_bgra(
-                    self.overlay_dib.slice_mut(),
-                    OVERLAY_SZ,
-                    OVERLAY_SZ as f32,
-                    OVERLAY_SZ as f32,
-                    1.0,
-                    Some([0.0; 4]),
-                    &[],
-                    &[(&self.gpu_frame, prect)],
-                    dot_in.as_ref(),
-                );
-                ShowWindow(self.overlay_hwnd, 8);
-                SetWindowPos(self.overlay_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                update_layered(self.overlay_hwnd, &self.overlay_dib, ox, oy);
-            }
-            if self.prefs.cursor_replace && !dot_inside {
-                let d_out = GpuDotUniforms {
-                    geom: [DOT_SZ as f32 * 0.5, DOT_SZ as f32 * 0.5, 4.4, 2.5],
-                    opts: [1.0, if lbtn_now { 0.84 } else { 1.0 }, 0.18, 0.0],
-                };
+            let dot_sig = dot_in.as_ref().map(|d| [
+                d.geom[0], d.geom[1], d.geom[2], d.geom[3],
+                d.opts[0], d.opts[1], d.opts[2], d.opts[3],
+            ]);
+            let osig = scene_signature(Some(&self.gpu_frame), dot_sig, None)
+                ^ (((ox as i64 as u64) << 32) | (oy as u32 as u64));
+            if osig != self.last_ov_sig || !self.ov_shown || topmost_due {
+                self.last_ov_sig = osig;
+                let prect = pet_tight_rect(&self.gpu_frame, OVERLAY_SZ as f32, OVERLAY_SZ as f32);
                 unsafe {
                     render_scene_bgra(
-                        self.dot_dib.slice_mut(),
-                        DOT_SZ,
-                        DOT_SZ as f32,
-                        DOT_SZ as f32,
+                        self.overlay_dib.slice_mut(),
+                        OVERLAY_SZ,
+                        OVERLAY_SZ as f32,
+                        OVERLAY_SZ as f32,
                         1.0,
                         Some([0.0; 4]),
                         &[],
-                        &[],
-                        Some(&d_out),
+                        &[(&self.gpu_frame, prect)],
+                        dot_in.as_ref(),
                     );
-                    ShowWindow(self.dot_hwnd, 8);
-                    SetWindowPos(self.dot_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                    update_layered(self.dot_hwnd, &self.dot_dib, pt.x - DOT_SZ as i32 / 2, pt.y - DOT_SZ as i32 / 2);
+                    if !self.ov_shown {
+                        self.ov_shown = true;
+                        ShowWindow(self.overlay_hwnd, 8);
+                    }
+                    if topmost_due {
+                        SetWindowPos(self.overlay_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    }
+                    update_layered(self.overlay_hwnd, &self.overlay_dib, ox, oy);
                 }
-            } else {
+            }
+            if self.prefs.cursor_replace && !dot_inside {
+                let d_out = GpuDotUniforms {
+                    geom: [DOT_SZ as f32 * 0.5, DOT_SZ as f32 * 0.5, 4.4 * self.dpi_scale, 2.5 * self.dpi_scale],
+                    opts: [1.0, if lbtn_now { 0.84 } else { 1.0 }, 0.18, 0.0],
+                };
+                let dx = pt.x - DOT_SZ as i32 / 2;
+                let dy = pt.y - DOT_SZ as i32 / 2;
+                let dsig = scene_signature(None, Some([
+                    d_out.geom[0], d_out.geom[1], d_out.geom[2], d_out.geom[3],
+                    d_out.opts[0], d_out.opts[1], d_out.opts[2], d_out.opts[3],
+                ]), None) ^ (((dx as i64 as u64) << 32) | (dy as u32 as u64));
+                if dsig != self.last_dot_sig || !self.dot_shown || topmost_due {
+                    self.last_dot_sig = dsig;
+                    unsafe {
+                        render_scene_bgra(
+                            self.dot_dib.slice_mut(),
+                            DOT_SZ,
+                            DOT_SZ as f32,
+                            DOT_SZ as f32,
+                            1.0,
+                            Some([0.0; 4]),
+                            &[],
+                            &[],
+                            Some(&d_out),
+                        );
+                        if !self.dot_shown {
+                            self.dot_shown = true;
+                            ShowWindow(self.dot_hwnd, 8);
+                        }
+                        if topmost_due {
+                            SetWindowPos(self.dot_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                        }
+                        update_layered(self.dot_hwnd, &self.dot_dib, dx, dy);
+                    }
+                }
+            } else if self.dot_shown {
+                self.dot_shown = false;
                 unsafe { ShowWindow(self.dot_hwnd, 0) };
             }
         } else {
-            unsafe {
-                ShowWindow(self.overlay_hwnd, 0);
-                ShowWindow(self.dot_hwnd, 0);
-                ShowWindow(self.yarn_hwnd, 0);
+            if !studio_owns_audio {
+                self.audio.update_loops(PetState::Idle, now_ms);
             }
+            unsafe {
+                if self.ov_shown {
+                    self.ov_shown = false;
+                    ShowWindow(self.overlay_hwnd, 0);
+                }
+                if self.dot_shown {
+                    self.dot_shown = false;
+                    ShowWindow(self.dot_hwnd, 0);
+                }
+                if self.yarn_shown {
+                    self.yarn_shown = false;
+                    ShowWindow(self.yarn_hwnd, 0);
+                }
+            }
+        }
+
+        let input_active = (now_ms - self.last_input_ms) < 500.0 || lbtn_now;
+        let yarn_moving = self.yarn_held
+            || (self.prefs.yarn && (self.yarn.vx.hypot(self.yarn.vz) > 4.0 || self.yarn.y > 0.5));
+        let desktop_hz = if !show_desktop {
+            10.0
+        } else if input_active || desktop_away > 1.0 || self.ripples.is_some() || yarn_moving {
+            60.0
+        } else {
+            match desktop_state {
+                PetState::Sleep => 10.0,
+                PetState::Idle | PetState::Sit => 20.0,
+                _ => 60.0,
+            }
+        };
+        let target_hz = if studio_on_screen {
+            self.studio.desired_hz(now_ms).max(desktop_hz).min(60.0)
+        } else {
+            desktop_hz
+        };
+        let desired_ms = (1000.0 / target_hz).round().clamp(16.0, 100.0) as u32;
+        if (desired_ms as i32 - self.cur_timer_ms as i32).abs() >= 4 {
+            self.cur_timer_ms = desired_ms;
+            unsafe { SetTimer(self.studio_hwnd, 1, desired_ms, null_mut()) };
         }
     }
 }
@@ -1253,6 +1397,9 @@ pub fn run_app() {
         }
         check_for_updates_async();
 
+        // Enable 1 ms multimedia timer precision cleanly (prevents 15.6 / 31.2 ms Windows frame jitter)
+        timeBeginPeriod(1);
+
         // Per-Monitor DPI Awareness v2 when supported
         let u32_mod = GetModuleHandleA(b"user32.dll\0".as_ptr() as *const i8);
         if !u32_mod.is_null() {
@@ -1317,6 +1464,17 @@ pub fn run_app() {
             hinst,
             null_mut(),
         );
+        let dpi_scale = if !u32_mod.is_null() {
+            let p = GetProcAddress(u32_mod, b"GetDpiForWindow\0".as_ptr() as *const i8);
+            if !p.is_null() {
+                let f: unsafe extern "system" fn(Hwnd) -> u32 = std::mem::transmute(p);
+                (f(studio_hwnd) as f32 / 96.0).clamp(1.0, 2.5)
+            } else {
+                1.0
+            }
+        } else {
+            1.0
+        };
         let ov_ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
         let overlay_hwnd = CreateWindowExW(ov_ex, ov_cls.as_ptr(), title.as_ptr(), WS_POPUP, 0, 0, OVERLAY_SZ as i32, OVERLAY_SZ as i32, null_mut(), null_mut(), hinst, null_mut());
         let dot_hwnd = CreateWindowExW(ov_ex, ov_cls.as_ptr(), title.as_ptr(), WS_POPUP, 0, 0, DOT_SZ as i32, DOT_SZ as i32, null_mut(), null_mut(), hinst, null_mut());
@@ -1348,21 +1506,23 @@ pub fn run_app() {
         RegisterHotKey(studio_hwnd, 2, 0x0002 | 0x0001, 0x4D); // Ctrl+Alt+M
         RegisterHotKey(studio_hwnd, 3, 0x0002 | 0x0001, 0x59); // Ctrl+Alt+Y
 
-        let hook = SetWindowsHookExW(14, ll_mouse_proc, hinst, 0);
+        let (hook_stop, hook_tid, hook_thread) = spawn_mouse_hook_thread();
         let prefs = Prefs::load();
         let sw = GetSystemMetrics(0).max(800) as f32;
         let sh = GetSystemMetrics(1).max(600) as f32;
         let mut pt = Point::default();
         GetCursorPos(&mut pt);
-        let mut ctrl = PetController::new(prefs.coat, pt.x as f32, pt.y as f32, prefs.scale, false);
+        let eff_scale = prefs.scale * dpi_scale;
+        let mut ctrl = PetController::new(prefs.coat, pt.x as f32, pt.y as f32, eff_scale, false);
         ctrl.set_bounds(0.0, 0.0);
         let mut yarn = YarnBall::new();
-        yarn.set_bounds(0.0, sw, 38.0, sh - 28.0, prefs.scale, true);
+        yarn.set_bounds(0.0, sw, 38.0, sh - 28.0, eff_scale, true);
         let audio = AudioEngine::new(prefs.coat, prefs.sound, prefs.volume);
 
         let st_w = 1104usize;
         let st_h = 700usize;
         let studio = StudioUi::new(prefs.coat, st_w as f32, st_h as f32, prefs.volume, prefs.sound);
+        let now_ms = GetTickCount64() as f64;
         let state = Box::new(WinState {
             prefs,
             paused: false,
@@ -1372,7 +1532,9 @@ pub fn run_app() {
             dot_hwnd,
             yarn_hwnd,
             tray_icon: icon,
-            hook,
+            hook_stop,
+            hook_tid,
+            hook_thread,
             cursor: CursorGuard::new(),
             ctrl,
             yarn,
@@ -1390,7 +1552,17 @@ pub fn run_app() {
             studio_w: st_w,
             studio_h: st_h,
             studio,
-            last_tick_ms: GetTickCount64() as f64,
+            dpi_scale,
+            ov_shown: false,
+            dot_shown: false,
+            yarn_shown: false,
+            last_ov_sig: 0,
+            last_dot_sig: 0,
+            last_yarn_sig: 0,
+            last_topmost_ms: -1e9,
+            cur_timer_ms: 16,
+            last_tick_ms: now_ms,
+            last_input_ms: now_ms,
             lbtn_down: false,
             last_ptr: (pt.x as f32, pt.y as f32),
             menu_open: false,
@@ -1409,6 +1581,7 @@ pub fn run_app() {
         }
 
         KillTimer(studio_hwnd, 1);
+        timeEndPeriod(1);
         UnregisterHotKey(studio_hwnd, 1);
         UnregisterHotKey(studio_hwnd, 2);
         UnregisterHotKey(studio_hwnd, 3);
@@ -1416,8 +1589,13 @@ pub fn run_app() {
         if !WIN_STATE.is_null() {
             let mut boxed = Box::from_raw(WIN_STATE);
             boxed.cursor.maintain(false, 0.0);
-            if !boxed.hook.is_null() {
-                UnhookWindowsHookEx(boxed.hook);
+            boxed.hook_stop.store(true, Ordering::SeqCst);
+            let tid = boxed.hook_tid.load(Ordering::SeqCst);
+            if tid != 0 {
+                PostThreadMessageW(tid, 0x0012, 0, 0); // WM_QUIT
+            }
+            if let Some(h) = boxed.hook_thread.take() {
+                let _ = h.join();
             }
             if !boxed.tray_icon.is_null() {
                 DestroyIcon(boxed.tray_icon);

@@ -2,14 +2,14 @@
 
 use crate::audio::AudioEngine;
 use crate::clips::{eval_clip, ClipId};
-use crate::controller::{PetController, SwatSide};
+use crate::controller::{PetController, PetState, SwatSide};
 use crate::math::{COS_E, SIN_E, TAU};
 use crate::pose::CoatId;
 use crate::raster::{
     blit_bgra, draw_ellipse_bgra, draw_rrect_bgra, draw_text_bgra, fill_rect_bgra, pet_tight_rect,
     render_scene_bgra, yarn_tight_rect, GpuDotUniforms,
 };
-use crate::rig::{pack_gpu_frame_opts, GpuFrame};
+use crate::rig::{pack_gpu_frame_opts, scene_signature, GpuFrame};
 use crate::updater::{current_state, UpdateState, APP_VERSION};
 use crate::yarn::YarnBall;
 
@@ -94,6 +94,7 @@ pub struct StudioUi {
     pub play_demo_mode: u8,
     pub dock_hover_idx: Option<usize>,
     pub dock_anim_phase: f32,
+    pub play_input_ms: f64,
 
     // meow.txt card state
     pub meow_x: f32,
@@ -136,6 +137,9 @@ pub struct StudioUi {
     cached_strip_key: Option<(CoatId, ClipId, i32, bool, i32, i32)>,
     strip_cache: Vec<u8>,
     strip_cache_dims: (usize, usize),
+    chrome_cache: Vec<u8>,
+    chrome_key: u64,
+    last_render_sig: u64,
     pending_cmds: Vec<StudioCommand>,
 }
 
@@ -171,6 +175,7 @@ impl StudioUi {
             play_demo_mode: 0,
             dock_hover_idx: None,
             dock_anim_phase: 0.0,
+            play_input_ms: -1e9,
             meow_x,
             meow_y,
             copy_x: meow_x,
@@ -207,6 +212,9 @@ impl StudioUi {
             cached_strip_key: None,
             strip_cache: Vec::new(),
             strip_cache_dims: (0, 0),
+            chrome_cache: Vec::new(),
+            chrome_key: 0,
+            last_render_sig: 0,
             pending_cmds: Vec::new(),
         };
         ui.ensure_caches();
@@ -392,6 +400,7 @@ impl StudioUi {
 
     pub fn on_mouse_move(&mut self, x: f32, y: f32, now_ms: f64) {
         self.ptr = (x, y);
+        self.play_input_ms = now_ms;
         if self.tab == StudioTab::Play {
             let vr = self.vol_rect();
             self.vol_hover = vr.contains(x, y);
@@ -449,6 +458,7 @@ impl StudioUi {
 
     pub fn on_mouse_down(&mut self, btn: u8, x: f32, y: f32, ctrl: bool, dbl_click: bool, now_ms: f64) {
         self.ptr = (x, y);
+        self.play_input_ms = now_ms;
         self.pressed = btn == 0;
 
         // Context menu handling if open
@@ -684,6 +694,7 @@ impl StudioUi {
     }
 
     pub fn on_scroll(&mut self, dx: f32, dy: f32, now_ms: f64) {
+        self.play_input_ms = now_ms;
         match self.tab {
             StudioTab::Play => {
                 if self.vol_hover {
@@ -735,7 +746,7 @@ impl StudioUi {
         }
     }
 
-    pub fn tick(&mut self, dt: f32, now_ms: f64, audio: &mut AudioEngine) {
+    pub fn tick(&mut self, dt: f32, now_ms: f64, audio: &mut AudioEngine, active_audio: bool) {
         self.ensure_caches();
         if self.tab == StudioTab::Play {
             if self.meow_dragging && !self.meow_drag_grabbed && (now_ms - self.meow_drag_start_ms) >= 180.0 {
@@ -763,14 +774,18 @@ impl StudioUi {
                 }
             }
             let out = self.ctrl.update(dt, Some(now_ms));
-            if let Some((prev, next)) = out.state_change {
-                audio.on_state_change(prev, next, now_ms);
-            }
-            if let Some(loud) = out.meow_event {
-                audio.play_meow(loud, now_ms);
+            if active_audio {
+                if let Some((prev, next)) = out.state_change {
+                    audio.on_state_change(prev, next, now_ms);
+                }
+                if let Some(loud) = out.meow_event {
+                    audio.play_meow(loud, now_ms);
+                }
             }
             if let Some(hit) = out.hit {
-                audio.play_paw(hit.side);
+                if active_audio {
+                    audio.play_paw(hit.side);
+                }
                 self.ripple = Some((
                     (hit.x - out.x) / out.scale,
                     (hit.y - out.y) / out.scale,
@@ -778,7 +793,9 @@ impl StudioUi {
                     if hit.side == SwatSide::Both { 1.4 } else { 1.0 },
                 ));
             }
-            audio.update_loops(out.state, now_ms);
+            if active_audio {
+                audio.update_loops(out.state, now_ms);
+            }
             self.yarn.interact_with_pet(&out, &mut self.prev_cat_pos, self.yarn_held, dt);
             if let Some(mut rp) = self.ripple {
                 rp.2 += dt;
@@ -794,6 +811,121 @@ impl StudioUi {
         }
     }
 
+    pub fn desired_hz(&self, now_ms: f64) -> f64 {
+        match self.tab {
+            StudioTab::SpriteSheet => {
+                if self.sheet_playing || self.sheet_dragging || self.sheet_scrubber_dragging { 60.0 } else { 10.0 }
+            }
+            StudioTab::Play => {
+                let out = self.ctrl.last_output.as_ref();
+                let away = out.map_or(0.0, |o| o.away);
+                let st = self.ctrl.last_state;
+                let yarn_moving = self.yarn_held || self.yarn.vx.hypot(self.yarn.vz) > 4.0 || self.yarn.y > 0.5;
+                let dock_anim = self.dock_hover_idx.is_some() || self.play_demo_idx.is_some();
+                if self.play_demo_mode != 0
+                    || dock_anim
+                    || self.pressed
+                    || self.vol_dragging
+                    || (now_ms - self.play_input_ms) < 500.0
+                    || yarn_moving
+                    || self.meow_dragging
+                    || self.ripple.is_some()
+                    || away > 1.0
+                {
+                    60.0
+                } else {
+                    match st {
+                        PetState::Sleep => 10.0,
+                        PetState::Idle | PetState::Sit => 20.0,
+                        _ => 60.0,
+                    }
+                }
+            }
+        }
+    }
+
+    fn compute_chrome_key(&self, desktop_paused: bool, cursor_replace: bool) -> u64 {
+        let mut h = 0x517cc1b727220a95u64;
+        #[inline]
+        fn mix(h: &mut u64, v: u64) {
+            *h ^= v;
+            *h = h.wrapping_mul(0x100000001b3);
+        }
+        mix(&mut h, ((self.w.round() as u64) << 16) | (self.h.round() as u64));
+        mix(&mut h, self.tab as u64);
+        mix(&mut h, self.coat as u64);
+        mix(&mut h, ((self.volume * 200.0).round() as u64) << 8 | (self.sound_on as u64));
+        mix(&mut h, ((desktop_paused as u64) << 2) | (cursor_replace as u64));
+        let upd_tag = match current_state() {
+            UpdateState::Available { .. } => 1,
+            UpdateState::Checking => 2,
+            UpdateState::UpToDate(_) => 3,
+            UpdateState::Idle => 4,
+            UpdateState::Failed(_) => 5,
+        };
+        mix(&mut h, upd_tag);
+        if self.tab == StudioTab::Play {
+            mix(&mut h, self.dock_hover_idx.map_or(99, |i| i as u64));
+            mix(&mut h, self.play_demo_idx.map_or(99, |i| i as u64));
+            mix(&mut h, (self.meow_x * 4.0) as u64);
+            mix(&mut h, (self.meow_y * 4.0) as u64);
+            mix(&mut h, (self.copy_x * 4.0) as u64);
+            mix(&mut h, (self.copy_y * 4.0) as u64);
+            let flags = (self.meow_selected as u64)
+                | ((self.meow_drag_is_copy as u64) << 1)
+                | ((self.meow_trashed as u64) << 2)
+                | ((self.meow_renamed_purr as u64) << 3)
+                | ((self.meow_duplicated as u64) << 4)
+                | ((self.meow_modal as u64) << 5);
+            mix(&mut h, flags);
+            if let Some((mx, my)) = self.meow_menu_open {
+                mix(&mut h, ((mx as u64) << 16) | (my as u64) | (1 << 40));
+            }
+        } else {
+            mix(&mut h, self.sheet_clip as u64);
+            mix(&mut h, (self.sheet_speed * 100.0).round() as u64);
+            mix(&mut h, self.sheet_dir_idx as u64);
+            mix(&mut h, self.sheet_playing as u64);
+            mix(&mut h, self.sheet_bones as u64);
+            let yaw = ((self.sheet_base_yaw + self.sheet_orbit_yaw) * 100.0).round() as i64 as u64;
+            mix(&mut h, yaw);
+        }
+        h
+    }
+
+    pub fn needs_repaint(&mut self, desktop_paused: bool, cursor_replace: bool) -> bool {
+        let w = self.w;
+        let h = self.h;
+        let ck = self.compute_chrome_key(desktop_paused, cursor_replace);
+        let sig = if self.tab == StudioTab::Play {
+            let out = self.ctrl.last_output.as_ref().cloned().unwrap_or_else(|| self.ctrl.update(0.016, None));
+            let hh = self.header_h();
+            let ah = self.arena_h();
+            let ripple_info = self.ripple.map(|r| (r.0, r.1, r.2 / 0.5, r.3));
+            pack_gpu_frame_opts(&mut self.frame, self.coat, &out.pose, out.scale, w, h, out.x, out.y + hh, ripple_info, false);
+            let mut yu = self.yarn.pack_uniforms(w, ah, 0.0, 0.0);
+            yu.vp_h = h;
+            yu.center_y += hh;
+            yu.ground_y += hh;
+            for pt in &mut yu.tail_pts[..(yu.tail_count as usize).min(15)] {
+                pt[1] += hh;
+            }
+            let dot_sig = if self.wants_hidden_os_cursor() || self.play_demo_mode == 1 {
+                Some([self.ptr.0, self.ptr.1, 4.4, 2.5, 1.0, if self.pressed { 0.84 } else { 1.0 }, 0.18, 0.0])
+            } else {
+                None
+            };
+            ck ^ scene_signature(Some(&self.frame), dot_sig, Some(&yu))
+        } else {
+            ck ^ (((self.sheet_phase * 2048.0).round() as u64) << 12)
+        };
+        if sig == self.last_render_sig && self.last_render_sig != 0 {
+            return false;
+        }
+        self.last_render_sig = sig;
+        true
+    }
+
     pub fn render_bgra(&mut self, buf: &mut [u8], stride_px: usize, desktop_paused: bool, cursor_replace: bool) {
         self.ensure_caches();
         let w = self.w;
@@ -805,116 +937,228 @@ impl StudioUi {
         let ink = [0.09, 0.09, 0.09];
         let muted = [0.35, 0.35, 0.35];
 
-        fill_rect_bgra(buf, stride_px, 0.0, 0.0, w, h, bg);
+        let w_u = stride_px;
+        let h_u = (buf.len() / (w_u.max(1) * 4)).min(h.round() as usize);
+        let can_cache = stride_px > 0 && (stride_px as f32 - w).abs() < 1.5 && buf.len() >= w_u * h_u * 4;
+        let ckey = self.compute_chrome_key(desktop_paused, cursor_replace);
+        if !can_cache || self.chrome_key != ckey || self.chrome_cache.len() != w_u * h_u * 4 {
+            fill_rect_bgra(buf, stride_px, 0.0, 0.0, w, h, bg);
 
-        // Header
-        blit_bgra(buf, stride_px, 18, 17, &self.logo_img, 32, 32);
-        draw_text_bgra(buf, stride_px, "Pet cursor", 54.0, 26.0, 1.85, ink, 0, 104.0);
-        let (avs, play_r, sheet_r, desk_r, repl_r, upd_r, sound_r) = self.header_rects();
+            // Header
+            blit_bgra(buf, stride_px, 18, 17, &self.logo_img, 32, 32);
+            draw_text_bgra(buf, stride_px, "Pet cursor", 54.0, 26.0, 1.85, ink, 0, 104.0);
+            let (avs, play_r, sheet_r, desk_r, repl_r, upd_r, sound_r) = self.header_rects();
 
-        let paint_tab = |buf: &mut [u8], r: RectF, label: &str, active: bool| {
-            let c = if active { paper } else { [0.918, 0.918, 0.910, 0.85] };
-            draw_rrect_bgra(buf, stride_px, r.x, r.y, r.w, r.h, 16.0, c, 1.0, border);
-            draw_text_bgra(buf, stride_px, label, r.x, r.y + 11.0, 1.5, if active { ink } else { muted }, 1, r.w);
-        };
-        paint_tab(buf, play_r, "Play", self.tab == StudioTab::Play);
-        paint_tab(buf, sheet_r, "Sprite sheet", self.tab == StudioTab::SpriteSheet);
-
-        for (i, r) in avs.iter().enumerate() {
-            let active = CoatId::ALL[i] == self.coat;
-            let bd = if active { amber } else { border };
-            draw_ellipse_bgra(buf, stride_px, r.x + 19.0, r.y + 19.0, 19.0, 19.0, paper, if active { 2.4 } else { 1.0 }, bd);
-            blit_bgra(buf, stride_px, r.x as isize, r.y as isize, &self.avatars[i], 38, 38);
-        }
-
-        let paint_amber = |buf: &mut [u8], r: RectF, label: &str, active: bool| {
-            let c = if active { amber } else { paper };
-            draw_rrect_bgra(buf, stride_px, r.x, r.y, r.w, r.h, 16.0, c, 1.0, if active { [0.85, 0.64, 0.16, 1.0] } else { border });
-            draw_text_bgra(buf, stride_px, label, r.x, r.y + 11.0, 1.4, ink, 1, r.w);
-        };
-        paint_amber(buf, desk_r, if desktop_paused { "Desktop: Off" } else { "Desktop: On" }, !desktop_paused);
-        paint_amber(buf, repl_r, if cursor_replace { "Pointer: Dot" } else { "Pointer: Arrow" }, cursor_replace);
-        match current_state() {
-            UpdateState::Available { .. } => paint_amber(buf, upd_r, "Update!", true),
-            UpdateState::Checking => paint_amber(buf, upd_r, "Check...", false),
-            UpdateState::UpToDate(_) => paint_amber(buf, upd_r, &format!("v{APP_VERSION}"), false),
-            UpdateState::Idle | UpdateState::Failed(_) => paint_amber(buf, upd_r, "Update", false),
-        }
-        draw_rrect_bgra(buf, stride_px, sound_r.x, sound_r.y, sound_r.w, sound_r.h, 16.0, paper, 1.0, border);
-        draw_text_bgra(buf, stride_px, if self.sound_on { "On" } else { "Off" }, sound_r.x, sound_r.y + 11.0, 1.3, ink, 1, sound_r.w);
-
-        if self.tab == StudioTab::Play {
-            // #vol Slider
-            let vr = self.vol_rect();
-            draw_rrect_bgra(buf, stride_px, vr.x, vr.y, vr.w, vr.h, 20.0, paper, 1.0, border);
-            let track_h = 170.0;
-            draw_rrect_bgra(buf, stride_px, vr.x + 17.5, vr.y + 16.0, 5.0, track_h, 2.5, [0.84, 0.84, 0.81, 1.0], 0.0, [0.0; 4]);
-            let v = if self.sound_on { self.volume.clamp(0.0, 1.0) } else { 0.0 };
-            let fh = (track_h * v).max(3.0);
-            draw_rrect_bgra(buf, stride_px, vr.x + 17.5, vr.y + 186.0 - fh, 5.0, fh, 2.5, [0.10, 0.10, 0.10, 1.0], 0.0, [0.0; 4]);
-            let ky = vr.y + 16.0 + track_h * (1.0 - v);
-            draw_ellipse_bgra(buf, stride_px, vr.x + 20.0, ky, 7.0, 7.0, [0.10, 0.10, 0.10, 1.0], 2.0, paper);
-            draw_text_bgra(buf, stride_px, if self.sound_on { "Vol" } else { "Mute" }, vr.x, vr.y + 202.0, 1.2, ink, 1, vr.w);
-
-            // meow.txt + copy card
-            let draw_doc = |buf: &mut [u8], r: RectF, label: &str, sel: bool| {
-                let fill = if sel { [0.90, 0.94, 0.99, 1.0] } else { [0.985, 0.985, 0.975, 1.0] };
-                let bd = if sel { [0.22, 0.50, 0.94, 1.0] } else { border };
-                draw_rrect_bgra(buf, stride_px, r.x + 13.0, r.y + 4.0, 46.0, 54.0, 7.0, fill, if sel { 1.5 } else { 1.0 }, bd);
-                draw_text_bgra(buf, stride_px, "TXT", r.x + 13.0, r.y + 25.0, 1.4, [0.48, 0.48, 0.48], 1, 46.0);
-                draw_text_bgra(buf, stride_px, label, r.x, r.y + 64.0, 1.3, ink, 1, r.w);
+            let paint_tab = |buf: &mut [u8], r: RectF, label: &str, active: bool| {
+                let c = if active { paper } else { [0.918, 0.918, 0.910, 0.85] };
+                draw_rrect_bgra(buf, stride_px, r.x, r.y, r.w, r.h, 16.0, c, 1.0, border);
+                draw_text_bgra(buf, stride_px, label, r.x, r.y + 11.0, 1.5, if active { ink } else { muted }, 1, r.w);
             };
-            if !self.meow_trashed {
-                let nm = if self.meow_renamed_purr { "purr.txt" } else { "meow.txt" };
-                draw_doc(buf, self.meow_rect(false), nm, self.meow_selected && !self.meow_drag_is_copy);
-                if self.meow_duplicated {
-                    draw_doc(buf, self.meow_rect(true), "meow copy.txt", self.meow_selected && self.meow_drag_is_copy);
+            paint_tab(buf, play_r, "Play", self.tab == StudioTab::Play);
+            paint_tab(buf, sheet_r, "Sprite sheet", self.tab == StudioTab::SpriteSheet);
+
+            for (i, r) in avs.iter().enumerate() {
+                let active = CoatId::ALL[i] == self.coat;
+                let bd = if active { amber } else { border };
+                draw_ellipse_bgra(buf, stride_px, r.x + 19.0, r.y + 19.0, 19.0, 19.0, paper, if active { 2.4 } else { 1.0 }, bd);
+                blit_bgra(buf, stride_px, r.x as isize, r.y as isize, &self.avatars[i], 38, 38);
+            }
+
+            let paint_amber = |buf: &mut [u8], r: RectF, label: &str, active: bool| {
+                let c = if active { amber } else { paper };
+                draw_rrect_bgra(buf, stride_px, r.x, r.y, r.w, r.h, 16.0, c, 1.0, if active { [0.85, 0.64, 0.16, 1.0] } else { border });
+                draw_text_bgra(buf, stride_px, label, r.x, r.y + 11.0, 1.4, ink, 1, r.w);
+            };
+            paint_amber(buf, desk_r, if desktop_paused { "Desktop: Off" } else { "Desktop: On" }, !desktop_paused);
+            paint_amber(buf, repl_r, if cursor_replace { "Pointer: Dot" } else { "Pointer: Arrow" }, cursor_replace);
+            match current_state() {
+                UpdateState::Available { .. } => paint_amber(buf, upd_r, "Update!", true),
+                UpdateState::Checking => paint_amber(buf, upd_r, "Check...", false),
+                UpdateState::UpToDate(_) => paint_amber(buf, upd_r, &format!("v{APP_VERSION}"), false),
+                UpdateState::Idle | UpdateState::Failed(_) => paint_amber(buf, upd_r, "Update", false),
+            }
+            draw_rrect_bgra(buf, stride_px, sound_r.x, sound_r.y, sound_r.w, sound_r.h, 16.0, paper, 1.0, border);
+            draw_text_bgra(buf, stride_px, if self.sound_on { "On" } else { "Off" }, sound_r.x, sound_r.y + 11.0, 1.3, ink, 1, sound_r.w);
+
+            if self.tab == StudioTab::Play {
+                // #vol Slider
+                let vr = self.vol_rect();
+                draw_rrect_bgra(buf, stride_px, vr.x, vr.y, vr.w, vr.h, 20.0, paper, 1.0, border);
+                let track_h = 170.0;
+                draw_rrect_bgra(buf, stride_px, vr.x + 17.5, vr.y + 16.0, 5.0, track_h, 2.5, [0.84, 0.84, 0.81, 1.0], 0.0, [0.0; 4]);
+                let v = if self.sound_on { self.volume.clamp(0.0, 1.0) } else { 0.0 };
+                let fh = (track_h * v).max(3.0);
+                draw_rrect_bgra(buf, stride_px, vr.x + 17.5, vr.y + 186.0 - fh, 5.0, fh, 2.5, [0.10, 0.10, 0.10, 1.0], 0.0, [0.0; 4]);
+                let ky = vr.y + 16.0 + track_h * (1.0 - v);
+                draw_ellipse_bgra(buf, stride_px, vr.x + 20.0, ky, 7.0, 7.0, [0.10, 0.10, 0.10, 1.0], 2.0, paper);
+                draw_text_bgra(buf, stride_px, if self.sound_on { "Vol" } else { "Mute" }, vr.x, vr.y + 202.0, 1.2, ink, 1, vr.w);
+
+                // meow.txt + copy card
+                let draw_doc = |buf: &mut [u8], r: RectF, label: &str, sel: bool| {
+                    let fill = if sel { [0.90, 0.94, 0.99, 1.0] } else { [0.985, 0.985, 0.975, 1.0] };
+                    let bd = if sel { [0.22, 0.50, 0.94, 1.0] } else { border };
+                    draw_rrect_bgra(buf, stride_px, r.x + 13.0, r.y + 4.0, 46.0, 54.0, 7.0, fill, if sel { 1.5 } else { 1.0 }, bd);
+                    draw_text_bgra(buf, stride_px, "TXT", r.x + 13.0, r.y + 25.0, 1.4, [0.48, 0.48, 0.48], 1, 46.0);
+                    draw_text_bgra(buf, stride_px, label, r.x, r.y + 64.0, 1.3, ink, 1, r.w);
+                };
+                if !self.meow_trashed {
+                    let nm = if self.meow_renamed_purr { "purr.txt" } else { "meow.txt" };
+                    draw_doc(buf, self.meow_rect(false), nm, self.meow_selected && !self.meow_drag_is_copy);
+                    if self.meow_duplicated {
+                        draw_doc(buf, self.meow_rect(true), "meow copy.txt", self.meow_selected && self.meow_drag_is_copy);
+                    }
+                } else {
+                    let rr = self.restore_rect();
+                    paint_amber(buf, rr, "Restore meow.txt", true);
+                }
+
+                // #moves bottom dock
+                let docks = self.dock_rects();
+                for (i, r) in docks.iter().enumerate() {
+                    let active = self.play_demo_idx == Some(i);
+                    let hover = self.dock_hover_idx == Some(i);
+                    if active || hover {
+                        let hc = if active { amber } else { [0.84, 0.84, 0.81, 0.88] };
+                        draw_rrect_bgra(buf, stride_px, r.x + (r.w - 54.0) * 0.5, r.y + 46.0, 54.0, 18.0, 9.0, hc, 0.0, [0.0; 4]);
+                    }
+                    blit_bgra(buf, stride_px, (r.x + (r.w - 68.0) * 0.5) as isize, r.y as isize, &self.dock_thumbs[i], 68, 56);
+                    draw_text_bgra(buf, stride_px, DOCK_SPECS[i].0, r.x, r.y + 68.0, 1.25, if active || hover { ink } else { muted }, 1, r.w);
+                }
+
+                // Open/Get Info Modal or Context Menu
+                if self.meow_modal != 0 {
+                    let (mr, cr) = self.modal_rect();
+                    draw_rrect_bgra(buf, stride_px, mr.x, mr.y, mr.w, mr.h, 14.0, paper, 1.0, border);
+                    let nm = if self.meow_renamed_purr { "purr.txt" } else { "meow.txt" };
+                    let title = if self.meow_modal == 1 { nm.to_string() } else { format!("{nm} Info") };
+                    draw_text_bgra(buf, stride_px, &title, mr.x + 16.0, mr.y + 16.0, 1.7, ink, 0, 240.0);
+                    draw_rrect_bgra(buf, stride_px, cr.x, cr.y, cr.w, cr.h, 12.0, [0.91, 0.91, 0.89, 1.0], 1.0, border);
+                    draw_text_bgra(buf, stride_px, "✕", cr.x, cr.y + 7.0, 1.4, ink, 1, cr.w);
+                    if self.meow_modal == 1 {
+                        draw_text_bgra(buf, stride_px, "meow.", mr.x + 16.0, mr.y + 54.0, 1.5, [0.22, 0.22, 0.22], 0, 280.0);
+                        draw_text_bgra(buf, stride_px, "meow meow meow...", mr.x + 16.0, mr.y + 76.0, 1.5, [0.22, 0.22, 0.22], 0, 280.0);
+                        draw_text_bgra(buf, stride_px, "purr ~ (pet cursor note)", mr.x + 16.0, mr.y + 98.0, 1.5, [0.22, 0.22, 0.22], 0, 280.0);
+                    } else {
+                        draw_text_bgra(buf, stride_px, "Kind: Plain Text Document", mr.x + 16.0, mr.y + 54.0, 1.4, [0.22, 0.22, 0.22], 0, 280.0);
+                        draw_text_bgra(buf, stride_px, "Size: 34 bytes on disk", mr.x + 16.0, mr.y + 76.0, 1.4, [0.22, 0.22, 0.22], 0, 280.0);
+                        draw_text_bgra(buf, stride_px, "Where: ~/Play/Desktop", mr.x + 16.0, mr.y + 98.0, 1.4, [0.22, 0.22, 0.22], 0, 280.0);
+                    }
+                }
+                if let Some((mx, my)) = self.meow_menu_open {
+                    draw_rrect_bgra(buf, stride_px, mx, my, 140.0, 120.0, 8.0, paper, 1.0, border);
+                    for (k, lbl) in ["Open", "Get Info", "Duplicate", "Rename", "Move to Trash"].iter().enumerate() {
+                        draw_text_bgra(buf, stride_px, lbl, mx + 12.0, my + 8.0 + k as f32 * 22.0, 1.4, ink, 0, 120.0);
+                    }
                 }
             } else {
-                let rr = self.restore_rect();
-                paint_amber(buf, rr, "Restore meow.txt", true);
-            }
+                let (stage, insp, clips, play_pause, prev, next, _scrub, spds, dirs, bones, strip) = self.sheet_rects();
+                draw_rrect_bgra(buf, stride_px, stage.x, stage.y, stage.w, stage.h, 18.0, [0.955, 0.955, 0.945, 1.0], 1.0, border);
+                draw_rrect_bgra(buf, stride_px, insp.x, insp.y, insp.w, insp.h, 18.0, paper, 1.0, border);
+                draw_rrect_bgra(buf, stride_px, strip.x, strip.y, strip.w, strip.h, 16.0, paper, 1.0, border);
 
-            // #moves bottom dock
-            let docks = self.dock_rects();
-            for (i, r) in docks.iter().enumerate() {
-                let active = self.play_demo_idx == Some(i);
-                let hover = self.dock_hover_idx == Some(i);
-                if active || hover {
-                    let hc = if active { amber } else { [0.84, 0.84, 0.81, 0.88] };
-                    draw_rrect_bgra(buf, stride_px, r.x + (r.w - 54.0) * 0.5, r.y + 46.0, 54.0, 18.0, 9.0, hc, 0.0, [0.0; 4]);
+                let yaw = self.sheet_base_yaw + self.sheet_orbit_yaw;
+                let disc_cx = stage.x + stage.w * 0.5;
+                let disc_cy = stage.y + stage.h * 0.68;
+                let disc_rx = (stage.w * 0.24).min(130.0);
+                let disc_ry = disc_rx * 0.38;
+                draw_ellipse_bgra(buf, stride_px, disc_cx, disc_cy, disc_rx, disc_ry, [0.895, 0.895, 0.875, 0.65], 1.0, border);
+                let nearest_dot = ((yaw.rem_euclid(TAU) / TAU) * 8.0).round() as usize % 8;
+                for i in 0..8 {
+                    let ang = (i as f32 / 8.0) * TAU;
+                    let dx = disc_cx + ang.sin() * (disc_rx + 14.0);
+                    let dy = disc_cy + ang.cos() * (disc_ry + 10.0);
+                    draw_ellipse_bgra(buf, stride_px, dx, dy, 4.0, 4.0, if i == nearest_dot { amber } else { [0.75, 0.75, 0.72, 1.0] }, 0.0, [0.0; 4]);
                 }
-                blit_bgra(buf, stride_px, (r.x + (r.w - 68.0) * 0.5) as isize, r.y as isize, &self.dock_thumbs[i], 68, 56);
-                draw_text_bgra(buf, stride_px, DOCK_SPECS[i].0, r.x, r.y + 68.0, 1.25, if active || hover { ink } else { muted }, 1, r.w);
-            }
+                draw_text_bgra(buf, stride_px, "Drag to turn - Double-click to reset", stage.x, stage.y + stage.h - 24.0, 1.3, [0.55, 0.55, 0.53], 1, stage.w);
 
-            // Open/Get Info Modal or Context Menu
-            if self.meow_modal != 0 {
-                let (mr, cr) = self.modal_rect();
-                draw_rrect_bgra(buf, stride_px, mr.x, mr.y, mr.w, mr.h, 14.0, paper, 1.0, border);
-                let nm = if self.meow_renamed_purr { "purr.txt" } else { "meow.txt" };
-                let title = if self.meow_modal == 1 { nm.to_string() } else { format!("{nm} Info") };
-                draw_text_bgra(buf, stride_px, &title, mr.x + 16.0, mr.y + 16.0, 1.7, ink, 0, 240.0);
-                draw_rrect_bgra(buf, stride_px, cr.x, cr.y, cr.w, cr.h, 12.0, [0.91, 0.91, 0.89, 1.0], 1.0, border);
-                draw_text_bgra(buf, stride_px, "✕", cr.x, cr.y + 7.0, 1.4, ink, 1, cr.w);
-                if self.meow_modal == 1 {
-                    draw_text_bgra(buf, stride_px, "meow.", mr.x + 16.0, mr.y + 54.0, 1.5, [0.22, 0.22, 0.22], 0, 280.0);
-                    draw_text_bgra(buf, stride_px, "meow meow meow...", mr.x + 16.0, mr.y + 76.0, 1.5, [0.22, 0.22, 0.22], 0, 280.0);
-                    draw_text_bgra(buf, stride_px, "purr ~ (pet cursor note)", mr.x + 16.0, mr.y + 98.0, 1.5, [0.22, 0.22, 0.22], 0, 280.0);
-                } else {
-                    draw_text_bgra(buf, stride_px, "Kind: Plain Text Document", mr.x + 16.0, mr.y + 54.0, 1.4, [0.22, 0.22, 0.22], 0, 280.0);
-                    draw_text_bgra(buf, stride_px, "Size: 34 bytes on disk", mr.x + 16.0, mr.y + 76.0, 1.4, [0.22, 0.22, 0.22], 0, 280.0);
-                    draw_text_bgra(buf, stride_px, "Where: ~/Play/Desktop", mr.x + 16.0, mr.y + 98.0, 1.4, [0.22, 0.22, 0.22], 0, 280.0);
+                let animal = self.coat.animal();
+                for (i, r) in clips.iter().enumerate() {
+                    let c = ClipId::ALL[i];
+                    let active = c == self.sheet_clip;
+                    draw_rrect_bgra(buf, stride_px, r.x, r.y, r.w, r.h, 9.0, if active { amber } else { paper }, 1.0, border);
+                    draw_text_bgra(buf, stride_px, c.sheet_label(animal), r.x, r.y + 9.0, 1.15, ink, 1, r.w);
                 }
-            }
-            if let Some((mx, my)) = self.meow_menu_open {
-                draw_rrect_bgra(buf, stride_px, mx, my, 140.0, 120.0, 8.0, paper, 1.0, border);
-                for (k, lbl) in ["Open", "Get Info", "Duplicate", "Rename", "Move to Trash"].iter().enumerate() {
-                    draw_text_bgra(buf, stride_px, lbl, mx + 12.0, my + 8.0 + k as f32 * 22.0, 1.4, ink, 0, 120.0);
-                }
-            }
+                draw_rrect_bgra(buf, stride_px, play_pause.x, play_pause.y, play_pause.w, play_pause.h, 10.0, if self.sheet_playing { amber } else { paper }, 1.0, border);
+                draw_text_bgra(buf, stride_px, if self.sheet_playing { "⏸ Pause" } else { "▶ Play" }, play_pause.x, play_pause.y + 9.0, 1.25, ink, 1, play_pause.w);
+                draw_rrect_bgra(buf, stride_px, prev.x, prev.y, prev.w, prev.h, 9.0, paper, 1.0, border);
+                draw_text_bgra(buf, stride_px, "‹", prev.x, prev.y + 9.0, 1.4, ink, 1, prev.w);
+                draw_rrect_bgra(buf, stride_px, next.x, next.y, next.w, next.h, 9.0, paper, 1.0, border);
+                draw_text_bgra(buf, stride_px, "›", next.x, next.y + 9.0, 1.4, ink, 1, next.w);
 
-            // Live Yarn + Pet + #dot overlay (on top of meow.txt!)
+                for (i, r) in spds.iter().enumerate() {
+                    let active = (self.sheet_speed - SPEEDS[i]).abs() < 0.05;
+                    let txt = if (SPEEDS[i] - 1.0).abs() < 0.01 { "1x".to_string() } else { format!("{}x", SPEEDS[i]) };
+                    draw_rrect_bgra(buf, stride_px, r.x, r.y, r.w, r.h, 9.0, if active { amber } else { paper }, 1.0, border);
+                    draw_text_bgra(buf, stride_px, &txt, r.x, r.y + 8.0, 1.2, ink, 1, r.w);
+                }
+                for (i, r) in dirs.iter().enumerate() {
+                    let active = self.sheet_dir_idx == i;
+                    draw_rrect_bgra(buf, stride_px, r.x, r.y, r.w, r.h, 8.0, if active { amber } else { paper }, 1.0, border);
+                    draw_text_bgra(buf, stride_px, COMPASS_DIRS[i].0, r.x, r.y + 8.0, 1.35, ink, 1, r.w);
+                }
+                draw_rrect_bgra(buf, stride_px, bones.x, bones.y, bones.w, bones.h, 10.0, if self.sheet_bones { amber } else { paper }, 1.0, border);
+                draw_text_bgra(buf, stride_px, "Show bones", bones.x, bones.y + 9.0, 1.3, ink, 1, bones.w);
+
+                let n_frames = self.sheet_clip.meta().frames.max(1);
+                let n_cells = n_frames.min(16);
+                let sw_u = strip.w.round().max(16.0) as usize;
+                let sh_u = strip.h.round().max(16.0) as usize;
+                let cell_w = strip.w / n_cells as f32;
+                let key = (
+                    self.coat,
+                    self.sheet_clip,
+                    (yaw * 100.0).round() as i32,
+                    self.sheet_bones,
+                    sw_u as i32,
+                    sh_u as i32,
+                );
+                if self.cached_strip_key != Some(key) || self.strip_cache.len() != sw_u * sh_u * 4 {
+                    self.cached_strip_key = Some(key);
+                    self.strip_cache_dims = (sw_u, sh_u);
+                    self.strip_cache.resize(sw_u * sh_u * 4, 0);
+                    let f_scale = (strip.h / 165.0).clamp(0.42, 0.58);
+                    let mut pet_draws: Vec<(&GpuFrame, [f32; 4])> = Vec::with_capacity(n_cells);
+                    for i in 0..n_cells {
+                        let ph = i as f32 / n_cells as f32;
+                        let mut p = eval_clip(self.coat.animal(), self.sheet_clip, ph, yaw);
+                        p.root.yaw += yaw;
+                        if self.sheet_clip == ClipId::Meow {
+                            p.fx.loud = 1.0;
+                        }
+                        pack_gpu_frame_opts(
+                            &mut self.strip_frames[i],
+                            self.coat,
+                            &p,
+                            f_scale,
+                            sw_u as f32,
+                            sh_u as f32,
+                            cell_w * (i as f32 + 0.5),
+                            strip.h * 0.68,
+                            None,
+                            self.sheet_bones,
+                        );
+                    }
+                    for i in 0..n_cells {
+                        let x0 = cell_w * i as f32;
+                        pet_draws.push((&self.strip_frames[i], [x0, 0.0, x0 + cell_w, strip.h]));
+                    }
+                    render_scene_bgra(&mut self.strip_cache, sw_u, sw_u as f32, sh_u as f32, 1.0, Some([0.0; 4]), &[], &pet_draws, None);
+                }
+                blit_bgra(buf, stride_px, strip.x as isize, strip.y as isize, &self.strip_cache, self.strip_cache_dims.0, self.strip_cache_dims.1);
+            }
+            if can_cache {
+                self.chrome_key = ckey;
+                let nbytes = w_u * h_u * 4;
+                self.chrome_cache.resize(nbytes, 0);
+                self.chrome_cache.copy_from_slice(&buf[..nbytes]);
+            }
+        } else {
+            let nbytes = self.chrome_cache.len();
+            buf[..nbytes].copy_from_slice(&self.chrome_cache);
+        }
+
+        if self.tab == StudioTab::Play {
+            // Live Yarn + Pet + #dot overlay (on top of cached chrome + meow.txt!)
             let out = self.ctrl.last_output.as_ref().cloned().unwrap_or_else(|| self.ctrl.update(0.016, None));
             let hh = self.header_h();
             let ah = self.arena_h();
@@ -939,25 +1183,11 @@ impl StudioUi {
             };
             render_scene_bgra(buf, stride_px, w, h, 1.0, None, &[(&yu, yrect)], &[(&self.frame, prect)], dot.as_ref());
         } else {
-            // Sprite sheet tab
-            let (stage, insp, clips, play_pause, prev, next, scrub, spds, dirs, bones, strip) = self.sheet_rects();
-            draw_rrect_bgra(buf, stride_px, stage.x, stage.y, stage.w, stage.h, 18.0, [0.955, 0.955, 0.945, 1.0], 1.0, border);
-            draw_rrect_bgra(buf, stride_px, insp.x, insp.y, insp.w, insp.h, 18.0, paper, 1.0, border);
-            draw_rrect_bgra(buf, stride_px, strip.x, strip.y, strip.w, strip.h, 16.0, paper, 1.0, border);
-
+            // Sprite sheet dynamic overlays (turntable pet + frame counter/scrubber + strip highlight)
+            let (stage, insp, _clips, play_pause, _prev, _next, scrub, _spds, _dirs, _bones, strip) = self.sheet_rects();
             let yaw = self.sheet_base_yaw + self.sheet_orbit_yaw;
             let disc_cx = stage.x + stage.w * 0.5;
             let disc_cy = stage.y + stage.h * 0.68;
-            let disc_rx = (stage.w * 0.24).min(130.0);
-            let disc_ry = disc_rx * 0.38;
-            draw_ellipse_bgra(buf, stride_px, disc_cx, disc_cy, disc_rx, disc_ry, [0.895, 0.895, 0.875, 0.65], 1.0, border);
-            let nearest_dot = ((yaw.rem_euclid(TAU) / TAU) * 8.0).round() as usize % 8;
-            for i in 0..8 {
-                let ang = (i as f32 / 8.0) * TAU;
-                let dx = disc_cx + ang.sin() * (disc_rx + 14.0);
-                let dy = disc_cy + ang.cos() * (disc_ry + 10.0);
-                draw_ellipse_bgra(buf, stride_px, dx, dy, 4.0, 4.0, if i == nearest_dot { amber } else { [0.75, 0.75, 0.72, 1.0] }, 0.0, [0.0; 4]);
-            }
 
             let mut pose = eval_clip(self.coat.animal(), self.sheet_clip, self.sheet_phase, yaw);
             pose.root.yaw += yaw;
@@ -969,21 +1199,6 @@ impl StudioUi {
             pack_gpu_frame_opts(&mut self.frame, self.coat, &pose, scale, w, h, disc_cx, disc_cy, None, self.sheet_bones);
             let prect = pet_tight_rect(&self.frame, w, h);
             render_scene_bgra(buf, stride_px, w, h, 1.0, None, &[], &[(&self.frame, prect)], None);
-            draw_text_bgra(buf, stride_px, "Drag to turn - Double-click to reset", stage.x, stage.y + stage.h - 24.0, 1.3, [0.55, 0.55, 0.53], 1, stage.w);
-
-            let animal = self.coat.animal();
-            for (i, r) in clips.iter().enumerate() {
-                let c = ClipId::ALL[i];
-                let active = c == self.sheet_clip;
-                draw_rrect_bgra(buf, stride_px, r.x, r.y, r.w, r.h, 9.0, if active { amber } else { paper }, 1.0, border);
-                draw_text_bgra(buf, stride_px, c.sheet_label(animal), r.x, r.y + 9.0, 1.15, ink, 1, r.w);
-            }
-            draw_rrect_bgra(buf, stride_px, play_pause.x, play_pause.y, play_pause.w, play_pause.h, 10.0, if self.sheet_playing { amber } else { paper }, 1.0, border);
-            draw_text_bgra(buf, stride_px, if self.sheet_playing { "⏸ Pause" } else { "▶ Play" }, play_pause.x, play_pause.y + 9.0, 1.25, ink, 1, play_pause.w);
-            draw_rrect_bgra(buf, stride_px, prev.x, prev.y, prev.w, prev.h, 9.0, paper, 1.0, border);
-            draw_text_bgra(buf, stride_px, "‹", prev.x, prev.y + 9.0, 1.4, ink, 1, prev.w);
-            draw_rrect_bgra(buf, stride_px, next.x, next.y, next.w, next.h, 9.0, paper, 1.0, border);
-            draw_text_bgra(buf, stride_px, "›", next.x, next.y + 9.0, 1.4, ink, 1, next.w);
 
             let n_frames = self.sheet_clip.meta().frames.max(1);
             let frame_num = ((self.sheet_phase * n_frames as f32).floor() as usize).min(n_frames - 1) + 1;
@@ -992,66 +1207,8 @@ impl StudioUi {
             let kx = scrub.x + scrub.w * self.sheet_phase;
             draw_ellipse_bgra(buf, stride_px, kx, scrub.y + 10.0, 8.0, 8.0, [0.05, 0.05, 0.05, 1.0], 2.0, paper);
 
-            for (i, r) in spds.iter().enumerate() {
-                let active = (self.sheet_speed - SPEEDS[i]).abs() < 0.05;
-                let txt = if (SPEEDS[i] - 1.0).abs() < 0.01 { "1x".to_string() } else { format!("{}x", SPEEDS[i]) };
-                draw_rrect_bgra(buf, stride_px, r.x, r.y, r.w, r.h, 9.0, if active { amber } else { paper }, 1.0, border);
-                draw_text_bgra(buf, stride_px, &txt, r.x, r.y + 8.0, 1.2, ink, 1, r.w);
-            }
-            for (i, r) in dirs.iter().enumerate() {
-                let active = self.sheet_dir_idx == i;
-                draw_rrect_bgra(buf, stride_px, r.x, r.y, r.w, r.h, 8.0, if active { amber } else { paper }, 1.0, border);
-                draw_text_bgra(buf, stride_px, COMPASS_DIRS[i].0, r.x, r.y + 8.0, 1.35, ink, 1, r.w);
-            }
-            draw_rrect_bgra(buf, stride_px, bones.x, bones.y, bones.w, bones.h, 10.0, if self.sheet_bones { amber } else { paper }, 1.0, border);
-            draw_text_bgra(buf, stride_px, "Show bones", bones.x, bones.y + 9.0, 1.3, ink, 1, bones.w);
-
-            // 16-cell strip (cached until coat/clip/yaw/bones/size changes!)
             let n_cells = n_frames.min(16);
-            let sw_u = strip.w.round().max(16.0) as usize;
-            let sh_u = strip.h.round().max(16.0) as usize;
             let cell_w = strip.w / n_cells as f32;
-            let key = (
-                self.coat,
-                self.sheet_clip,
-                (yaw * 100.0).round() as i32,
-                self.sheet_bones,
-                sw_u as i32,
-                sh_u as i32,
-            );
-            if self.cached_strip_key != Some(key) || self.strip_cache.len() != sw_u * sh_u * 4 {
-                self.cached_strip_key = Some(key);
-                self.strip_cache_dims = (sw_u, sh_u);
-                self.strip_cache.resize(sw_u * sh_u * 4, 0);
-                let f_scale = (strip.h / 165.0).clamp(0.42, 0.58);
-                let mut pet_draws: Vec<(&GpuFrame, [f32; 4])> = Vec::with_capacity(n_cells);
-                for i in 0..n_cells {
-                    let ph = i as f32 / n_cells as f32;
-                    let mut p = eval_clip(self.coat.animal(), self.sheet_clip, ph, yaw);
-                    p.root.yaw += yaw;
-                    if self.sheet_clip == ClipId::Meow {
-                        p.fx.loud = 1.0;
-                    }
-                    pack_gpu_frame_opts(
-                        &mut self.strip_frames[i],
-                        self.coat,
-                        &p,
-                        f_scale,
-                        sw_u as f32,
-                        sh_u as f32,
-                        cell_w * (i as f32 + 0.5),
-                        strip.h * 0.68,
-                        None,
-                        self.sheet_bones,
-                    );
-                }
-                for i in 0..n_cells {
-                    let x0 = cell_w * i as f32;
-                    pet_draws.push((&self.strip_frames[i], [x0, 0.0, x0 + cell_w, strip.h]));
-                }
-                render_scene_bgra(&mut self.strip_cache, sw_u, sw_u as f32, sh_u as f32, 1.0, Some([0.0; 4]), &[], &pet_draws, None);
-            }
-            blit_bgra(buf, stride_px, strip.x as isize, strip.y as isize, &self.strip_cache, self.strip_cache_dims.0, self.strip_cache_dims.1);
             let act_idx = ((self.sheet_phase * n_cells as f32).floor() as usize).min(n_cells - 1);
             draw_rrect_bgra(
                 buf,

@@ -557,18 +557,21 @@ mod tests {
         let my = ui.meow_y + 66.0 + 30.0;
         ui.on_mouse_down(0, mx, my, false, false, 0.0);
         ui.on_mouse_move(mx - 40.0, my + 20.0, 200.0);
-        ui.tick(0.016, 200.0, &mut audio);
+        ui.tick(0.016, 200.0, &mut audio, false);
         assert!(ui.meow_drag_grabbed, "dragging meow.txt should trigger pet carry");
         assert_eq!(ui.ctrl.last_state, crate::controller::PetState::Stretch);
         ui.on_mouse_up(0, mx - 40.0, my + 20.0, false, 220.0);
 
         let mut buf = vec![0u8; 1104 * 700 * 4];
+        assert!(ui.needs_repaint(false, true), "first repaint signature should mark dirty");
+        assert!(!ui.needs_repaint(false, true), "unchanged static state should elide duplicate repaint");
         ui.render_bgra(&mut buf, 1104, false, true);
         assert!(buf.chunks_exact(4).any(|c| c[0] != 234 || c[1] != 234));
 
         ui.on_mouse_down(0, 260.0, 32.0, false, false, 250.0);
         assert!(ui.tab == crate::studio_ui::StudioTab::SpriteSheet);
-        ui.tick(0.016, 270.0, &mut audio);
+        ui.tick(0.016, 270.0, &mut audio, false);
+        assert!(ui.needs_repaint(false, true), "switching tab must invalidate repaint signature");
         ui.render_bgra(&mut buf, 1104, false, true);
         assert!(buf.chunks_exact(4).all(|c| c[3] == 255));
     }

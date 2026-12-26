@@ -399,7 +399,7 @@ pub fn run_app() {
         }
 
         if studio_visible {
-            studio.tick(dt, now_ms, &mut audio);
+            studio.tick(dt, now_ms, &mut audio, inside_studio || paused);
             for cmd in studio.take_commands() {
                 match cmd {
                     StudioCommand::ToggleDesktopPause => paused = !paused,
@@ -436,7 +436,7 @@ pub fn run_app() {
                     },
                 }
             }
-            if studio_dirty || studio.tab == crate::studio_ui::StudioTab::Play || studio.sheet_playing {
+            if studio_dirty || studio.needs_repaint(paused, prefs.cursor_replace) {
                 studio.render_bgra(&mut studio_buf, st_w, paused, prefs.cursor_replace);
                 let _ = dpy.put_image_bgra(st_win, st_gc, st_depth, st_w, st_h, &studio_buf);
                 studio_dirty = false;
@@ -598,8 +598,19 @@ pub fn run_app() {
             }
         }
 
-        let _ = PetState::Idle; // keep import tidy if unused
-        thread::sleep(Duration::from_millis(8));
+        let target_ms = if show_desktop {
+            match ctrl.last_state {
+                PetState::Sleep => 80,
+                PetState::Idle | PetState::Sit => 33,
+                _ => 16,
+            }
+        } else if studio_visible {
+            let hz = studio.desired_hz(now_ms);
+            (1000.0 / hz).round().clamp(16.0, 90.0) as u64
+        } else {
+            80
+        };
+        thread::sleep(Duration::from_millis(target_ms));
     }
 
     let _ = dpy.set_cursor_hidden(false);

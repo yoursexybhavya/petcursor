@@ -19,7 +19,7 @@ use crate::macos::objc::{
 };
 use crate::math::{COS_E, SIN_E};
 use crate::pose::CoatId;
-use crate::rig::{pack_gpu_frame_opts, GpuFrame};
+use crate::rig::{pack_gpu_frame_opts, scene_signature, GpuFrame};
 use crate::updater::{current_state, UpdateState, APP_VERSION};
 use crate::yarn::YarnBall;
 
@@ -205,6 +205,7 @@ pub struct StudioWindow {
     sheet_show_bones: bool,
     last_scrub_frame: isize,
     turntable_dirty: bool,
+    last_play_sig: u64,
     cached_strip_key: Option<(CoatId, ClipId, i32, bool, i32, i32)>,
 
     win_w: f64,
@@ -1620,6 +1621,7 @@ impl StudioWindow {
                 sheet_show_bones: false,
                 last_scrub_frame: -1,
                 turntable_dirty: true,
+                last_play_sig: 0,
                 cached_strip_key: None,
                 win_w,
                 win_h,
@@ -1666,9 +1668,9 @@ impl StudioWindow {
                 if !self.cocoa_cursor_hidden {
                     self.cocoa_cursor_hidden = true;
                     let _: () = msg1(self.window, c"invalidateCursorRectsForView:", self.play_container);
-                }
-                if !self.empty_cursor.is_null() {
-                    let _: () = msg0(self.empty_cursor, c"set");
+                    if !self.empty_cursor.is_null() {
+                        let _: () = msg0(self.empty_cursor, c"set");
+                    }
                 }
             } else if self.cocoa_cursor_hidden {
                 self.cocoa_cursor_hidden = false;
@@ -1755,13 +1757,25 @@ impl StudioWindow {
         }
     }
 
-    pub fn desired_hz(&self) -> f64 {
+    pub fn is_on_screen(&self) -> bool {
         if !self.visible {
-            return 15.0;
+            return false;
+        }
+        unsafe {
+            let is_vis: i8 = msg0(self.window, c"isVisible");
+            let is_mini: i8 = msg0(self.window, c"isMiniaturized");
+            let occ: usize = msg0(self.window, c"occlusionState");
+            is_vis != 0 && is_mini == 0 && (occ & 2) != 0
+        }
+    }
+
+    pub fn desired_hz(&self) -> f64 {
+        if !self.is_on_screen() {
+            return 8.0;
         }
         match self.tab {
             StudioTab::SpriteSheet => {
-                if self.sheet_playing || self.turntable_dirty { 120.0 } else { 15.0 }
+                if self.sheet_playing || self.turntable_dirty { 60.0 } else { 10.0 }
             }
             StudioTab::Play => {
                 let yarn_moving = self.play_yarn_held || self.play_yarn.vx.hypot(self.play_yarn.vz) > 4.0 || self.play_yarn.y > 0.5;
@@ -1775,12 +1789,12 @@ impl StudioWindow {
                     || self.play_ripple.is_some()
                     || self.play_away > 1.0
                 {
-                    120.0
+                    60.0
                 } else {
                     match self.play_state {
-                        PetState::Sleep => 15.0,
-                        PetState::Idle | PetState::Sit => 30.0,
-                        _ => 120.0,
+                        PetState::Sleep => 10.0,
+                        PetState::Idle | PetState::Sit => 20.0,
+                        _ => 60.0,
                     }
                 }
             }
@@ -1819,19 +1833,12 @@ impl StudioWindow {
     }
 
     pub fn is_cursor_inside(&mut self, gx_cocoa: f64, gy_cocoa: f64, prim_h: f64) -> bool {
-        if !self.visible {
+        if !self.is_on_screen() {
             self.pointer_inside = false;
             self.play_inside = false;
             return false;
         }
         unsafe {
-            let is_vis: i8 = msg0(self.window, c"isVisible");
-            let is_mini: i8 = msg0(self.window, c"isMiniaturized");
-            if is_vis == 0 || is_mini != 0 {
-                self.pointer_inside = false;
-                self.play_inside = false;
-                return false;
-            }
             let wf: CGRect = msg0(self.window, c"frame");
             let in_rect = gx_cocoa >= wf.origin.x
                 && gx_cocoa <= wf.origin.x + wf.size.width
@@ -1846,7 +1853,7 @@ impl StudioWindow {
 
             let now_ms = CACurrentMediaTime() * 1000.0;
             let mut unoccluded = self.last_occ_res;
-            if (now_ms - self.last_occ_ms).abs() >= 35.0 {
+            if (now_ms - self.last_occ_ms).abs() >= 110.0 {
                 self.last_occ_ms = now_ms;
                 unoccluded = true;
                 let win_num: isize = msg0(self.window, c"windowNumber");
@@ -2076,6 +2083,7 @@ impl StudioWindow {
     pub fn set_tab(&mut self, tab: StudioTab) {
         self.tab = tab;
         self.turntable_dirty = true;
+        self.last_play_sig = 0;
         unsafe {
             let _: () = msg1(self.play_container, c"setHidden:", if tab == StudioTab::Play { NO } else { YES });
             let _: () = msg1(self.sheet_container, c"setHidden:", if tab == StudioTab::SpriteSheet { NO } else { YES });
@@ -2264,6 +2272,7 @@ impl StudioWindow {
             [0.0, 0.0, 0.0, 0.0],
             yarns,
             &[(frame, [0.0, 0.0, 96.0, 84.0])],
+            None,
         );
         nsimage_from_bgra(128, 112, &bgra, 48.0, 42.0)
     }
@@ -2314,6 +2323,7 @@ impl StudioWindow {
         self.win_w = w;
         self.win_h = h;
         self.turntable_dirty = true;
+        self.last_play_sig = 0;
         unsafe {
             let _: () = msg1(self.header_view, c"setFrame:", CGRect::new(0.0, 0.0, w, 66.0));
             let _: () = msg1(self.title_lbl, c"setFrame:", CGRect::new(54.0, 21.0, 98.0, 24.0));
@@ -2437,8 +2447,8 @@ impl StudioWindow {
         }
     }
 
-    pub fn tick(&mut self, dt: f32, now_ms: f64, metal: &MetalContext, audio: &mut AudioEngine) {
-        if !self.visible {
+    pub fn tick(&mut self, dt: f32, now_ms: f64, metal: &MetalContext, audio: &mut AudioEngine, active_audio: bool) {
+        if !self.is_on_screen() {
             return;
         }
         match self.tab {
@@ -2477,14 +2487,18 @@ impl StudioWindow {
                 let out = self.play_ctrl.update(dt, Some(now_ms));
                 self.play_state = out.state;
                 self.play_away = out.away;
-                if let Some((prev, next)) = out.state_change {
-                    audio.on_state_change(prev, next, now_ms);
-                }
-                if let Some(loud) = out.meow_event {
-                    audio.play_meow(loud, now_ms);
+                if active_audio {
+                    if let Some((prev, next)) = out.state_change {
+                        audio.on_state_change(prev, next, now_ms);
+                    }
+                    if let Some(loud) = out.meow_event {
+                        audio.play_meow(loud, now_ms);
+                    }
                 }
                 if let Some(hit) = out.hit {
-                    audio.play_paw(hit.side);
+                    if active_audio {
+                        audio.play_paw(hit.side);
+                    }
                     self.play_ripple = Some((
                         (hit.x - out.x) / out.scale,
                         (hit.y - out.y) / out.scale,
@@ -2504,7 +2518,9 @@ impl StudioWindow {
                         self.play_yarn.push(ix / il * 820.0, iz / il * 820.0, 210.0);
                     }
                 }
-                audio.update_loops(out.state, now_ms);
+                if active_audio {
+                    audio.update_loops(out.state, now_ms);
+                }
 
                 if self.play_yarn_held {
                     let g = out.grip.map_or(0.0, |gr| gr.g);
@@ -2589,15 +2605,23 @@ impl StudioWindow {
                 } else {
                     None
                 };
-                let prect = pet_tight_rect(&self.gpu_frame, vw, vh);
-                let yrect = yarn_tight_rect(&yu, vw, vh);
-                metal.render_scene(
-                    &mut self.play_surface,
-                    [0.0, 0.0, 0.0, 0.0],
-                    &[(&yu, yrect)],
-                    &[(&self.gpu_frame, prect)],
-                    dot.as_ref(),
-                );
+                let dot_sig = dot.as_ref().map(|d| [
+                    d.geom[0], d.geom[1], d.geom[2], d.geom[3],
+                    d.opts[0], d.opts[1], d.opts[2], d.opts[3],
+                ]);
+                let sig = scene_signature(Some(&self.gpu_frame), dot_sig, Some(&yu));
+                if sig != self.last_play_sig {
+                    self.last_play_sig = sig;
+                    let prect = pet_tight_rect(&self.gpu_frame, vw, vh);
+                    let yrect = yarn_tight_rect(&yu, vw, vh);
+                    metal.render_scene(
+                        &mut self.play_surface,
+                        [0.0, 0.0, 0.0, 0.0],
+                        &[(&yu, yrect)],
+                        &[(&self.gpu_frame, prect)],
+                        dot.as_ref(),
+                    );
+                }
 
                 // Animate active or hovered #moves dock button icon smoothly (~24 Hz)
                 let anim_idx = self.dock_hover_idx.or(self.play_demo.active_btn);

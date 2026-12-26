@@ -405,6 +405,7 @@ impl MetalContext {
         clear: [f32; 4],
         yarns: &[(&GpuYarnUniforms, [f32; 4])],
         pets: &[(&GpuFrame, [f32; 4])],
+        dot: Option<&GpuDotUniforms>,
     ) -> Vec<u8> {
         unsafe {
             let desc: Id = msg4(
@@ -432,7 +433,7 @@ impl MetalContext {
 
             let cmd: Id = msg0(self.queue, c"commandBuffer");
             let enc: Id = msg1(cmd, c"renderCommandEncoderWithDescriptor:", self.rpd);
-            self.encode_scene_commands(enc, vp_w, vp_h, yarns, pets, None);
+            self.encode_scene_commands(enc, vp_w, vp_h, yarns, pets, dot);
             let _: () = msg0(enc, c"endEncoding");
             let _: () = msg0(cmd, c"commit");
             let _: () = msg0(cmd, c"waitUntilCompleted");
@@ -473,6 +474,7 @@ impl MetalContext {
             [0.0, 0.0, 0.0, 0.0],
             &[],
             &[(frame, [0.0, 0.0, u.viewport_w, u.viewport_h])],
+            None,
         )
     }
 
@@ -485,6 +487,20 @@ impl MetalContext {
             [0.0, 0.0, 0.0, 0.0],
             &[(yarn, [0.0, 0.0, vp_w, vp_h])],
             &[],
+            None,
+        )
+    }
+
+    pub fn render_dot_offscreen_bgra(&self, vp_w: f32, vp_h: f32, dot: &GpuDotUniforms, width_px: usize, height_px: usize) -> Vec<u8> {
+        self.render_offscreen_scene_bgra(
+            width_px,
+            height_px,
+            vp_w,
+            vp_h,
+            [0.0, 0.0, 0.0, 0.0],
+            &[],
+            &[],
+            Some(dot),
         )
     }
 }
@@ -493,6 +509,19 @@ impl MetalSurface {
     pub fn set_opaque(&self, opaque: bool) {
         unsafe {
             let _: () = msg1(self.layer, c"setOpaque:", if opaque { YES } else { NO });
+        }
+    }
+
+    pub fn set_presents_with_tx(&mut self, presents_with_tx: bool) {
+        if self.presents_with_tx != presents_with_tx {
+            self.presents_with_tx = presents_with_tx;
+            unsafe {
+                let _: () = msg1(
+                    self.layer,
+                    c"setPresentsWithTransaction:",
+                    if presents_with_tx { YES } else { NO },
+                );
+            }
         }
     }
 
