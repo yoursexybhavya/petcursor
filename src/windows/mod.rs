@@ -2,7 +2,10 @@
 
 use crate::audio::AudioEngine;
 use crate::clips::{eval_clip, ClipId};
-use crate::controller::{PetController, PetState, SwatSide};
+use crate::controller::{
+    app_is_excluded_fullscreen, title_indicates_video, MediaRetreatTracker, PetController,
+    PetState, SwatSide,
+};
 use crate::pose::CoatId;
 use crate::raster::{pet_tight_rect, render_scene_bgra, yarn_tight_rect, GpuDotUniforms};
 use crate::rig::{pack_gpu_frame_opts, scene_signature, GpuFrame};
@@ -119,6 +122,24 @@ struct MsLlHookStruct {
 }
 
 #[repr(C)]
+#[derive(Copy, Clone, Default)]
+struct CursorInfo {
+    cb_size: u32,
+    flags: u32,
+    h_cursor: Hcursor,
+    pt_screen_pos: Point,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+struct MonitorInfo {
+    cb_size: u32,
+    rc_monitor: Rect,
+    rc_work: Rect,
+    dw_flags: u32,
+}
+
+#[repr(C)]
 struct IconInfo {
     f_icon: i32,
     x_hotspot: u32,
@@ -221,6 +242,12 @@ extern "system" {
     fn FindWindowW(cls: *const u16, title: *const u16) -> Hwnd;
     fn GetForegroundWindow() -> Hwnd;
     fn GetClassNameW(hwnd: Hwnd, buf: *mut u16, max_cnt: i32) -> i32;
+    fn GetWindowTextW(hwnd: Hwnd, buf: *mut u16, max_cnt: i32) -> i32;
+    fn GetCursorInfo(pci: *mut CursorInfo) -> i32;
+    fn GetIconInfo(hicon: Hicon, piconinfo: *mut IconInfo) -> i32;
+    fn MonitorFromPoint(pt: Point, flags: u32) -> *mut c_void;
+    fn MonitorFromWindow(hwnd: Hwnd, flags: u32) -> *mut c_void;
+    fn GetMonitorInfoW(hmonitor: *mut c_void, lpmi: *mut MonitorInfo) -> i32;
     fn MessageBoxW(hwnd: Hwnd, text: *const u16, caption: *const u16, ty: u32) -> i32;
     fn CreateCursor(inst: Hinstance, xh: i32, yh: i32, w: i32, h: i32, and_bits: *const u8, xor_bits: *const u8) -> Hcursor;
     fn CopyImage(h: *mut c_void, ty: u32, cx: i32, cy: i32, flags: u32) -> *mut c_void;
@@ -289,11 +316,21 @@ extern "system" {
         rop: u32,
     ) -> i32;
     fn CreateBitmap(w: i32, h: i32, planes: u32, bpp: u32, bits: *const c_void) -> Hbitmap;
+    fn GetDIBits(
+        hdc: Hdc,
+        hbm: Hbitmap,
+        start: u32,
+        c_lines: u32,
+        lpv_bits: *mut c_void,
+        lpbmi: *mut BitmapInfo,
+        usage: u32,
+    ) -> i32;
 }
 
 #[link(name = "shell32")]
 extern "system" {
     fn Shell_NotifyIconW(dw_message: u32, lp_data: *const NotifyIconDataW) -> i32;
+    fn SHQueryUserNotificationState(pquns: *mut u32) -> i32;
 }
 
 const WM_DESTROY: u32 = 0x0002;
@@ -599,6 +636,126 @@ unsafe fn is_snipping_active() -> bool {
     s.contains("Snip") || s.contains("ScreenClipping")
 }
 
+unsafe fn win_cursor_is_blank(hcur: Hcursor) -> bool {
+    if hcur.is_null() {
+        return true;
+    }
+    let mut ii = IconInfo {
+        f_icon: 0,
+        x_hotspot: 0,
+        y_hotspot: 0,
+        hbm_mask: null_mut(),
+        hbm_color: null_mut(),
+    };
+    if GetIconInfo(hcur, &mut ii) == 0 {
+        return false;
+    }
+    let mut blank = false;
+    if !ii.hbm_color.is_null() {
+        let hdc = GetDC(null_mut());
+        if !hdc.is_null() {
+            let mut bi = BitmapInfo {
+                bmi_header: BitmapInfoHeader {
+                    bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                    bi_width: 0,
+                    bi_height: 0,
+                    bi_planes: 1,
+                    bi_bit_count: 32,
+                    bi_compression: 0,
+                    bi_size_image: 0,
+                    bi_x_pels_per_meter: 0,
+                    bi_y_pels_per_meter: 0,
+                    bi_clr_used: 0,
+                    bi_clr_important: 0,
+                },
+                bmi_colors: [0; 3],
+            };
+            if GetDIBits(hdc, ii.hbm_color, 0, 0, null_mut(), &mut bi, 0) != 0 {
+                let w = bi.bmi_header.bi_width.abs().clamp(1, 64) as usize;
+                let h = bi.bmi_header.bi_height.abs().clamp(1, 64) as usize;
+                bi.bmi_header.bi_width = w as i32;
+                bi.bmi_header.bi_height = -(h as i32);
+                bi.bmi_header.bi_bit_count = 32;
+                bi.bmi_header.bi_compression = 0;
+                bi.bmi_header.bi_size_image = 0;
+                let mut pixels = vec![0u8; w * h * 4];
+                if GetDIBits(hdc, ii.hbm_color, 0, h as u32, pixels.as_mut_ptr().cast(), &mut bi, 0) != 0 {
+                    blank = !pixels.chunks_exact(4).any(|px| px[3] > 6);
+                }
+            }
+            ReleaseDC(null_mut(), hdc);
+        }
+    }
+    if !ii.hbm_color.is_null() {
+        DeleteObject(ii.hbm_color.cast());
+    }
+    if !ii.hbm_mask.is_null() {
+        DeleteObject(ii.hbm_mask.cast());
+    }
+    blank
+}
+
+unsafe fn monitor_bounds_at(pt: Point) -> (f32, f32, f32, f32) {
+    let mon = MonitorFromPoint(pt, 2);
+    if !mon.is_null() {
+        let mut mi = MonitorInfo {
+            cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(mon, &mut mi) != 0 {
+            let w = (mi.rc_monitor.right - mi.rc_monitor.left).max(320) as f32;
+            let h = (mi.rc_monitor.bottom - mi.rc_monitor.top).max(240) as f32;
+            return (mi.rc_monitor.left as f32, mi.rc_monitor.top as f32, w, h);
+        }
+    }
+    (0.0, 0.0, 1920.0, 1080.0)
+}
+
+unsafe fn foreground_has_video_playback(studio_hwnd: Hwnd) -> bool {
+    let fg = GetForegroundWindow();
+    if fg.is_null() || fg == studio_hwnd {
+        return false;
+    }
+    let mut tbuf = [0u16; 256];
+    let tn = GetWindowTextW(fg, tbuf.as_mut_ptr(), tbuf.len() as i32).max(0) as usize;
+    let title = String::from_utf16_lossy(&tbuf[..tn]).to_ascii_lowercase();
+    let mut cbuf = [0u16; 128];
+    let cn = GetClassNameW(fg, cbuf.as_mut_ptr(), cbuf.len() as i32).max(0) as usize;
+    let cls = String::from_utf16_lossy(&cbuf[..cn]).to_ascii_lowercase();
+
+    if app_is_excluded_fullscreen(&title) || cls.contains("cascadia") || cls.contains("console") {
+        return false;
+    }
+    if title_indicates_video(&title) {
+        return true;
+    }
+    let mut quns = 0u32;
+    let d3d_fullscreen = SHQueryUserNotificationState(&mut quns) == 0 && (quns == 3 || quns == 4);
+    if d3d_fullscreen {
+        return true;
+    }
+    let mon = MonitorFromWindow(fg, 2);
+    if !mon.is_null() {
+        let mut wr = Rect::default();
+        let mut mi = MonitorInfo {
+            cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+            ..Default::default()
+        };
+        if GetWindowRect(fg, &mut wr) != 0 && GetMonitorInfoW(mon, &mut mi) != 0 {
+            let mw = (mi.rc_monitor.right - mi.rc_monitor.left).max(320);
+            let mh = (mi.rc_monitor.bottom - mi.rc_monitor.top).max(240);
+            let is_fs = wr.left <= mi.rc_monitor.left + 2
+                && wr.top <= mi.rc_monitor.top + 2
+                && (wr.right - wr.left) >= mw - 4
+                && (wr.bottom - wr.top) >= mh - 4;
+            if is_fs && !title.is_empty() && !cls.contains("chrome_widgetwin") && !cls.contains("mozilla") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 struct WinState {
     prefs: Prefs,
     paused: bool,
@@ -647,6 +804,11 @@ struct WinState {
     last_ptr: (f32, f32),
     menu_open: bool,
     manual_upd_pending: bool,
+    retreat_tracker: MediaRetreatTracker,
+    last_media_probe_ms: f64,
+    cached_media_playback: bool,
+    last_checked_hcur: Hcursor,
+    cached_hcur_blank: bool,
 }
 
 static mut WIN_STATE: *mut WinState = null_mut();
@@ -760,8 +922,10 @@ unsafe fn tray_popup(st: &mut WinState) {
     add(400, if st.prefs.sound { "Sound: On" } else { "Sound: Muted" }, st.prefs.sound);
     AppendMenuW(menu, 0x0800, 0, null());
     let upd_lbl = match current_state() {
-        UpdateState::Available { version, .. } => format!("Update Available: v{version}"),
+        UpdateState::Available { version, .. } => format!("Install Update v{version}"),
         UpdateState::Checking => "Checking for Updates...".to_string(),
+        UpdateState::Downloading { version } => format!("Downloading v{version}..."),
+        UpdateState::Installing { version } => format!("Installing v{version}..."),
         _ => format!("Check for Updates (v{APP_VERSION})"),
     };
     add(500, &upd_lbl, false);
@@ -837,8 +1001,11 @@ impl WinState {
 
     fn trigger_update_action(&mut self, interactive: bool) {
         match current_state() {
-            UpdateState::Available { url, .. } => open_url(&url),
-            UpdateState::Checking => {
+            UpdateState::Available { version, url } => {
+                self.manual_upd_pending = interactive;
+                crate::updater::install_update_async(version, url);
+            }
+            UpdateState::Checking | UpdateState::Downloading { .. } | UpdateState::Installing { .. } => {
                 if interactive {
                     self.manual_upd_pending = true;
                 }
@@ -853,6 +1020,10 @@ impl WinState {
     }
 
     fn tick(&mut self) {
+        if crate::updater::restart_requested() {
+            unsafe { PostQuitMessage(0) };
+            return;
+        }
         let now_ms = unsafe { GetTickCount64() } as f64;
         let dt = (((now_ms - self.last_tick_ms) / 1000.0) as f32).clamp(1.0 / 240.0, 0.05);
         self.last_tick_ms = now_ms;
@@ -861,6 +1032,7 @@ impl WinState {
         unsafe { GetCursorPos(&mut pt) };
         let inside_studio = self.cursor_in_studio(pt.x, pt.y);
         let lbtn_now = unsafe { (GetAsyncKeyState(0x01) & (0x8000u16 as i16)) != 0 };
+        let mut had_hook_action = lbtn_now || self.yarn_held;
 
         if let Some(q) = HOOK_QUEUE.get() {
             if let Ok(mut guard) = q.lock() {
@@ -875,6 +1047,7 @@ impl WinState {
                             self.ctrl.pointer_move(x, y, t);
                         }
                         HookEvent::Press(side, x, y, t) => {
+                            had_hook_action = true;
                             let (ycx, ycy) = self.yarn.center_2d();
                             if self.prefs.yarn && side == SwatSide::Left && (x - ycx).hypot(y - ycy) <= self.yarn.r + 22.0 * self.dpi_scale {
                                 self.yarn_held = true;
@@ -891,7 +1064,10 @@ impl WinState {
                                 self.yarn.release_throw();
                             }
                         }
-                        HookEvent::Scroll(dx, dy, t) => self.ctrl.scroll(dx, dy, t),
+                        HookEvent::Scroll(dx, dy, t) => {
+                            had_hook_action = true;
+                            self.ctrl.scroll(dx, dy, t);
+                        }
                     }
                 }
             }
@@ -958,14 +1134,16 @@ impl WinState {
 
         if self.manual_upd_pending {
             match current_state() {
-                UpdateState::Checking => {}
+                UpdateState::Checking | UpdateState::Downloading { .. } | UpdateState::Installing { .. } => {}
                 UpdateState::Available { version, url } => {
                     self.manual_upd_pending = false;
                     let title = wide("Pet cursor Update Available");
-                    let body = wide(&format!("Pet cursor v{version} is available (current: v{APP_VERSION}).\n\nDownload it now?"));
+                    let body = wide(&format!(
+                        "Pet cursor v{version} is available (current: v{APP_VERSION}).\n\nInstall and relaunch automatically?"
+                    ));
                     let res = unsafe { MessageBoxW(self.studio_hwnd, body.as_ptr(), title.as_ptr(), 0x0000_0044) };
                     if res == 6 {
-                        open_url(&url);
+                        crate::updater::install_update_async(version, url);
                     }
                 }
                 UpdateState::UpToDate(v) => {
@@ -976,16 +1154,63 @@ impl WinState {
                 }
                 UpdateState::Failed(err) => {
                     self.manual_upd_pending = false;
-                    let title = wide("Pet cursor Update Check");
-                    let body = wide(&format!("Could not check for updates:\n{err}"));
-                    unsafe { MessageBoxW(self.studio_hwnd, body.as_ptr(), title.as_ptr(), 0x0000_0030) };
+                    let title = wide("Pet cursor Update");
+                    let body = wide(&format!("Automatic update failed:\n{err}\n\nOpen download page in browser instead?"));
+                    let res = unsafe { MessageBoxW(self.studio_hwnd, body.as_ptr(), title.as_ptr(), 0x0000_0034) };
+                    if res == 6 {
+                        open_url(crate::updater::WEBSITE_URL);
+                    }
                 }
                 UpdateState::Idle => self.manual_upd_pending = false,
             }
         }
 
+        let external_desktop = !self.paused && !inside_studio && !snip && !self.menu_open;
+        let (sx, sy, sw, sh) = unsafe { monitor_bounds_at(pt) };
+        let (player_cursor_hidden, media_active) = if external_desktop {
+            let mut ci = CursorInfo {
+                cb_size: std::mem::size_of::<CursorInfo>() as u32,
+                ..Default::default()
+            };
+            let ci_ok = unsafe { GetCursorInfo(&mut ci) } != 0;
+            let sys_hidden = ci_ok && ((ci.flags & 1) == 0 || ci.h_cursor.is_null());
+            let mut custom_blank = false;
+            if ci_ok && !sys_hidden && !self.cursor.hidden && ci.h_cursor != self.cursor.blank {
+                if ci.h_cursor != self.last_checked_hcur {
+                    self.last_checked_hcur = ci.h_cursor;
+                    self.cached_hcur_blank = unsafe { win_cursor_is_blank(ci.h_cursor) };
+                }
+                custom_blank = self.cached_hcur_blank;
+            } else {
+                self.cached_hcur_blank = false;
+            }
+            if (now_ms - self.last_media_probe_ms) >= 250.0 {
+                self.last_media_probe_ms = now_ms;
+                self.cached_media_playback = unsafe { foreground_has_video_playback(self.studio_hwnd) };
+            }
+            (sys_hidden || custom_blank, self.cached_media_playback)
+        } else {
+            self.last_media_probe_ms = -1e9;
+            self.cached_media_playback = false;
+            (false, false)
+        };
+        let btn_or_scroll = had_hook_action
+            || unsafe { (GetAsyncKeyState(0x02) & (0x8000u16 as i16)) != 0 }
+            || unsafe { (GetAsyncKeyState(0x04) & (0x8000u16 as i16)) != 0 };
+        let want_retreat = self.retreat_tracker.update(
+            pt.x as f32,
+            pt.y as f32,
+            btn_or_scroll,
+            external_desktop,
+            player_cursor_hidden,
+            media_active,
+            now_ms,
+        );
+        self.ctrl.set_media_retreat(want_retreat, sx, sy, sw, sh);
+
         let show_desktop = !self.paused && !inside_studio && !snip;
-        self.cursor.maintain(show_desktop && self.prefs.cursor_replace && !self.menu_open, now_ms);
+        let hide_arrow = show_desktop && (self.prefs.cursor_replace || self.retreat_tracker.active) && !self.menu_open;
+        self.cursor.maintain(hide_arrow, now_ms);
 
         let mut desktop_state = PetState::Sleep;
         let mut desktop_away = 0.0f32;
@@ -1016,6 +1241,25 @@ impl WinState {
             }
             let ripple_info = self.ripples.map(|r| (r.0, r.1, r.2 / 0.5, r.3));
 
+            if out.offscreen {
+                if !studio_owns_audio {
+                    self.audio.update_loops(PetState::Idle, now_ms);
+                }
+                unsafe {
+                    if self.ov_shown {
+                        self.ov_shown = false;
+                        ShowWindow(self.overlay_hwnd, 0);
+                    }
+                    if self.dot_shown {
+                        self.dot_shown = false;
+                        ShowWindow(self.dot_hwnd, 0);
+                    }
+                    if self.yarn_shown {
+                        self.yarn_shown = false;
+                        ShowWindow(self.yarn_hwnd, 0);
+                    }
+                }
+            } else {
             let topmost_due = (now_ms - self.last_topmost_ms) >= 900.0;
             if topmost_due {
                 self.last_topmost_ms = now_ms;
@@ -1062,6 +1306,7 @@ impl WinState {
             let dot_local_x = out.hotspot_x - ox as f32;
             let dot_local_y = out.hotspot_y - oy as f32;
             let dot_inside = self.prefs.cursor_replace
+                && !self.retreat_tracker.active
                 && dot_local_x >= 12.0 * self.dpi_scale
                 && dot_local_x <= OVERLAY_SZ as f32 - 12.0 * self.dpi_scale
                 && dot_local_y >= 12.0 * self.dpi_scale
@@ -1117,7 +1362,7 @@ impl WinState {
                     update_layered(self.overlay_hwnd, &self.overlay_dib, ox, oy);
                 }
             }
-            if self.prefs.cursor_replace && !dot_inside {
+            if self.prefs.cursor_replace && !self.retreat_tracker.active && !dot_inside {
                 let d_out = GpuDotUniforms {
                     geom: [DOT_SZ as f32 * 0.5, DOT_SZ as f32 * 0.5, 4.4 * self.dpi_scale, 2.5 * self.dpi_scale],
                     opts: [1.0, if lbtn_now { 0.84 } else { 1.0 }, 0.18, 0.0],
@@ -1156,6 +1401,7 @@ impl WinState {
                 self.dot_shown = false;
                 unsafe { ShowWindow(self.dot_hwnd, 0) };
             }
+            }
         } else {
             if !studio_owns_audio {
                 self.audio.update_loops(PetState::Idle, now_ms);
@@ -1181,6 +1427,8 @@ impl WinState {
             || (self.prefs.yarn && (self.yarn.vx.hypot(self.yarn.vz) > 4.0 || self.yarn.y > 0.5));
         let desktop_hz = if !show_desktop {
             10.0
+        } else if self.retreat_tracker.active {
+            if self.ctrl.is_offscreen() { 10.0 } else { 60.0 }
         } else if input_active || desktop_away > 1.0 || self.ripples.is_some() || yarn_moving {
             60.0
         } else {
@@ -1567,6 +1815,11 @@ pub fn run_app() {
             last_ptr: (pt.x as f32, pt.y as f32),
             menu_open: false,
             manual_upd_pending: false,
+            retreat_tracker: MediaRetreatTracker::new(),
+            last_media_probe_ms: -1e9,
+            cached_media_playback: false,
+            last_checked_hcur: null_mut(),
+            cached_hcur_blank: false,
         });
         WIN_STATE = Box::into_raw(state);
 

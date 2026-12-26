@@ -1,23 +1,31 @@
 use crate::audio::AudioEngine;
 use crate::clips::ClipId;
-use crate::controller::{PetController, PetState, SwatSide};
+use crate::controller::{
+    app_is_excluded_fullscreen, title_indicates_video, MediaRetreatTracker, PetController,
+    PetState, SwatSide,
+};
 use crate::macos::metal::{
     pet_tight_rect, yarn_tight_rect, GpuDotUniforms, MetalContext, MetalSurface,
 };
 use crate::macos::objc::{
-    ca_transaction_begin_no_actions, ca_transaction_commit, cf_str, class_addMethod, cls, msg0,
-    msg1, msg2, msg3, msg4, ns_string, nsimage_from_bgra, objc_allocateClassPair,
-    objc_registerClassPair, sel, AXIsProcessTrusted, AXIsProcessTrustedWithOptions,
-    AutoreleasePool, BlockDescriptor, CACurrentMediaTime, CFArrayGetCount, CFArrayGetValueAtIndex,
+    audio_output_is_running, ca_transaction_begin_no_actions, ca_transaction_commit, cf_str,
+    cfstring_to_string, cgs_current_cursor_seed, class_addMethod, cls, is_system_cursor_blank,
+    msg0, msg1, msg2, msg3, msg4, ns_string, nsimage_from_bgra, objc_allocateClassPair,
+    objc_registerClassPair, sel, sls_cursor_is_visible, AXIsProcessTrusted,
+    AXIsProcessTrustedWithOptions, AutoreleasePool, BlockDescriptor, CACurrentMediaTime,
+    CFArrayGetCount, CFArrayGetValueAtIndex, CFDictionaryGetCount, CFDictionaryGetKeysAndValues,
     CFDictionaryGetValue, CFEqual, CFMachPortCreateRunLoopSource, CFMachPortInvalidate,
     CFNumberGetValue, CFRelease, CFRunLoopAddSource, CFRunLoopGetMain, CGDisplayHideCursor,
     CGDisplayShowCursor, CGEventCreate, CGEventGetDoubleValueField, CGEventGetFlags,
     CGEventGetIntegerValueField, CGEventGetLocation, CGEventRef, CGEventSourceButtonState,
-    CGEventSourceCounterForEventType, CGEventSourceFlagsState, CGEventTapCreate, CGEventTapEnable,
-    CGMainDisplayID, CGPoint, CGPreflightListenEventAccess, CGRect, CGRequestListenEventAccess,
-    CGSMainConnectionID, CGSSetConnectionProperty, CGWindowLevelForKey, CGWindowListCopyWindowInfo,
-    Class, GlobalBlock, GlobalMonitorBlock, Id, Sel, kCFBooleanTrue, kCFRunLoopCommonModes,
-    kCGWindowAlpha, kCGWindowOwnerName, kCGWindowOwnerPID, _NSConcreteGlobalBlock, NIL, NO, YES,
+    CGEventSourceCounterForEventType, CGEventSourceFlagsState,
+    CGEventSourceSecondsSinceLastEventType, CGEventTapCreate, CGEventTapEnable, CGMainDisplayID,
+    CGPoint, CGPreflightListenEventAccess, CGRect, CGRectMakeWithDictionaryRepresentation,
+    CGRequestListenEventAccess, CGSMainConnectionID, CGSSetConnectionProperty,
+    CGWindowLevelForKey, CGWindowListCopyWindowInfo, Class, GlobalBlock, GlobalMonitorBlock,
+    IOPMCopyAssertionsByProcess, Id, Sel, kCFBooleanTrue, kCFRunLoopCommonModes, kCGWindowAlpha,
+    kCGWindowBounds, kCGWindowLayer, kCGWindowOwnerName, kCGWindowOwnerPID,
+    _NSConcreteGlobalBlock, NIL, NO, YES,
 };
 use crate::macos::studio::{StudioCommand, StudioTab, StudioWindow};
 use crate::math::SIN_E;
@@ -403,6 +411,11 @@ pub struct AppState {
     max_fps: f64,
     screenshot_ui_active: bool,
     last_capture_check_ms: f64,
+    retreat_tracker: MediaRetreatTracker,
+    last_media_probe_ms: f64,
+    cached_media_playback: bool,
+    last_cursor_seed: u32,
+    cached_cursor_blank: bool,
     last_upd_check_poll_ms: f64,
     last_upd_state: UpdateState,
     manual_upd_pending: bool,
@@ -583,10 +596,192 @@ impl AppState {
         }
     }
 
+    fn frontmost_video_playback(&self, sx: f32, sy: f32, sw: f32, sh: f32) -> bool {
+        let _ = (sx, sy);
+        unsafe {
+            let ws: Id = msg0(cls(c"NSWorkspace"), c"sharedWorkspace");
+            let app: Id = if !ws.is_null() { msg0(ws, c"frontmostApplication") } else { NIL };
+            let front_pid: i32 = if !app.is_null() { msg0(app, c"processIdentifier") } else { 0 };
+            if front_pid == std::process::id() as i32 {
+                return false;
+            }
+            let mut front_names = String::new();
+            if !app.is_null() {
+                let bid: Id = msg0(app, c"bundleIdentifier");
+                if let Some(s) = cfstring_to_string(bid as *const c_void) {
+                    front_names.push_str(&s.to_ascii_lowercase());
+                    front_names.push(' ');
+                }
+                let lname: Id = msg0(app, c"localizedName");
+                if let Some(s) = cfstring_to_string(lname as *const c_void) {
+                    front_names.push_str(&s.to_ascii_lowercase());
+                }
+            }
+            let is_excluded = app_is_excluded_fullscreen(&front_names);
+
+            let mut front_fullscreen = false;
+            if front_pid > 0 {
+                let arr = CGWindowListCopyWindowInfo(1 | 16, 0);
+                if !arr.is_null() {
+                    let count = CFArrayGetCount(arr);
+                    for i in 0..count {
+                        let dict = CFArrayGetValueAtIndex(arr, i);
+                        if dict.is_null() {
+                            continue;
+                        }
+                        let pid_ref = CFDictionaryGetValue(dict, kCGWindowOwnerPID);
+                        let mut pid = 0i64;
+                        if pid_ref.is_null()
+                            || CFNumberGetValue(pid_ref, 4, &mut pid as *mut i64 as *mut c_void) == 0
+                            || pid as i32 != front_pid
+                        {
+                            continue;
+                        }
+                        let layer_ref = CFDictionaryGetValue(dict, kCGWindowLayer);
+                        let mut layer = 0i64;
+                        if !layer_ref.is_null()
+                            && CFNumberGetValue(layer_ref, 4, &mut layer as *mut i64 as *mut c_void) != 0
+                            && layer != 0
+                        {
+                            continue;
+                        }
+                        let b_ref = CFDictionaryGetValue(dict, kCGWindowBounds);
+                        let mut r = CGRect::default();
+                        if !b_ref.is_null()
+                            && CGRectMakeWithDictionaryRepresentation(b_ref, &mut r) != 0
+                            && r.size.width >= sw as f64 - 4.0
+                            && r.size.height >= sh as f64 - 44.0
+                        {
+                            front_fullscreen = true;
+                            break;
+                        }
+                    }
+                    CFRelease(arr);
+                }
+            }
+
+            let mut has_media_assertion = false;
+            let mut pwr_dict: *const c_void = std::ptr::null();
+            if IOPMCopyAssertionsByProcess(&mut pwr_dict) == 0 && !pwr_dict.is_null() {
+                let k_true_type = cf_str("AssertionTrueType");
+                let k_type = cf_str("AssertType");
+                let k_name = cf_str("AssertName");
+                let k_proc = cf_str("Process Name");
+                let k_behalf = cf_str("AssertionOnBehalfOfPID");
+                let n = (CFDictionaryGetCount(pwr_dict).clamp(0, 128)) as usize;
+                let mut keys: Vec<*const c_void> = vec![std::ptr::null(); n];
+                let mut vals: Vec<*const c_void> = vec![std::ptr::null(); n];
+                CFDictionaryGetKeysAndValues(pwr_dict, keys.as_mut_ptr(), vals.as_mut_ptr());
+                'outer: for idx in 0..n {
+                    let mut apid = 0i32;
+                    if !keys[idx].is_null() {
+                        let _ = CFNumberGetValue(keys[idx], 3, &mut apid as *mut i32 as *mut c_void);
+                    }
+                    let arr = vals[idx];
+                    if arr.is_null() {
+                        continue;
+                    }
+                    let m = CFArrayGetCount(arr);
+                    for j in 0..m {
+                        let item = CFArrayGetValueAtIndex(arr, j);
+                        if item.is_null() {
+                            continue;
+                        }
+                        let ty = cfstring_to_string(CFDictionaryGetValue(item, k_true_type))
+                            .or_else(|| cfstring_to_string(CFDictionaryGetValue(item, k_type)))
+                            .unwrap_or_default();
+                        if ty != "PreventUserIdleDisplaySleep" && ty != "NoDisplaySleepAssertion" {
+                            continue;
+                        }
+                        let aname = cfstring_to_string(CFDictionaryGetValue(item, k_name))
+                            .unwrap_or_default()
+                            .to_ascii_lowercase();
+                        // Electron IDEs (Antigravity/VS Code) hold an idle "Electron" display assertion without playing video
+                        if aname == "electron" {
+                            continue;
+                        }
+                        let pname = cfstring_to_string(CFDictionaryGetValue(item, k_proc))
+                            .unwrap_or_default()
+                            .to_ascii_lowercase();
+                        let mut behalf = 0i32;
+                        let bref = CFDictionaryGetValue(item, k_behalf);
+                        if !bref.is_null() {
+                            let _ = CFNumberGetValue(bref, 3, &mut behalf as *mut i32 as *mut c_void);
+                        }
+                        if title_indicates_video(&aname)
+                            || title_indicates_video(&pname)
+                            || ((apid == front_pid || behalf == front_pid) && !is_excluded && !app_is_excluded_fullscreen(&pname))
+                        {
+                            has_media_assertion = true;
+                            break 'outer;
+                        }
+                    }
+                }
+                CFRelease(k_true_type);
+                CFRelease(k_type);
+                CFRelease(k_name);
+                CFRelease(k_proc);
+                CFRelease(k_behalf);
+                CFRelease(pwr_dict);
+            }
+
+            let audio_running = audio_output_is_running();
+            has_media_assertion || (front_fullscreen && audio_running && !is_excluded)
+        }
+    }
+
+    fn update_media_retreat(&mut self, now_ms: f64) {
+        let external_desktop = !self.paused && !self.inside_studio && !self.menu_open && !self.screenshot_ui_active;
+        let (s_rect, top_x, top_y, _, _) =
+            Self::active_screen_info(self.last_poll_pos.0, self.last_poll_pos.1);
+        let sw = s_rect.size.width as f32;
+        let sh = s_rect.size.height as f32;
+
+        let (player_cursor_hidden, media_active) = if external_desktop {
+            let seed = unsafe { cgs_current_cursor_seed() };
+            if seed != self.last_cursor_seed || self.last_cursor_seed == 0 {
+                self.last_cursor_seed = seed;
+                self.cached_cursor_blank = unsafe { is_system_cursor_blank() };
+            }
+            let sls_hidden = unsafe { !self.cursor.hidden && !sls_cursor_is_visible() };
+            if (now_ms - self.last_media_probe_ms) >= 250.0 {
+                self.last_media_probe_ms = now_ms;
+                self.cached_media_playback = self.frontmost_video_playback(top_x, top_y, sw, sh);
+            }
+            (self.cached_cursor_blank || sls_hidden, self.cached_media_playback)
+        } else {
+            self.last_media_probe_ms = -1e9;
+            self.cached_media_playback = false;
+            (false, false)
+        };
+
+        let btn_or_scroll = self.dot_pressed
+            || self.yarn_held
+            || (now_ms - self.last_scroll_ev_ms) < 120.0
+            || (now_ms - self.last_fallback_scroll_ms) < 120.0
+            || self.last_press_ms.iter().any(|&t| (now_ms - t) < 120.0);
+        let hid_idle = unsafe { CGEventSourceSecondsSinceLastEventType(1, 0xFFFF_FFFF) };
+        let hid_active = external_desktop && self.retreat_tracker.active && hid_idle >= 0.0 && hid_idle < 0.08 && !self.cached_cursor_blank;
+        let want_retreat = self.retreat_tracker.update(
+            self.last_poll_pos.0,
+            self.last_poll_pos.1,
+            btn_or_scroll || hid_active,
+            external_desktop,
+            player_cursor_hidden,
+            media_active,
+            now_ms,
+        );
+        self.controller.set_media_retreat(want_retreat, top_x, top_y, sw, sh);
+    }
+
     fn sync_cursor_visibility(&mut self, allow_show_panels: bool, now_ms: f64) {
-        let should_hide_overlay = self.paused || self.inside_studio || self.screenshot_ui_active;
+        let retreat_active = self.retreat_tracker.active;
+        let retreat_offscreen = retreat_active && self.controller.is_offscreen();
+        let should_hide_overlay =
+            self.paused || self.inside_studio || self.screenshot_ui_active || retreat_offscreen;
         let studio_play_dot = self.inside_studio && self.studio.wants_play_dot();
-        let hide_desktop_arrow = self.prefs.cursor_replace && !should_hide_overlay;
+        let hide_desktop_arrow =
+            (self.prefs.cursor_replace || retreat_active) && !self.paused && !self.inside_studio && !self.screenshot_ui_active;
         let hide_cursor = (hide_desktop_arrow || studio_play_dot) && !self.menu_open;
         let zone = self.cursor_zone();
         self.cursor.maintain_hidden(hide_cursor, zone, now_ms);
@@ -719,8 +914,12 @@ impl AppState {
 
     fn trigger_update_action(&mut self, interactive: bool) {
         match current_state() {
-            UpdateState::Available { url, .. } => open_url(&url),
-            UpdateState::Checking => {
+            UpdateState::Available { version, url } => {
+                self.manual_upd_pending = interactive;
+                crate::updater::install_update_async(version, url);
+                self.rebuild_menu();
+            }
+            UpdateState::Checking | UpdateState::Downloading { .. } | UpdateState::Installing { .. } => {
                 if interactive {
                     self.manual_upd_pending = true;
                 }
@@ -933,6 +1132,16 @@ impl AppState {
                 );
             }
         }
+        if crate::updater::restart_requested() {
+            self.paused = true;
+            let now = unsafe { CACurrentMediaTime() * 1000.0 };
+            self.sync_cursor_visibility(false, now);
+            unsafe {
+                let app: Id = msg0(cls(c"NSApplication"), c"sharedApplication");
+                let _: () = msg1(app, c"terminate:", NIL);
+            }
+            return;
+        }
         self.apply_studio_commands();
         self.poll_pointer_and_buttons(now_ms);
 
@@ -1052,14 +1261,15 @@ impl AppState {
                                 let _: () = msg1(
                                     alert,
                                     c"setInformativeText:",
-                                    ns_string(&format!("Version v{version} is ready (current: v{APP_VERSION}).")),
+                                    ns_string(&format!("Version v{version} is ready (current: v{APP_VERSION}).\n\nInstall and relaunch automatically inside the app?")),
                                 );
-                                let _: Id = msg1(alert, c"addButtonWithTitle:", ns_string("Download"));
+                                let _: Id = msg1(alert, c"addButtonWithTitle:", ns_string("Install & Restart"));
                                 let _: Id = msg1(alert, c"addButtonWithTitle:", ns_string("Later"));
                                 let resp: isize = msg0(alert, c"runModal");
                                 let _: () = msg0(alert, c"release");
                                 if resp == 1000 {
-                                    open_url(url);
+                                    crate::updater::install_update_async(version.clone(), url.clone());
+                                    self.rebuild_menu();
                                 }
                             }
                         }
@@ -1072,17 +1282,35 @@ impl AppState {
                         }
                         UpdateState::Failed(err) => {
                             self.manual_upd_pending = false;
-                            Self::show_update_alert(
-                                "Update Check Failed",
-                                &format!("Could not check for updates: {err}"),
-                            );
+                            unsafe {
+                                let app: Id = msg0(cls(c"NSApplication"), c"sharedApplication");
+                                let _: i8 = msg1(app, c"activateIgnoringOtherApps:", YES);
+                                let alert: Id = msg0(cls(c"NSAlert"), c"new");
+                                let _: () = msg1(alert, c"setMessageText:", ns_string("Update Issue"));
+                                let _: () = msg1(
+                                    alert,
+                                    c"setInformativeText:",
+                                    ns_string(&format!("Automatic update failed: {err}")),
+                                );
+                                let _: Id = msg1(alert, c"addButtonWithTitle:", ns_string("OK"));
+                                let _: Id = msg1(alert, c"addButtonWithTitle:", ns_string("Open Download Page"));
+                                let resp: isize = msg0(alert, c"runModal");
+                                let _: () = msg0(alert, c"release");
+                                if resp == 1001 {
+                                    open_url(crate::updater::WEBSITE_URL);
+                                }
+                            }
                         }
-                        UpdateState::Idle | UpdateState::Checking => {}
+                        UpdateState::Idle
+                        | UpdateState::Checking
+                        | UpdateState::Downloading { .. }
+                        | UpdateState::Installing { .. } => {}
                     }
                 }
             }
         }
 
+        self.update_media_retreat(now_ms);
         self.sync_cursor_visibility(false, now_ms);
 
         let studio_on_screen = self.studio.is_on_screen();
@@ -1122,6 +1350,18 @@ impl AppState {
             let out = self.controller.update(dt, Some(now_ms));
             desktop_state = out.state;
             desktop_away = out.away;
+
+            if out.offscreen {
+                if !studio_owns_audio {
+                    self.audio.update_loops(PetState::Idle, now_ms);
+                }
+                if self.dot_visible {
+                    self.dot_visible = false;
+                    unsafe {
+                        let _: () = msg1(self.dot_panel, c"orderOut:", NIL);
+                    }
+                }
+            } else {
 
             if let Some((prev, next)) = out.state_change {
                 self.audio.on_state_change(prev, next, now_ms);
@@ -1287,7 +1527,7 @@ impl AppState {
             );
             let dot_local_x = out.hotspot_x - ov_cg_x as f32;
             let dot_local_y = out.hotspot_y - ov_cg_y as f32;
-            let want_dot = self.prefs.cursor_replace && !self.menu_open;
+            let want_dot = self.prefs.cursor_replace && !self.menu_open && !self.retreat_tracker.active;
             let dot_in_ov = want_dot
                 && dot_local_x >= 12.0
                 && dot_local_x <= vp_sz - 12.0
@@ -1416,18 +1656,21 @@ impl AppState {
                     }
                 }
             }
+            }
         } else if !studio_owns_audio {
             self.audio.update_loops(PetState::Idle, now_ms);
         }
 
         self.sync_cursor_visibility(true, now_ms);
 
-        // Adaptive frame pacing: smooth 60 Hz active motion, 15 Hz settled Idle/Sit, 8 Hz Sleep
+        // Adaptive frame pacing: smooth 60 Hz active motion, 15 Hz settled Idle/Sit, 8 Hz Sleep/Offscreen
         let input_active = (now_ms - self.last_input_ms) < 500.0 || self.dot_pressed;
         let yarn_moving = self.yarn_held
             || (self.prefs.yarn && (self.yarn.vx.hypot(self.yarn.vz) > 4.0 || self.yarn.y > 0.5));
         let desktop_hz = if self.paused || self.inside_studio || self.screenshot_ui_active {
             8.0
+        } else if self.retreat_tracker.active {
+            if self.controller.is_offscreen() { 8.0 } else { self.max_fps }
         } else if input_active || desktop_away > 1.0 || self.ripples.is_some() || yarn_moving {
             self.max_fps
         } else {
@@ -1561,8 +1804,10 @@ impl AppState {
 
             let _: () = msg1(self.menu, c"addItem:", msg0::<Id>(cls(c"NSMenuItem"), c"separatorItem"));
             let upd_title = match current_state() {
-                UpdateState::Available { version, .. } => format!("Update Available: v{version}..."),
+                UpdateState::Available { version, .. } => format!("Install Update v{version}..."),
                 UpdateState::Checking => "Checking for Updates...".to_string(),
+                UpdateState::Downloading { version } => format!("Downloading v{version}..."),
+                UpdateState::Installing { version } => format!("Installing v{version}..."),
                 _ => format!("Check for Updates (v{APP_VERSION})..."),
             };
             add_item(self.menu, &upd_title, Some(c"onCheckUpdates:"), 0, false, "");
@@ -2354,6 +2599,11 @@ pub fn run_app() {
             max_fps,
             screenshot_ui_active: false,
             last_capture_check_ms: -1e9,
+            retreat_tracker: MediaRetreatTracker::new(),
+            last_media_probe_ms: -1e9,
+            cached_media_playback: false,
+            last_cursor_seed: 0,
+            cached_cursor_blank: false,
             last_upd_check_poll_ms: -1e9,
             last_upd_state: UpdateState::Idle,
             manual_upd_pending: false,

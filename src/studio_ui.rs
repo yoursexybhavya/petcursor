@@ -862,6 +862,8 @@ impl StudioUi {
             UpdateState::UpToDate(_) => 3,
             UpdateState::Idle => 4,
             UpdateState::Failed(_) => 5,
+            UpdateState::Downloading { .. } => 6,
+            UpdateState::Installing { .. } => 7,
         };
         mix(&mut h, upd_tag);
         if self.tab == StudioTab::Play {
@@ -974,6 +976,8 @@ impl StudioUi {
             match current_state() {
                 UpdateState::Available { .. } => paint_amber(buf, upd_r, "Update!", true),
                 UpdateState::Checking => paint_amber(buf, upd_r, "Check...", false),
+                UpdateState::Downloading { .. } => paint_amber(buf, upd_r, "Getting...", true),
+                UpdateState::Installing { .. } => paint_amber(buf, upd_r, "Restart...", true),
                 UpdateState::UpToDate(_) => paint_amber(buf, upd_r, &format!("v{APP_VERSION}"), false),
                 UpdateState::Idle | UpdateState::Failed(_) => paint_amber(buf, upd_r, "Update", false),
             }

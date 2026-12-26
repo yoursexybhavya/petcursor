@@ -24,6 +24,8 @@ fn main() {
         "Metal",
         "QuartzCore",
         "AudioToolbox",
+        "CoreAudio",
+        "IOKit",
     ] {
         println!("cargo:rustc-link-lib=framework={fw}");
     }

@@ -596,5 +596,84 @@ mod tests {
             crate::updater::parse_manifest(&same),
             crate::updater::UpdateState::UpToDate(crate::updater::APP_VERSION.to_string())
         );
+
+        let fake_app = std::path::Path::new("/Applications/Pet cursor.app/Contents/MacOS/pet-cursor-mac");
+        assert_eq!(
+            crate::updater::macos_bundle_from_exe(fake_app),
+            Some(std::path::PathBuf::from("/Applications/Pet cursor.app"))
+        );
+        let raw_bin = std::path::Path::new("/usr/local/bin/pet-cursor");
+        assert_eq!(crate::updater::macos_bundle_from_exe(raw_bin), None);
+
+        let tmp = std::env::temp_dir().join(format!("petcursor-test-find-{}", std::process::id()));
+        let nested = tmp.join("sub");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("Pet cursor.exe"), b"MZ").unwrap();
+        assert_eq!(
+            crate::updater::find_entry_named(&tmp, "Pet cursor.exe", ".exe", false),
+            Some(nested.join("Pet cursor.exe"))
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn media_retreat_walks_off_nearest_edge_and_trots_back_on_resume() {
+        let mut ctrl = PetController::new(CoatId::BlackCat, 1200.0, 500.0, 1.0, false);
+        ctrl.update(0.016, Some(0.0));
+        // Closer to right edge (1440) than left edge (0): should walk off the right side
+        ctrl.set_media_retreat(true, 0.0, 0.0, 1440.0, 900.0);
+        assert!(ctrl.is_retreating());
+        let mut t = 16.0;
+        let mut offscreen_seen = false;
+        let mut last_x = 0.0;
+        for _ in 0..220 {
+            let out = ctrl.update(1.0 / 60.0, Some(t));
+            t += 16.666;
+            last_x = out.x;
+            if out.offscreen {
+                offscreen_seen = true;
+                break;
+            }
+        }
+        assert!(offscreen_seen, "pet should walk offscreen (last_x={last_x})");
+        assert!(last_x > 1440.0 + 100.0, "expected exit off right edge, got {last_x}");
+
+        // Clear retreat with cursor near left side -> should re-enter from left edge and reach cursor
+        ctrl.pointer_move(220.0, 420.0, t);
+        ctrl.set_media_retreat(false, 0.0, 0.0, 1440.0, 900.0);
+        assert!(!ctrl.is_retreating());
+        let first = ctrl.update(1.0 / 60.0, Some(t + 16.666));
+        assert!(!first.offscreen);
+        assert!(first.x < 100.0, "re-entry should start from nearest (left) edge, got {}", first.x);
+        let mut end = first;
+        for i in 1..90 {
+            end = ctrl.update(1.0 / 60.0, Some(t + 16.666 * (i + 1) as f64));
+        }
+        assert!(end.away < 35.0, "pet should trot back onto pointer (away={})", end.away);
+    }
+
+    #[test]
+    fn media_retreat_tracker_debounces_cursor_hide_and_wakes_on_real_move() {
+        let mut tr = crate::controller::MediaRetreatTracker::new();
+        // Normal idle on non-video desktop never retreats
+        assert!(!tr.update(500.0, 500.0, false, true, false, false, 0.0));
+        assert!(!tr.update(500.0, 500.0, false, true, false, false, 10_000.0));
+
+        // Cursor hidden by video player wakes after short 300ms debounce
+        assert!(!tr.update(500.0, 500.0, false, true, true, false, 10_100.0));
+        assert!(tr.update(500.0, 500.0, false, true, true, false, 10_500.0));
+
+        // 1px sensor jitter does not cancel retreat
+        assert!(tr.update(501.0, 500.5, false, true, true, false, 10_700.0));
+
+        // Intentional pointer movement immediately cancels retreat with 1.4s grace cooldown
+        assert!(!tr.update(515.0, 500.0, false, true, true, false, 11_000.0));
+        assert!(!tr.update(515.0, 500.0, false, true, true, false, 11_600.0));
+        // After grace cooldown expires and cursor hides again, retreats again cleanly
+        assert!(tr.update(515.0, 500.0, false, true, true, false, 13_000.0));
+
+        assert!(crate::controller::title_indicates_video("Rick Astley - YouTube - Google Chrome".to_ascii_lowercase().as_str()));
+        assert!(!crate::controller::title_indicates_video("main.rs - Visual Studio Code"));
+        assert!(crate::controller::app_is_excluded_fullscreen("antigravity"));
     }
 }

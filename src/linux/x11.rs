@@ -77,6 +77,9 @@ pub struct DisplayConn {
     utf8_string: Xid,
     net_wm_name: Xid,
     net_wm_icon: Xid,
+    net_active_window: Xid,
+    net_wm_state: Xid,
+    net_wm_state_fullscreen: Xid,
     cursor_hidden: bool,
     events: VecDeque<XEvent>,
 }
@@ -309,6 +312,9 @@ impl DisplayConn {
             utf8_string: 0,
             net_wm_name: 0,
             net_wm_icon: 0,
+            net_active_window: 0,
+            net_wm_state: 0,
+            net_wm_state_fullscreen: 0,
             cursor_hidden: false,
             events: VecDeque::new(),
         };
@@ -325,6 +331,9 @@ impl DisplayConn {
         conn.utf8_string = conn.intern_atom("UTF8_STRING", false)?;
         conn.net_wm_name = conn.intern_atom("_NET_WM_NAME", false)?;
         conn.net_wm_icon = conn.intern_atom("_NET_WM_ICON", false)?;
+        conn.net_active_window = conn.intern_atom("_NET_ACTIVE_WINDOW", false)?;
+        conn.net_wm_state = conn.intern_atom("_NET_WM_STATE", false)?;
+        conn.net_wm_state_fullscreen = conn.intern_atom("_NET_WM_STATE_FULLSCREEN", false)?;
 
         conn.shape_opcode = conn.query_extension("SHAPE")?;
         if let Some(xf) = conn.query_extension("XFIXES")? {
@@ -854,6 +863,104 @@ impl DisplayConn {
         push_u32(&mut b, self.xdnd_selection);
         let Ok(seq) = self.send(&b) else { return false };
         self.wait_reply(seq).map_or(false, |r| get_u32(&r, 8) != 0)
+    }
+
+    pub fn get_property(&mut self, win: Xid, prop: Xid, max_words: u32) -> io::Result<(Xid, u8, Vec<u8>)> {
+        let mut b = Vec::with_capacity(24);
+        b.push(20); // GetProperty
+        b.push(0);
+        push_u16(&mut b, 6);
+        push_u32(&mut b, win);
+        push_u32(&mut b, prop);
+        push_u32(&mut b, 0); // AnyPropertyType
+        push_u32(&mut b, 0);
+        push_u32(&mut b, max_words);
+        let seq = self.send(&b)?;
+        let r = self.wait_reply(seq)?;
+        let format = r[1];
+        let ty = get_u32(&r, 8);
+        let nitems = get_u32(&r, 16) as usize;
+        let byte_len = match format {
+            8 => nitems,
+            16 => nitems * 2,
+            32 => nitems * 4,
+            _ => 0,
+        };
+        let end = (32 + byte_len).min(r.len());
+        Ok((ty, format, r[32..end].to_vec()))
+    }
+
+    pub fn get_geometry(&mut self, win: Xid) -> io::Result<(i16, i16, u16, u16)> {
+        let mut b = Vec::with_capacity(8);
+        b.push(14); // GetGeometry
+        b.push(0);
+        push_u16(&mut b, 2);
+        push_u32(&mut b, win);
+        let seq = self.send(&b)?;
+        let r = self.wait_reply(seq)?;
+        Ok((get_i16(&r, 12), get_i16(&r, 14), get_u16(&r, 16), get_u16(&r, 18)))
+    }
+
+    pub fn xfixes_cursor_is_blank(&mut self) -> bool {
+        let Some(op) = self.xfixes_opcode else {
+            return false;
+        };
+        let mut b = Vec::with_capacity(4);
+        b.push(op);
+        b.push(4); // XFixesGetCursorImage
+        push_u16(&mut b, 1);
+        let Ok(seq) = self.send(&b) else { return false };
+        let Ok(r) = self.wait_reply(seq) else { return false };
+        if r.len() < 32 {
+            return false;
+        }
+        let w = get_u16(&r, 12) as usize;
+        let h = get_u16(&r, 14) as usize;
+        if w == 0 || h == 0 || r.len() < 32 + w * h * 4 {
+            return false;
+        }
+        !r[32..32 + w * h * 4]
+            .chunks_exact(4)
+            .any(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]) >> 24 > 6)
+    }
+
+    pub fn active_window_fullscreen_and_title(&mut self, studio_win: Xid) -> (bool, String) {
+        let Ok((_, fmt, data)) = self.get_property(self.root, self.net_active_window, 1) else {
+            return (false, String::new());
+        };
+        if fmt != 32 || data.len() < 4 {
+            return (false, String::new());
+        }
+        let active = get_u32(&data, 0);
+        if active == 0 || active == studio_win {
+            return (false, String::new());
+        }
+        let mut is_fs = false;
+        if let Ok((_, sfmt, sdata)) = self.get_property(active, self.net_wm_state, 16) {
+            if sfmt == 32 {
+                for ch in sdata.chunks_exact(4) {
+                    if get_u32(ch, 0) == self.net_wm_state_fullscreen {
+                        is_fs = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if !is_fs {
+            if let Ok((_, _, w, h)) = self.get_geometry(active) {
+                if w >= self.screen_w.saturating_sub(4) && h >= self.screen_h.saturating_sub(40) {
+                    is_fs = true;
+                }
+            }
+        }
+        let title = self
+            .get_property(active, self.net_wm_name, 128)
+            .ok()
+            .filter(|(_, f, d)| *f == 8 && !d.is_empty())
+            .or_else(|| self.get_property(active, 39, 128).ok())
+            .map(|(_, _, d)| String::from_utf8_lossy(&d).to_ascii_lowercase())
+            .unwrap_or_default();
+        (is_fs, title)
     }
 
     pub fn destroy_window(&mut self, win: Xid) {

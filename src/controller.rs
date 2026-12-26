@@ -99,6 +99,171 @@ pub struct ControllerOutput {
     pub state_change: Option<(PetState, PetState)>,
     pub hit: Option<HitEvent>,
     pub meow_event: Option<f32>,
+    pub offscreen: bool,
+}
+
+#[derive(Copy, Clone, Debug)]
+struct MediaRetreat {
+    end_x: f32,
+    end_z: f32,
+    lure_x: f32,
+    lure_z: f32,
+    sx: f32,
+    sy: f32,
+    sw: f32,
+    sh: f32,
+    side_right: bool,
+    offscreen: bool,
+}
+
+#[derive(Copy, Clone, Debug, Default)]
+pub struct MediaRetreatTracker {
+    pub active: bool,
+    last_input_ms: f64,
+    anchor: (f32, f32),
+    have_ptr: bool,
+    wake_grace_until_ms: f64,
+    cursor_hidden_since_ms: Option<f64>,
+    media_idle_since_ms: Option<f64>,
+}
+
+impl MediaRetreatTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Shared cross-platform state machine matching OS cursor-hide and fullscreen video timing.
+    pub fn update(
+        &mut self,
+        ptr_x: f32,
+        ptr_y: f32,
+        button_or_scroll_active: bool,
+        external_desktop: bool,
+        player_cursor_hidden: bool,
+        media_playback_active: bool,
+        now_ms: f64,
+    ) -> bool {
+        if !self.have_ptr {
+            self.have_ptr = true;
+            self.anchor = (ptr_x, ptr_y);
+            self.last_input_ms = now_ms;
+        }
+        let moved = (ptr_x - self.anchor.0).hypot(ptr_y - self.anchor.1);
+        let wake_thresh = if self.active { 4.5 } else { 2.0 };
+        if moved >= wake_thresh || button_or_scroll_active {
+            self.anchor = (ptr_x, ptr_y);
+            self.last_input_ms = now_ms;
+            self.cursor_hidden_since_ms = None;
+            self.media_idle_since_ms = None;
+            if self.active {
+                self.active = false;
+                self.wake_grace_until_ms = now_ms + 1400.0;
+                return false;
+            }
+            self.wake_grace_until_ms = self.wake_grace_until_ms.max(now_ms + 300.0);
+        }
+
+        if !external_desktop {
+            self.active = false;
+            self.cursor_hidden_since_ms = None;
+            self.media_idle_since_ms = None;
+            return false;
+        }
+
+        if player_cursor_hidden {
+            self.cursor_hidden_since_ms.get_or_insert(now_ms);
+        } else {
+            self.cursor_hidden_since_ms = None;
+        }
+        if media_playback_active {
+            self.media_idle_since_ms.get_or_insert(now_ms);
+        } else {
+            self.media_idle_since_ms = None;
+        }
+
+        if self.active {
+            if !player_cursor_hidden && !media_playback_active {
+                self.active = false;
+            }
+            return self.active;
+        }
+
+        if now_ms >= self.wake_grace_until_ms {
+            let idle_ms = (now_ms - self.last_input_ms).max(0.0);
+            let hidden_ready = self.cursor_hidden_since_ms.is_some_and(|t| now_ms - t >= 250.0) && idle_ms >= 300.0;
+            let media_ready = self.media_idle_since_ms.is_some() && idle_ms >= 2100.0;
+            if hidden_ready || media_ready {
+                self.active = true;
+                self.anchor = (ptr_x, ptr_y);
+            }
+        }
+        self.active
+    }
+}
+
+pub fn title_indicates_video(lower: &str) -> bool {
+    const KEYS: &[&str] = &[
+        "youtube",
+        "netflix",
+        "prime video",
+        "hotstar",
+        "twitch",
+        "disney+",
+        "crunchyroll",
+        "hulu",
+        "apple tv",
+        "quicktime",
+        "vlc",
+        "mpv",
+        "iina",
+        "potplayer",
+        "mpc-hc",
+        "mpc-be",
+        "kmplayer",
+        "celluloid",
+        "totem",
+        "smplayer",
+        "kodi",
+        "plex",
+        "stremio",
+        "media player",
+        "movies & tv",
+        "films & tv",
+        "vimeo",
+        "bilibili",
+        "video wake lock",
+        "media playback",
+        "playing movie",
+    ];
+    KEYS.iter().any(|k| lower.contains(k))
+}
+
+pub fn app_is_excluded_fullscreen(lower: &str) -> bool {
+    const EXCLUDED: &[&str] = &[
+        "visual studio code",
+        "code.exe",
+        "com.microsoft.vscode",
+        "antigravity",
+        "xcode",
+        "intellij",
+        "pycharm",
+        "webstorm",
+        "rustrover",
+        "clion",
+        "android studio",
+        "terminal",
+        "iterm",
+        "windowsterminal",
+        "powershell",
+        "cmd.exe",
+        "alacritty",
+        "wezterm",
+        "kitty",
+        "finder",
+        "explorer.exe",
+        "pet cursor",
+    ];
+    EXCLUDED.iter().any(|k| lower.contains(k))
 }
 
 const HEADING_DEFAULT: f32 = -PI * 0.25;
@@ -618,6 +783,7 @@ pub struct PetController {
     sec_w: f32,
 
     feet: [FootState; 4],
+    retreat: Option<MediaRetreat>,
     pub last_state: PetState,
     pub last_output: Option<ControllerOutput>,
     pending_meow_ev: Option<f32>,
@@ -733,6 +899,7 @@ impl PetController {
             sec_ey: 0.0,
             sec_w: 1.0,
             feet: [FootState::default(); 4],
+            retreat: None,
             last_state: PetState::Idle,
             last_output: None,
             pending_meow_ev: None,
@@ -891,6 +1058,128 @@ impl PetController {
         self.dash = Some((0.0, clamp(dist / DASH_TIME, 500.0, 9000.0)));
     }
 
+    pub fn is_retreating(&self) -> bool {
+        self.retreat.is_some()
+    }
+
+    pub fn is_offscreen(&self) -> bool {
+        self.retreat.is_some_and(|r| r.offscreen)
+    }
+
+    /// Walk the pet smoothly off the nearest horizontal screen edge while media/video hides the cursor,
+    /// and trot back from the nearest edge to the cursor as soon as the user interacts again.
+    pub fn set_media_retreat(&mut self, active: bool, sx: f32, sy: f32, sw: f32, sh: f32) {
+        if active {
+            let sw = sw.max(320.0);
+            let sh = sh.max(240.0);
+            let pad = 165.0 * self.scale + self.reach * self.scale;
+            if let Some(mut rt) = self.retreat {
+                rt.sx = sx;
+                rt.sy = sy;
+                rt.sw = sw;
+                rt.sh = sh;
+                rt.end_x = self.wx(if rt.side_right { sx + sw + pad } else { sx - pad });
+                self.retreat = Some(rt);
+                return;
+            }
+            let pet_sx = self.px(self.tx);
+            let pet_sy = self.py(self.tz);
+            let side_right = (sx + sw - pet_sx) < (pet_sx - sx);
+            let target_sx = if side_right { sx + sw + pad } else { sx - pad };
+            let lo_y = (sy + 75.0 * self.scale).min(sy + sh * 0.5);
+            let hi_y = (sy + sh - 75.0 * self.scale).max(sy + sh * 0.5);
+            let target_sy = clamp(pet_sy, lo_y, hi_y);
+            let end_x = self.wx(target_sx);
+            let end_z = self.wz(target_sy);
+            let dx = end_x - self.tx;
+            let dz = end_z - self.tz;
+            let d = dx.hypot(dz);
+            let (ux, uz) = if d > 1e-3 {
+                (dx / d, dz / d)
+            } else {
+                (if side_right { 1.0 } else { -1.0 }, 0.0)
+            };
+            let lure_x = self.tx + ux * (self.reach * 1.15);
+            let lure_z = self.tz + uz * (self.reach * 1.15);
+            self.pending_rest = None;
+            self.swat = None;
+            self.swat_queue.clear();
+            self.dash = None;
+            self.dash_swat_queue = None;
+            self.turn_to = None;
+            self.stretch = None;
+            self.loading_until = 0.0;
+            self.roll.until = -1e9;
+            self.roll.demo = -1e9;
+            self.still_time = 0.0;
+            if matches!(
+                self.clip.name,
+                ClipId::Sit | ClipId::LieDown | ClipId::Sleep | ClipId::Loading | ClipId::Roll | ClipId::Purr360
+            ) {
+                self.wake_up(true);
+            }
+            let offscreen = if side_right {
+                pet_sx >= sx + sw + 135.0 * self.scale
+            } else {
+                pet_sx <= sx - 135.0 * self.scale
+            };
+            self.retreat = Some(MediaRetreat {
+                end_x,
+                end_z,
+                lure_x,
+                lure_z,
+                sx,
+                sy,
+                sw,
+                sh,
+                side_right,
+                offscreen,
+            });
+        } else {
+            let Some(rt) = self.retreat.take() else {
+                return;
+            };
+            self.still_time = 0.0;
+            self.still_x = self.ptr_x;
+            self.still_y = self.ptr_y;
+            self.still_slop = 0.0;
+            if rt.offscreen {
+                let sw = sw.max(rt.sw).max(320.0);
+                let sh = sh.max(rt.sh).max(240.0);
+                let enter_right = (sx + sw - self.ptr_x) < (self.ptr_x - sx);
+                let entry_sx = if enter_right {
+                    sx + sw + 120.0 * self.scale
+                } else {
+                    sx - 120.0 * self.scale
+                };
+                let lo_y = (sy + 75.0 * self.scale).min(sy + sh * 0.5);
+                let hi_y = (sy + sh - 75.0 * self.scale).max(sy + sh * 0.5);
+                let entry_sy = clamp(self.ptr_y, lo_y, hi_y);
+                let ex = self.wx(entry_sx);
+                let ez = self.wz(entry_sy);
+                self.tx = ex;
+                self.tz = ez;
+                self.cx = ex;
+                self.cz = ez;
+                let dx = self.wx(self.ptr_x) - self.tx;
+                let dz = self.wz(self.ptr_y) - self.tz;
+                if dx.hypot(dz) > 1.0 {
+                    self.yaw = dx.atan2(dz);
+                    self.goal_yaw = self.yaw;
+                    self.yaw_vel = 0.0;
+                }
+                for f in &mut self.feet {
+                    f.init = false;
+                }
+            }
+            self.wake_up(true);
+            let dist = (self.wx(self.ptr_x) - self.tx).hypot(self.wz(self.ptr_y) - self.tz);
+            if dist > self.reach + 24.0 {
+                self.start_dash();
+            }
+        }
+    }
+
     pub fn pointer_move(&mut self, x: f32, y: f32, now_ms: f64) {
         if !x.is_finite() || !y.is_finite() {
             return;
@@ -908,19 +1197,24 @@ impl PetController {
         self.ptr_y = ny;
         self.ptr_t = Some(t);
         self.ptr_seen = true;
-        if jumped {
-            self.start_dash();
+        if self.retreat.is_none() {
+            if jumped {
+                self.start_dash();
+                self.shake.reset();
+                self.hist.clear();
+            }
+            self.hist.push_back((nx, ny, t));
+            if self.hist.len() > 400 {
+                for _ in 0..200 {
+                    self.hist.pop_front();
+                }
+            }
+            if !jumped && self.shake.add(nx, ny, t) {
+                self.check_shake(t);
+            }
+        } else {
             self.shake.reset();
             self.hist.clear();
-        }
-        self.hist.push_back((nx, ny, t));
-        if self.hist.len() > 400 {
-            for _ in 0..200 {
-                self.hist.pop_front();
-            }
-        }
-        if !jumped && self.shake.add(nx, ny, t) {
-            self.check_shake(t);
         }
     }
 
@@ -1584,8 +1878,8 @@ impl PetController {
             }
             ClipId::Sit | ClipId::LieDown | ClipId::Sleep => {
                 self.clip.t += dt / dur;
-                if moved || (self.is_loading() && self.swat.is_none()) {
-                    let fast = moved_px > RUN_WAKE_PX || v_px > 260.0 || self.is_loading();
+                if moved || self.retreat.is_some() || (self.is_loading() && self.swat.is_none()) {
+                    let fast = moved_px > RUN_WAKE_PX || v_px > 260.0 || self.is_loading() || self.retreat.is_some();
                     self.wake_up(fast);
                 } else if self.clip.name == ClipId::LieDown && self.clip.t >= 1.0 {
                     self.switch_clip(ClipId::Sleep, 0.05, 0.0);
@@ -1652,6 +1946,9 @@ impl PetController {
         if self.swat.is_some() || self.dash.is_some() {
             self.still_time = self.still_time.min(0.05);
         }
+        if self.retreat.is_some() {
+            self.still_time = 0.0;
+        }
 
         let loading_now = self.is_loading();
         if let Some(st) = self.stretch.as_mut() {
@@ -1662,12 +1959,30 @@ impl PetController {
         let nz = self.wz(self.ptr_y + off_y);
         let hvx = vx_px / self.scale;
         let hvz = vy_px / (self.scale * SIN_E);
-        let (ax, az) = if self.clip.name == ClipId::Purr360 {
-            (self.clip.hx, self.clip.hz)
+        let (ax, az, hvx, hvz) = if let Some(mut rt) = self.retreat {
+            if self.clip.name == ClipId::Idle && self.turn_to.is_none() {
+                let dx = rt.end_x - rt.lure_x;
+                let dz = rt.end_z - rt.lure_z;
+                let rem = dx.hypot(dz);
+                let step = (340.0 * dt).min(rem);
+                if rem > 1e-4 {
+                    rt.lure_x += dx / rem * step;
+                    rt.lure_z += dz / rem * step;
+                }
+            }
+            let pet_sx = self.px(self.tx);
+            rt.offscreen = if rt.side_right {
+                pet_sx >= rt.sx + rt.sw + 135.0 * self.scale
+            } else {
+                pet_sx <= rt.sx - 135.0 * self.scale
+            };
+            self.retreat = Some(rt);
+            (rt.lure_x, rt.lure_z, 0.0, 0.0)
+        } else if self.clip.name == ClipId::Purr360 {
+            (self.clip.hx, self.clip.hz, 0.0, 0.0)
         } else {
-            (nx, nz)
+            (nx, nz, hvx, hvz)
         };
-        let (hvx, hvz) = if self.clip.name == ClipId::Purr360 { (0.0, 0.0) } else { (hvx, hvz) };
 
         if self.pending_rest.is_some() && (moved || self.clip.name != ClipId::Idle) {
             self.pending_rest = None;
@@ -2055,7 +2370,9 @@ impl PetController {
         pose.spinner_phase = frac(0.75 + self.spin_phase);
 
         // Secondary inertia & eye gaze
-        self.apply_secondary(&mut pose, dt, hvx, hvz, nx, nz);
+        let gaze_x = if self.retreat.is_some() { ax } else { nx };
+        let gaze_z = if self.retreat.is_some() { az } else { nz };
+        self.apply_secondary(&mut pose, dt, hvx, hvz, gaze_x, gaze_z);
 
         self.wake_hop = (self.wake_hop - dt / 0.3).max(0.0);
         let turn_hop = if self.reduced_motion {
@@ -2132,6 +2449,7 @@ impl PetController {
             state_change,
             hit,
             meow_event: self.pending_meow_ev.take(),
+            offscreen: self.retreat.is_some_and(|r| r.offscreen),
         };
         self.last_output = Some(out.clone());
         out

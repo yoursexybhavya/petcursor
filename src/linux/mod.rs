@@ -2,12 +2,15 @@
 
 use crate::audio::AudioEngine;
 use crate::clips::{eval_clip, ClipId};
-use crate::controller::{PetController, PetState, SwatSide};
+use crate::controller::{
+    app_is_excluded_fullscreen, title_indicates_video, MediaRetreatTracker, PetController,
+    PetState, SwatSide,
+};
 use crate::pose::CoatId;
 use crate::raster::{dot_tight_rect, pet_tight_rect, render_scene_bgra, yarn_tight_rect, GpuDotUniforms};
 use crate::rig::{pack_gpu_frame_opts, GpuFrame};
 use crate::studio_ui::{StudioCommand, StudioUi};
-use crate::updater::{check_for_updates_async, current_state, open_url, UpdateState};
+use crate::updater::{check_for_updates_async, current_state, UpdateState};
 use crate::yarn::YarnBall;
 use std::env;
 use std::fs::{self, File, OpenOptions};
@@ -231,6 +234,11 @@ pub fn run_app() {
     let mut prev_ov_rect = [0usize; 4];
     let mut prev_yarn_rect = [0usize; 4];
     let mut studio_dirty = true;
+    let mut retreat_tracker = MediaRetreatTracker::new();
+    let mut last_media_probe_ms = -1e9f64;
+    let mut cached_cursor_blank = false;
+    let mut cached_media_playback = false;
+    let mut had_raw_action = false;
 
     while !QUIT_REQ.load(Ordering::Relaxed) {
         if SHOW_STUDIO_REQ.swap(false, Ordering::SeqCst) {
@@ -319,6 +327,7 @@ pub fn run_app() {
                 }
                 XEvent::RawButtonPress { detail } => {
                     if !inside_studio && !paused {
+                        had_raw_action = true;
                         let px = gx as f32;
                         let py = gy as f32;
                         match detail {
@@ -376,12 +385,15 @@ pub fn run_app() {
                 }
             }
             if (pmask & 0x0200) != 0 && (last_mask & 0x0200) == 0 {
+                had_raw_action = true;
                 ctrl.press(SwatSide::Both, px, py, now_ms);
             }
             if (pmask & 0x0400) != 0 && (last_mask & 0x0400) == 0 {
+                had_raw_action = true;
                 ctrl.press(SwatSide::Right, px, py, now_ms);
             }
         }
+        let had_btn_change = (pmask & 0x0700) != 0 || (pmask & 0x0700) != (last_mask & 0x0700);
         last_mask = pmask;
 
         // Cross-app XdndSelection file-drag detection (wool carry effect)
@@ -428,7 +440,11 @@ pub fn run_app() {
                         prefs.save();
                     }
                     StudioCommand::CheckUpdates => match current_state() {
-                        UpdateState::Available { url, .. } => open_url(&url),
+                        UpdateState::Available { version, url } => {
+                            crate::updater::install_update_async(version, url);
+                            studio_dirty = true;
+                        }
+                        UpdateState::Downloading { .. } | UpdateState::Installing { .. } | UpdateState::Checking => {}
                         _ => {
                             check_for_updates_async();
                             studio_dirty = true;
@@ -443,11 +459,38 @@ pub fn run_app() {
             }
         }
 
+        let external_desktop = !paused && !inside_studio;
+        if external_desktop {
+            if (now_ms - last_media_probe_ms) >= 220.0 {
+                last_media_probe_ms = now_ms;
+                cached_cursor_blank = dpy.xfixes_cursor_is_blank();
+                let (is_fs, title) = dpy.active_window_fullscreen_and_title(st_win);
+                let excluded = app_is_excluded_fullscreen(&title);
+                cached_media_playback =
+                    !excluded && (title_indicates_video(&title) || (is_fs && !title.is_empty()));
+            }
+        } else {
+            last_media_probe_ms = -1e9;
+            cached_cursor_blank = false;
+            cached_media_playback = false;
+        }
+        let want_retreat = retreat_tracker.update(
+            gx as f32,
+            gy as f32,
+            had_raw_action || had_btn_change || yarn_held,
+            external_desktop,
+            cached_cursor_blank,
+            cached_media_playback,
+            now_ms,
+        );
+        had_raw_action = false;
+        ctrl.set_media_retreat(want_retreat, 0.0, 0.0, dpy.screen_w.max(800) as f32, dpy.screen_h.max(600) as f32);
+
         let show_desktop = !paused && !inside_studio;
         let hide_cursor = if inside_studio {
             studio.wants_hidden_os_cursor()
         } else {
-            show_desktop && prefs.cursor_replace
+            show_desktop && (prefs.cursor_replace || retreat_tracker.active)
         };
         let _ = dpy.set_cursor_hidden(hide_cursor);
 
@@ -476,6 +519,21 @@ pub fn run_app() {
             }
             let ripple_info = ripples.map(|r| (r.0, r.1, r.2 / 0.5, r.3));
 
+            if out.offscreen {
+                audio.update_loops(PetState::Idle, now_ms);
+                if ov_mapped {
+                    let _ = dpy.unmap_window(ov_win);
+                    ov_mapped = false;
+                }
+                if yarn_mapped {
+                    let _ = dpy.unmap_window(yarn_win);
+                    yarn_mapped = false;
+                }
+                if dot_mapped {
+                    let _ = dpy.unmap_window(dot_win);
+                    dot_mapped = false;
+                }
+            } else {
             if prefs.yarn {
                 yarn.interact_with_pet(&out, &mut prev_cat_pos, yarn_held, dt);
                 let (ycx, ycy) = yarn.center_2d();
@@ -515,6 +573,7 @@ pub fn run_app() {
             let dlx = out.hotspot_x - ox as f32;
             let dly = out.hotspot_y - oy as f32;
             let dot_inside = prefs.cursor_replace
+                && !retreat_tracker.active
                 && dlx >= 10.0
                 && dlx <= OVERLAY_SZ as f32 - 10.0
                 && dly >= 10.0
@@ -565,7 +624,7 @@ pub fn run_app() {
             let _ = dpy.configure_pos_above(ov_win, ox, oy, true);
             let _ = dpy.put_image_subrect_bgra(ov_win, ov_gc, ov_depth, OVERLAY_SZ, OVERLAY_SZ, ux0, uy0, ux1.saturating_sub(ux0), uy1.saturating_sub(uy0), &ov_buf);
 
-            if prefs.cursor_replace && !dot_inside {
+            if prefs.cursor_replace && !retreat_tracker.active && !dot_inside {
                 let d_out = GpuDotUniforms {
                     geom: [DOT_SZ as f32 * 0.5, DOT_SZ as f32 * 0.5, 4.4, 2.5],
                     opts: [1.0, if lbtn_now { 0.84 } else { 1.0 }, 0.18, 0.0],
@@ -583,6 +642,7 @@ pub fn run_app() {
                 let _ = dpy.unmap_window(dot_win);
                 dot_mapped = false;
             }
+            }
         } else {
             if ov_mapped {
                 let _ = dpy.unmap_window(ov_win);
@@ -598,11 +658,18 @@ pub fn run_app() {
             }
         }
 
+        if crate::updater::restart_requested() {
+            break;
+        }
         let target_ms = if show_desktop {
-            match ctrl.last_state {
-                PetState::Sleep => 80,
-                PetState::Idle | PetState::Sit => 33,
-                _ => 16,
+            if retreat_tracker.active {
+                if ctrl.is_offscreen() { 80 } else { 16 }
+            } else {
+                match ctrl.last_state {
+                    PetState::Sleep => 80,
+                    PetState::Idle | PetState::Sit => 33,
+                    _ => 16,
+                }
             }
         } else if studio_visible {
             let hz = studio.desired_hz(now_ms);

@@ -142,15 +142,163 @@ extern "C" {
     pub fn CFEqual(cf1: CFTypeRef, cf2: CFTypeRef) -> u8;
     pub fn CFArrayGetCount(the_array: CFTypeRef) -> isize;
     pub fn CFArrayGetValueAtIndex(the_array: CFTypeRef, idx: isize) -> CFTypeRef;
+    pub fn CFDictionaryGetCount(the_dict: CFTypeRef) -> isize;
+    pub fn CFDictionaryGetKeysAndValues(the_dict: CFTypeRef, keys: *mut CFTypeRef, values: *mut CFTypeRef);
     pub fn CFDictionaryGetValue(the_dict: CFTypeRef, key: CFTypeRef) -> CFTypeRef;
     pub fn CFNumberGetValue(number: CFTypeRef, the_type: isize, value_ptr: *mut c_void) -> u8;
+    pub fn CFStringGetCString(
+        the_string: CFStringRef,
+        buffer: *mut c_char,
+        buffer_size: isize,
+        encoding: u32,
+    ) -> u8;
     pub fn CGRectMakeWithDictionaryRepresentation(dict: CFTypeRef, rect: *mut CGRect) -> u8;
     pub fn CGPathCreateWithEllipseInRect(rect: CGRect, transform: *const c_void) -> *const c_void;
     pub fn CGPathRelease(path: *const c_void);
+    pub fn CGEventSourceSecondsSinceLastEventType(state_id: u32, event_type: u32) -> f64;
+    pub fn CGImageGetWidth(image: *const c_void) -> usize;
+    pub fn CGImageGetHeight(image: *const c_void) -> usize;
+    pub fn CGColorSpaceCreateDeviceRGB() -> *const c_void;
+    pub fn CGColorSpaceRelease(space: *const c_void);
+    pub fn CGBitmapContextCreate(
+        data: *mut c_void,
+        width: usize,
+        height: usize,
+        bits_per_component: usize,
+        bytes_per_row: usize,
+        space: *const c_void,
+        bitmap_info: u32,
+    ) -> *mut c_void;
+    pub fn CGContextDrawImage(c: *mut c_void, rect: CGRect, image: *const c_void);
+    pub fn CGContextRelease(c: *mut c_void);
+
+    pub fn IOPMCopyAssertionsByProcess(assertions_by_process: *mut CFTypeRef) -> i32;
+    pub fn AudioObjectGetPropertyData(
+        object_id: u32,
+        address: *const AudioObjectPropertyAddress,
+        qualifier_data_size: u32,
+        qualifier_data: *const c_void,
+        io_data_size: *mut u32,
+        out_data: *mut c_void,
+    ) -> i32;
+    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
 
     pub fn MTLCreateSystemDefaultDevice() -> Id;
     pub fn CACurrentMediaTime() -> f64;
     pub static _NSConcreteGlobalBlock: *const c_void;
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct AudioObjectPropertyAddress {
+    pub m_selector: u32,
+    pub m_scope: u32,
+    pub m_element: u32,
+}
+
+pub unsafe fn cfstring_to_string(s: CFStringRef) -> Option<String> {
+    if s.is_null() {
+        return None;
+    }
+    let mut buf = [0 as c_char; 512];
+    if CFStringGetCString(s, buf.as_mut_ptr(), buf.len() as isize, 0x0800_0100) != 0 {
+        return Some(CStr::from_ptr(buf.as_ptr()).to_string_lossy().into_owned());
+    }
+    None
+}
+
+pub unsafe fn cgs_current_cursor_seed() -> u32 {
+    static FN_PTR: std::sync::OnceLock<Option<unsafe extern "C" fn() -> u32>> = std::sync::OnceLock::new();
+    let f = FN_PTR.get_or_init(|| {
+        let p = dlsym((-2isize) as *mut c_void, c"CGSCurrentCursorSeed".as_ptr());
+        if p.is_null() {
+            None
+        } else {
+            Some(std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> u32>(p))
+        }
+    });
+    f.map_or(0, |func| func())
+}
+
+pub unsafe fn sls_cursor_is_visible() -> bool {
+    static FN_PTR: std::sync::OnceLock<Option<unsafe extern "C" fn(u32) -> u8>> = std::sync::OnceLock::new();
+    let f = FN_PTR.get_or_init(|| {
+        let p = dlsym((-2isize) as *mut c_void, c"SLSCursorIsVisible".as_ptr());
+        if p.is_null() {
+            None
+        } else {
+            Some(std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u32) -> u8>(p))
+        }
+    });
+    f.map_or(true, |func| func(CGSMainConnectionID()) != 0)
+}
+
+/// Returns `true` when `[NSCursor currentSystemCursor]` is empty or has all-zero alpha (e.g. CSS `cursor: none`).
+pub unsafe fn is_system_cursor_blank() -> bool {
+    let cur: Id = msg0(cls(c"NSCursor"), c"currentSystemCursor");
+    if cur.is_null() {
+        return false;
+    }
+    let img: Id = msg0(cur, c"image");
+    if img.is_null() {
+        return true;
+    }
+    let sz: CGSize = msg0(img, c"size");
+    if sz.width < 1.0 || sz.height < 1.0 {
+        return true;
+    }
+    let reps: Id = msg0(img, c"representations");
+    let count: usize = msg0(reps, c"count");
+    if count == 0 {
+        return true;
+    }
+    let f_cg: unsafe extern "C" fn(Id, Sel, *mut CGRect, Id, Id) -> *const c_void =
+        std::mem::transmute(objc_msgSend as *const c_void);
+    let mut rect = CGRect::default();
+    let cg_img = f_cg(img, sel(c"CGImageForProposedRect:context:hints:"), &mut rect, NIL, NIL);
+    if cg_img.is_null() {
+        return true;
+    }
+    let w = CGImageGetWidth(cg_img).clamp(1, 32);
+    let h = CGImageGetHeight(cg_img).clamp(1, 32);
+    let mut rgba = [0u8; 32 * 32 * 4];
+    let cs = CGColorSpaceCreateDeviceRGB();
+    if cs.is_null() {
+        return false;
+    }
+    // kCGImageAlphaPremultipliedLast = 1
+    let ctx = CGBitmapContextCreate(rgba.as_mut_ptr().cast(), w, h, 8, w * 4, cs, 1);
+    CGColorSpaceRelease(cs);
+    if ctx.is_null() {
+        return false;
+    }
+    CGContextDrawImage(ctx, CGRect::new(0.0, 0.0, w as f64, h as f64), cg_img);
+    CGContextRelease(ctx);
+    !rgba[..w * h * 4].chunks_exact(4).any(|px| px[3] > 6)
+}
+
+pub unsafe fn audio_output_is_running() -> bool {
+    let mut dev_id = 0u32;
+    let mut sz = std::mem::size_of::<u32>() as u32;
+    let addr = AudioObjectPropertyAddress {
+        m_selector: 0x644f_7574, // kAudioHardwarePropertyDefaultOutputDevice
+        m_scope: 0x676c_6f62,    // kAudioObjectPropertyScopeGlobal
+        m_element: 0,
+    };
+    if AudioObjectGetPropertyData(1, &addr, 0, null_mut(), &mut sz, (&mut dev_id as *mut u32).cast()) != 0
+        || dev_id == 0
+    {
+        return false;
+    }
+    let mut running = 0u32;
+    let mut rsz = std::mem::size_of::<u32>() as u32;
+    let raddr = AudioObjectPropertyAddress {
+        m_selector: 0x676f_6e65, // kAudioDevicePropertyDeviceIsRunningSomewhere
+        m_scope: 0x676c_6f62,
+        m_element: 0,
+    };
+    AudioObjectGetPropertyData(dev_id, &raddr, 0, null_mut(), &mut rsz, (&mut running as *mut u32).cast()) == 0
+        && running != 0
 }
 
 #[repr(C)]

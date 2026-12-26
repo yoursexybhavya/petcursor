@@ -2044,6 +2044,12 @@ impl StudioWindow {
                 UpdateState::Checking => {
                     paint_amber_pill(self.update_btn, "Check...", 11.0, false, false, 16.0);
                 }
+                UpdateState::Downloading { .. } => {
+                    paint_amber_pill(self.update_btn, "Getting...", 11.0, true, true, 16.0);
+                }
+                UpdateState::Installing { .. } => {
+                    paint_amber_pill(self.update_btn, "Restart...", 11.0, true, true, 16.0);
+                }
                 UpdateState::UpToDate(_) => {
                     paint_amber_pill(self.update_btn, &format!("v{APP_VERSION}"), 11.0, false, false, 16.0);
                 }
