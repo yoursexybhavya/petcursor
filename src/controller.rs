@@ -132,7 +132,11 @@ const RUN_WAKE_PX: f32 = 26.0;
 const FAST_WAKE: f32 = 0.26;
 const COOLDOWN_S: f32 = 1.2;
 const QUIET_S: f32 = 0.35;
-const SCROLL_PX_PER_REV: f32 = 240.0;
+const ROLL_RATE: [f32; 2] = [1.15, 3.0];
+const ROLL_PX: [f32; 2] = [250.0, 4500.0];
+const ROLL_QUIET_MS: f64 = 160.0;
+const ROLL_FINISH: f32 = 3.3;
+const ROLL_UP: f32 = 0.9;
 
 #[derive(Copy, Clone, Debug)]
 struct Stroke {
@@ -497,11 +501,13 @@ struct MeowState {
 }
 
 struct RollState {
-    target_t: f32,
-    #[allow(dead_code)]
+    d: f32,
+    rate: f32,
     dir: f32,
     until: f64,
     demo: f64,
+    v: f32,
+    sum: f32,
 }
 
 struct Transition {
@@ -704,7 +710,7 @@ impl PetController {
             dash_swat_queue: None,
             meow: None,
             stretch: None,
-            roll: RollState { target_t: 0.0, dir: 1.0, until: -1e9, demo: -1e9 },
+            roll: RollState { d: 0.0, rate: 0.0, dir: 1.0, until: -1e9, demo: -1e9, v: 0.0, sum: 0.0 },
             trans: None,
             ch_cur: ch0,
             ch_prev: ch0,
@@ -859,7 +865,10 @@ impl PetController {
 
     fn switch_clip(&mut self, name: ClipId, trans_dur: f32, start_t: f32) {
         if self.clip.name == ClipId::Roll && name != ClipId::Roll {
-            self.roll.target_t = 0.0;
+            self.roll.d = 0.0;
+            self.roll.rate = 0.0;
+            self.roll.v = 0.0;
+            self.roll.sum = 0.0;
             self.roll.until = -1e9;
             self.roll.demo = -1e9;
         }
@@ -941,24 +950,20 @@ impl PetController {
     }
 
     pub fn scroll(&mut self, dx: f32, dy: f32, now_ms: f64) {
-        let d = if dy.abs() >= dx.abs() { dy } else { dx };
-        if d == 0.0 || !d.is_finite() {
+        let c = if dy.abs() >= dx.abs() { dy } else { dx };
+        if c == 0.0 || !c.is_finite() {
             return;
         }
-        let delta = clamp(d, -600.0, 600.0) / SCROLL_PX_PER_REV;
+        let clamped = clamp(c, -600.0, 600.0);
+        self.roll.d = clamp(self.roll.d + clamped, -1800.0, 1800.0);
+        self.roll.dir = c.signum();
         let t = if now_ms.is_finite() {
             now_ms.min(self.now_ms + 100.0)
         } else {
             self.now_ms
         };
-        if self.clip.name == ClipId::Roll || t < self.roll.until {
-            self.roll.target_t += delta;
-        } else {
-            self.roll.target_t = delta;
-        }
-        self.roll.dir = d.signum();
         self.roll.demo = -1e9;
-        self.roll.until = t + 180.0;
+        self.roll.until = t + ROLL_QUIET_MS;
     }
 
     pub fn press(&mut self, side: SwatSide, x: f32, y: f32, now_ms: f64) {
@@ -1183,7 +1188,8 @@ impl PetController {
             }
             ClipId::Roll => {
                 self.roll.dir = 1.0;
-                self.roll.target_t = 0.0;
+                self.roll.rate = 1800.0;
+                self.roll.d = 0.0;
                 self.roll.demo = self.now_ms + 1600.0;
                 self.roll.until = self.roll.demo;
                 mark_demo(self);
@@ -1493,6 +1499,14 @@ impl PetController {
             }
         }
 
+        let target_rate = if self.now_ms < self.roll.demo {
+            1800.0
+        } else {
+            self.roll.d.abs() / dt
+        };
+        self.roll.rate += (target_rate - self.roll.rate) * (1.0 - (-dt / 0.14).exp());
+        self.roll.d = 0.0;
+
         let rolling = self.now_ms < self.roll.until;
         if rolling
             && !matches!(self.clip.name, ClipId::Roll | ClipId::SpinFall)
@@ -1503,6 +1517,8 @@ impl PetController {
             self.turn_to = None;
             self.pending_rest = None;
             self.switch_clip(ClipId::Roll, 0.15, 0.0);
+            self.roll.v = 0.0;
+            self.roll.sum = 0.0;
             let roll_yaw = 65.0 * DEG * if self.yaw.sin() > 0.0 { 1.0 } else { -1.0 };
             if self.dash.is_none() && self.smooth_speed < WALK_ON {
                 self.turn_to = Some((roll_yaw, 260.0 / self.reach));
@@ -1583,10 +1599,8 @@ impl PetController {
             ClipId::Roll => {
                 self.still_time = 0.0;
                 if self.reduced_motion {
-                    self.clip.t = self.roll.target_t;
                     if !rolling && self.now_ms >= self.roll.demo {
                         self.roll.demo = -1e9;
-                        self.roll.target_t = 0.0;
                         self.switch_clip(ClipId::Idle, 0.26, 0.0);
                         self.gait = ClipId::Idle;
                         self.idle_phase = 0.0;
@@ -1594,23 +1608,26 @@ impl PetController {
                         self.still_y = self.ptr_y;
                         self.still_slop = 0.0;
                     }
-                } else if self.now_ms < self.roll.demo {
-                    self.clip.t += 1.8 * dt;
-                } else if self.roll.demo > -1e8 {
-                    self.roll.demo = -1e9;
-                    self.roll.target_t = 0.0;
-                    self.switch_clip(ClipId::Idle, 0.26, 0.0);
-                    self.gait = ClipId::Idle;
-                    self.idle_phase = 0.0;
-                    self.still_x = self.ptr_x;
-                    self.still_y = self.ptr_y;
-                    self.still_slop = 0.0;
                 } else {
-                    let diff = self.roll.target_t - self.clip.t;
-                    let step = clamp(diff * (1.0 - (-dt / 0.045).exp()), -4.5 * dt, 4.5 * dt);
-                    self.clip.t += step;
-                    if !rolling && diff.abs() < 0.015 {
-                        self.roll.target_t = 0.0;
+                    let active_roll = rolling || self.now_ms < self.roll.demo;
+                    let target_v = if active_roll {
+                        let spd_k = smoothstep(ROLL_PX[0], ROLL_PX[1], self.roll.rate);
+                        self.roll.dir * mix(ROLL_RATE[0], ROLL_RATE[1], spd_k)
+                    } else {
+                        let s = if self.roll.v != 0.0 { self.roll.v.signum() } else { self.roll.dir };
+                        s * self.roll.v.abs().max(ROLL_FINISH)
+                    };
+                    self.roll.v += (target_v - self.roll.v) * (1.0 - (-dt / 0.07).exp());
+                    let a0 = self.clip.t - ROLL_UP;
+                    self.clip.t += self.roll.v * dt;
+                    self.roll.sum += self.roll.v.abs() * dt;
+                    let a1 = self.clip.t - ROLL_UP;
+                    let crossed_up = a0.floor() != a1.floor();
+                    if !active_roll && crossed_up && self.roll.sum > 0.6 {
+                        self.clip.t = ROLL_UP;
+                        self.roll.v = 0.0;
+                        self.roll.sum = 0.0;
+                        self.roll.demo = -1e9;
                         self.switch_clip(ClipId::Idle, 0.26, 0.0);
                         self.gait = ClipId::Idle;
                         self.idle_phase = 0.0;

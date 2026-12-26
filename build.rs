@@ -3,6 +3,15 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=CARGO_CFG_TARGET_OS");
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS");
+    if target_os.as_deref() == Ok("windows") {
+        println!("cargo:rustc-link-lib=winmm");
+        return;
+    }
+    if target_os.as_deref() != Ok("macos") {
+        return;
+    }
     println!("cargo:rerun-if-changed=shaders/pet.metal");
 
     for fw in [

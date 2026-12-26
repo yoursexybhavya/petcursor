@@ -16,7 +16,33 @@
         },
         {
           "key": "Content-Disposition",
-          "value": "attachment; filename=\"Pat-cursor-mac.dmg\""
+          "value": "attachment; filename=\"Pet-cursor-mac.dmg\""
+        }
+      ]
+    },
+    {
+      "source": "/downloads/(.*\\.zip)",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/zip"
+        },
+        {
+          "key": "Content-Disposition",
+          "value": "attachment; filename=\"Pet-cursor-windows-x64.zip\""
+        }
+      ]
+    },
+    {
+      "source": "/downloads/(.*\\.tar\\.gz)",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/gzip"
+        },
+        {
+          "key": "Content-Disposition",
+          "value": "attachment; filename=\"Pet-cursor-linux-x64.tar.gz\""
         }
       ]
     }

@@ -1,7 +1,7 @@
-# Pat cursor Mac — Clean-Room Rust + Metal Architecture & Implementation Plan
+# Pet cursor (macOS, Windows & Linux) — Clean-Room Rust + Metal Architecture & Implementation Plan
 
 ## Goal
-A native, ultra-fast, low-RAM macOS menu-bar application in pure Rust (zero external crates) with a precompiled Metal GPU shader that brings all 7 procedural desktop pets (Black Cat, Orange Tabby Cat, Brown Dog, Pug, Dachshund, Golden Hamster, Grey Rabbit), dual cursor/companion modes, gesture classifiers, optional desktop yarn ball, and lazy CoreAudio procedural DSP sound synthesis to macOS.
+A native, ultra-fast, low-RAM desktop companion application in pure Rust (zero external crates) with a precompiled Metal GPU shader on macOS and pure-Rust SDF software rasterizer on Windows & Linux that brings all 7 procedural desktop pets (Black Cat, Orange Tabby Cat, Brown Dog, Pug, Dachshund, Golden Hamster, Grey Rabbit), dual cursor/companion modes, gesture classifiers, optional desktop yarn ball, and procedural DSP sound synthesis to macOS, Windows, and Linux.
 
 ## Key Design Decisions & Memory Budget
 1. **Zero External Crates:** Direct thin C-ABI bindings to `CoreFoundation`, `CoreGraphics`, `ApplicationServices`, `Metal`, `QuartzCore`, `AudioToolbox`, and `libobjc` (`aarch64-apple-darwin` standard ABI) -> tiny binary (<1 MB), instant incremental builds, zero allocator/runtime bloat.

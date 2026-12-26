@@ -1,4 +1,5 @@
-use crate::math::{clamp, SIN_E};
+use crate::controller::ControllerOutput;
+use crate::math::{clamp, COS_E, SIN_E};
 
 pub const YARN_TAIL_LEN: usize = 15;
 
@@ -141,6 +142,72 @@ impl YarnBall {
         self.roll_rot(dx, dz);
         self.vx += (dx * inv - self.vx) * u;
         self.vz += (dz * inv - self.vz) * u;
+    }
+
+    pub fn interact_with_pet(
+        &mut self,
+        out: &ControllerOutput,
+        prev_cat_pos: &mut Option<(f32, f32)>,
+        held: bool,
+        dt: f32,
+    ) {
+        if let Some(hit) = out.hit {
+            let dx = self.x - hit.x;
+            let dz = self.z - hit.y / SIN_E;
+            if dx.hypot(dz) <= self.r + 28.0 * out.scale {
+                let b = out.pose.root.yaw;
+                let ix = b.sin() + dx * 0.1;
+                let iz = b.cos() + dz * 0.1;
+                let il = ix.hypot(iz).max(1.0);
+                self.vx *= 0.2;
+                self.vz *= 0.2;
+                self.push(ix / il * 820.0, iz / il * 820.0, 210.0);
+            }
+        }
+        if held {
+            let g = out.grip.map_or(0.0, |gr| gr.g);
+            let hx = out.hotspot_x;
+            let hy = out.hotspot_y + self.r * COS_E;
+            let gx = out.grip.map_or(0.0, |gr| gr.x + out.pose.root.yaw.sin() * self.r * 0.85);
+            let gy = out.grip.map_or(0.0, |gr| gr.y + out.pose.root.yaw.cos() * self.r * 0.85 * SIN_E);
+            self.carry(
+                self.x + ((hx + (gx - hx) * g) - self.x) * 0.55,
+                self.z + ((hy + (gy - hy) * g) / SIN_E - self.z) * 0.55,
+                dt,
+            );
+            *prev_cat_pos = None;
+        } else {
+            let yaw = out.pose.root.yaw;
+            let cp = out.y / SIN_E;
+            let tx = out.x + yaw.sin() * 6.0 * out.scale;
+            let tz = cp + yaw.cos() * 6.0 * out.scale;
+            let (cvx, cvz) = prev_cat_pos.map_or((0.0, 0.0), |(px, pz)| ((out.x - px) / dt, (cp - pz) / dt));
+            *prev_cat_pos = Some((out.x, cp));
+            if self.y <= self.r * 1.5 {
+                let dx = self.x - tx;
+                let dz = self.z - tz;
+                let dist = dx.hypot(dz).max(1.0);
+                let min_d = 13.0 * out.scale + self.r;
+                if dist < min_d {
+                    let ex = dx / dist;
+                    let ez = dz / dist;
+                    let rel = (cvx - self.vx) * ex + (cvz - self.vz) * ez;
+                    self.x += ex * (min_d - dist);
+                    self.z += ez * (min_d - dist);
+                    if rel > 0.0 {
+                        self.push(ex * rel * 1.12, ez * rel * 1.12, if rel > 500.0 { 90.0 } else { 0.0 });
+                    }
+                }
+            }
+        }
+        self.step(dt, held);
+    }
+
+    pub fn release_throw(&mut self) {
+        let spd = self.vx.hypot(self.vz);
+        let cap = if spd < 60.0 { 0.0 } else { (1100.0 / spd).min(1.0) };
+        self.vx *= cap;
+        self.vz *= cap;
     }
 
     pub fn step(&mut self, dt: f32, held: bool) {

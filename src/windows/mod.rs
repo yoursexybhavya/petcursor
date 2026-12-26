@@ -1,0 +1,1307 @@
+#![allow(dead_code, non_camel_case_types, non_snake_case)]
+
+use crate::audio::AudioEngine;
+use crate::clips::{eval_clip, ClipId};
+use crate::controller::{PetController, SwatSide};
+use crate::pose::CoatId;
+use crate::raster::{pet_tight_rect, render_scene_bgra, yarn_tight_rect, GpuDotUniforms};
+use crate::rig::{pack_gpu_frame_opts, GpuFrame};
+use crate::studio_ui::{StudioCommand, StudioUi};
+use crate::yarn::YarnBall;
+use std::collections::VecDeque;
+use std::ffi::c_void;
+use std::fs;
+use std::path::PathBuf;
+use std::ptr::{null, null_mut};
+use std::sync::{Mutex, OnceLock};
+
+type Hwnd = *mut c_void;
+type Hinstance = *mut c_void;
+type Hdc = *mut c_void;
+type Hbitmap = *mut c_void;
+type Hicon = *mut c_void;
+type Hcursor = *mut c_void;
+type Hmenu = *mut c_void;
+type Hhook = *mut c_void;
+type Hgdiobj = *mut c_void;
+
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+struct Size {
+    cx: i32,
+    cy: i32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+struct Rect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[repr(C)]
+struct WndClassExW {
+    cb_size: u32,
+    style: u32,
+    lpfn_wnd_proc: unsafe extern "system" fn(Hwnd, u32, usize, isize) -> isize,
+    cb_cls_extra: i32,
+    cb_wnd_extra: i32,
+    h_instance: Hinstance,
+    h_icon: Hicon,
+    h_cursor: Hcursor,
+    hbr_background: *mut c_void,
+    lpsz_menu_name: *const u16,
+    lpsz_class_name: *const u16,
+    h_icon_sm: Hicon,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct Msg {
+    hwnd: Hwnd,
+    message: u32,
+    w_param: usize,
+    l_param: isize,
+    time: u32,
+    pt: Point,
+}
+
+#[repr(C)]
+struct BitmapInfoHeader {
+    bi_size: u32,
+    bi_width: i32,
+    bi_height: i32,
+    bi_planes: u16,
+    bi_bit_count: u16,
+    bi_compression: u32,
+    bi_size_image: u32,
+    bi_x_pels_per_meter: i32,
+    bi_y_pels_per_meter: i32,
+    bi_clr_used: u32,
+    bi_clr_important: u32,
+}
+
+#[repr(C)]
+struct BitmapInfo {
+    bmi_header: BitmapInfoHeader,
+    bmi_colors: [u32; 3],
+}
+
+#[repr(C)]
+struct BlendFunction {
+    blend_op: u8,
+    blend_flags: u8,
+    source_constant_alpha: u8,
+    alpha_format: u8,
+}
+
+#[repr(C)]
+struct MsLlHookStruct {
+    pt: Point,
+    mouse_data: u32,
+    flags: u32,
+    time: u32,
+    dw_extra_info: usize,
+}
+
+#[repr(C)]
+struct IconInfo {
+    f_icon: i32,
+    x_hotspot: u32,
+    y_hotspot: u32,
+    hbm_mask: Hbitmap,
+    hbm_color: Hbitmap,
+}
+
+#[repr(C)]
+struct NotifyIconDataW {
+    cb_size: u32,
+    h_wnd: Hwnd,
+    u_id: u32,
+    u_flags: u32,
+    u_callback_message: u32,
+    h_icon: Hicon,
+    sz_tip: [u16; 128],
+    dw_state: u32,
+    dw_state_mask: u32,
+    sz_info: [u16; 256],
+    u_timeout_or_version: u32,
+    sz_info_title: [u16; 64],
+    dw_info_flags: u32,
+    guid_item: [u8; 16],
+    h_balloon_icon: Hicon,
+}
+
+#[repr(C)]
+struct PaintStruct {
+    hdc: Hdc,
+    f_erase: i32,
+    rc_paint: Rect,
+    f_restore: i32,
+    f_inc_update: i32,
+    rgb_reserved: [u8; 32],
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetModuleHandleW(name: *const u16) -> Hinstance;
+    fn GetModuleHandleA(name: *const i8) -> Hinstance;
+    fn GetProcAddress(mod_: Hinstance, name: *const i8) -> *mut c_void;
+    fn GetTickCount64() -> u64;
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn SetProcessDPIAware() -> i32;
+    fn RegisterClassExW(wc: *const WndClassExW) -> u16;
+    fn CreateWindowExW(
+        ex_style: u32,
+        class_name: *const u16,
+        window_name: *const u16,
+        style: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        parent: Hwnd,
+        menu: Hmenu,
+        inst: Hinstance,
+        param: *mut c_void,
+    ) -> Hwnd;
+    fn DefWindowProcW(hwnd: Hwnd, msg: u32, wp: usize, lp: isize) -> isize;
+    fn ShowWindow(hwnd: Hwnd, cmd: i32) -> i32;
+    fn UpdateWindow(hwnd: Hwnd) -> i32;
+    fn DestroyWindow(hwnd: Hwnd) -> i32;
+    fn GetMessageW(msg: *mut Msg, hwnd: Hwnd, min: u32, max: u32) -> i32;
+    fn TranslateMessage(msg: *const Msg) -> i32;
+    fn DispatchMessageW(msg: *const Msg) -> isize;
+    fn PostQuitMessage(code: i32);
+    fn SetTimer(hwnd: Hwnd, id: usize, elapse: u32, cb: *mut c_void) -> usize;
+    fn KillTimer(hwnd: Hwnd, id: usize) -> i32;
+    fn SetWindowPos(hwnd: Hwnd, insert_after: Hwnd, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+    fn SetWindowLongW(hwnd: Hwnd, idx: i32, new_long: i32) -> i32;
+    fn GetWindowLongW(hwnd: Hwnd, idx: i32) -> i32;
+    fn GetClientRect(hwnd: Hwnd, r: *mut Rect) -> i32;
+    fn GetWindowRect(hwnd: Hwnd, r: *mut Rect) -> i32;
+    fn GetCursorPos(pt: *mut Point) -> i32;
+    fn GetAsyncKeyState(vkey: i32) -> i16;
+    fn SetWindowsHookExW(id: i32, proc_: unsafe extern "system" fn(i32, usize, isize) -> isize, inst: Hinstance, tid: u32) -> Hhook;
+    fn CallNextHookEx(hhk: Hhook, code: i32, wp: usize, lp: isize) -> isize;
+    fn UnhookWindowsHookEx(hhk: Hhook) -> i32;
+    fn GetSystemMetrics(idx: i32) -> i32;
+    fn CreatePopupMenu() -> Hmenu;
+    fn AppendMenuW(menu: Hmenu, flags: u32, id: usize, item: *const u16) -> i32;
+    fn TrackPopupMenu(menu: Hmenu, flags: u32, x: i32, y: i32, res: i32, hwnd: Hwnd, rect: *const Rect) -> i32;
+    fn DestroyMenu(menu: Hmenu) -> i32;
+    fn SetForegroundWindow(hwnd: Hwnd) -> i32;
+    fn CreateCursor(inst: Hinstance, xh: i32, yh: i32, w: i32, h: i32, and_bits: *const u8, xor_bits: *const u8) -> Hcursor;
+    fn CopyIcon(hicon: Hicon) -> Hicon;
+    fn SetSystemCursor(hcur: Hcursor, id: u32) -> i32;
+    fn SystemParametersInfoW(action: u32, param: u32, pv: *mut c_void, winini: u32) -> i32;
+    fn CreateIconIndirect(pinfo: *const IconInfo) -> Hicon;
+    fn DestroyIcon(hicon: Hicon) -> i32;
+    fn DestroyCursor(hcur: Hcursor) -> i32;
+    fn SetCursor(hcur: Hcursor) -> Hcursor;
+    fn LoadCursorW(inst: Hinstance, name: usize) -> Hcursor;
+    fn RegisterHotKey(hwnd: Hwnd, id: i32, mods: u32, vk: u32) -> i32;
+    fn UnregisterHotKey(hwnd: Hwnd, id: i32) -> i32;
+    fn GetDC(hwnd: Hwnd) -> Hdc;
+    fn ReleaseDC(hwnd: Hwnd, hdc: Hdc) -> i32;
+    fn UpdateLayeredWindow(
+        hwnd: Hwnd,
+        hdc_dst: Hdc,
+        pt_dst: *const Point,
+        size: *const Size,
+        hdc_src: Hdc,
+        pt_src: *const Point,
+        cr_key: u32,
+        blend: *const BlendFunction,
+        flags: u32,
+    ) -> i32;
+    fn BeginPaint(hwnd: Hwnd, ps: *mut PaintStruct) -> Hdc;
+    fn EndPaint(hwnd: Hwnd, ps: *const PaintStruct) -> i32;
+    fn InvalidateRect(hwnd: Hwnd, rect: *const Rect, erase: i32) -> i32;
+    fn FindWindowA(cls: *const i8, title: *const i8) -> Hwnd;
+    fn IsWindowVisible(hwnd: Hwnd) -> i32;
+    fn ScreenToClient(hwnd: Hwnd, pt: *mut Point) -> i32;
+    fn SetCapture(hwnd: Hwnd) -> Hwnd;
+    fn ReleaseCapture() -> i32;
+}
+
+#[link(name = "gdi32")]
+extern "system" {
+    fn CreateCompatibleDC(hdc: Hdc) -> Hdc;
+    fn DeleteDC(hdc: Hdc) -> i32;
+    fn CreateDIBSection(
+        hdc: Hdc,
+        pbmi: *const BitmapInfo,
+        usage: u32,
+        ppv_bits: *mut *mut c_void,
+        h_section: *mut c_void,
+        offset: u32,
+    ) -> Hbitmap;
+    fn SelectObject(hdc: Hdc, obj: Hgdiobj) -> Hgdiobj;
+    fn DeleteObject(obj: Hgdiobj) -> i32;
+    fn StretchDIBits(
+        hdc: Hdc,
+        x_dest: i32,
+        y_dest: i32,
+        w_dest: i32,
+        h_dest: i32,
+        x_src: i32,
+        y_src: i32,
+        w_src: i32,
+        h_src: i32,
+        bits: *const c_void,
+        lpbmi: *const BitmapInfo,
+        usage: u32,
+        rop: u32,
+    ) -> i32;
+    fn CreateBitmap(w: i32, h: i32, planes: u32, bpp: u32, bits: *const c_void) -> Hbitmap;
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    fn Shell_NotifyIconW(dw_message: u32, lp_data: *const NotifyIconDataW) -> i32;
+}
+
+const WM_DESTROY: u32 = 0x0002;
+const WM_SIZE: u32 = 0x0005;
+const WM_PAINT: u32 = 0x000F;
+const WM_CLOSE: u32 = 0x0010;
+const WM_SETCURSOR: u32 = 0x0020;
+const WM_TIMER: u32 = 0x0113;
+const WM_COMMAND: u32 = 0x0111;
+const WM_HOTKEY: u32 = 0x0312;
+const WM_MOUSEMOVE: u32 = 0x0200;
+const WM_LBUTTONDOWN: u32 = 0x0201;
+const WM_LBUTTONUP: u32 = 0x0202;
+const WM_LBUTTONDBLCLK: u32 = 0x0203;
+const WM_RBUTTONDOWN: u32 = 0x0204;
+const WM_RBUTTONUP: u32 = 0x0205;
+const WM_MBUTTONDOWN: u32 = 0x0207;
+const WM_MBUTTONUP: u32 = 0x0208;
+const WM_MOUSEWHEEL: u32 = 0x020A;
+const WM_MOUSEHWHEEL: u32 = 0x020E;
+const WM_TRAY: u32 = 0x8001;
+
+const GWLP_EXSTYLE: i32 = -20;
+const WS_EX_LAYERED: u32 = 0x0008_0000;
+const WS_EX_TRANSPARENT: u32 = 0x0000_0020;
+const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+const WS_EX_TOPMOST: u32 = 0x0000_0008;
+const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
+const WS_POPUP: u32 = 0x8000_0000;
+const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
+
+const SWP_NOACTIVATE: u32 = 0x0010;
+const SWP_NOSIZE: u32 = 0x0001;
+const SWP_NOMOVE: u32 = 0x0002;
+const SWP_SHOWWINDOW: u32 = 0x0040;
+const HWND_TOPMOST: Hwnd = (-1isize) as Hwnd;
+
+const OVERLAY_SZ: usize = 440;
+const DOT_SZ: usize = 36;
+const YARN_SZ: usize = 260;
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+struct DibSurface {
+    hdc: Hdc,
+    hbmp: Hbitmap,
+    old: Hgdiobj,
+    bits: *mut u8,
+    w: usize,
+    h: usize,
+}
+
+impl DibSurface {
+    unsafe fn new(w: usize, h: usize) -> Self {
+        let sdc = GetDC(null_mut());
+        let hdc = CreateCompatibleDC(sdc);
+        ReleaseDC(null_mut(), sdc);
+        let bi = BitmapInfo {
+            bmi_header: BitmapInfoHeader {
+                bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                bi_width: w as i32,
+                bi_height: -(h as i32), // top-down DIB
+                bi_planes: 1,
+                bi_bit_count: 32,
+                bi_compression: 0,
+                bi_size_image: 0,
+                bi_x_pels_per_meter: 0,
+                bi_y_pels_per_meter: 0,
+                bi_clr_used: 0,
+                bi_clr_important: 0,
+            },
+            bmi_colors: [0; 3],
+        };
+        let mut ptr: *mut c_void = null_mut();
+        let hbmp = CreateDIBSection(hdc, &bi, 0, &mut ptr, null_mut(), 0);
+        let old = SelectObject(hdc, hbmp);
+        Self {
+            hdc,
+            hbmp,
+            old,
+            bits: ptr as *mut u8,
+            w,
+            h,
+        }
+    }
+
+    unsafe fn slice_mut(&mut self) -> &mut [u8] {
+        std::slice::from_raw_parts_mut(self.bits, self.w * self.h * 4)
+    }
+}
+
+impl Drop for DibSurface {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.hdc, self.old);
+            DeleteObject(self.hbmp);
+            DeleteDC(self.hdc);
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Prefs {
+    coat: CoatId,
+    cursor_replace: bool,
+    scale: f32,
+    sound: bool,
+    volume: f32,
+    yarn: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            coat: CoatId::BlackCat,
+            cursor_replace: true,
+            scale: 1.0,
+            sound: true,
+            volume: 0.5,
+            yarn: false,
+        }
+    }
+}
+
+impl Prefs {
+    fn path() -> Option<PathBuf> {
+        let base = std::env::var_os("APPDATA")?;
+        Some(PathBuf::from(base).join("PetCursor").join("prefs.ini"))
+    }
+
+    fn load() -> Self {
+        let mut p = Self::default();
+        let Some(path) = Self::path() else { return p };
+        let Ok(txt) = fs::read_to_string(&path) else { return p };
+        for line in txt.lines() {
+            let Some((k, v)) = line.split_once('=') else { continue };
+            match k.trim() {
+                "coat" => {
+                    if let Ok(idx) = v.trim().parse::<usize>() {
+                        if let Some(&c) = CoatId::ALL.get(idx) {
+                            p.coat = c;
+                        }
+                    }
+                }
+                "cursor_replace" => p.cursor_replace = v.trim() == "1",
+                "scale" => {
+                    if let Ok(s) = v.trim().parse::<f32>() {
+                        p.scale = s.clamp(0.5, 2.5);
+                    }
+                }
+                "sound" => p.sound = v.trim() != "0",
+                "volume" => {
+                    if let Ok(vol) = v.trim().parse::<f32>() {
+                        p.volume = vol.clamp(0.0, 1.0);
+                    }
+                }
+                "yarn" => p.yarn = v.trim() == "1",
+                _ => {}
+            }
+        }
+        p
+    }
+
+    fn save(&self) {
+        let Some(path) = Self::path() else { return };
+        if let Some(dir) = path.parent() {
+            let _ = fs::create_dir_all(dir);
+        }
+        let body = format!(
+            "v=4\ncoat={}\ncursor_replace={}\nscale={:.2}\nsound={}\nvolume={:.2}\nyarn={}\n",
+            self.coat as usize,
+            if self.cursor_replace { 1 } else { 0 },
+            self.scale,
+            if self.sound { 1 } else { 0 },
+            self.volume,
+            if self.yarn { 1 } else { 0 },
+        );
+        let _ = fs::write(path, body);
+    }
+}
+
+#[derive(Copy, Clone)]
+enum HookEvent {
+    Move(f32, f32, f64),
+    Press(SwatSide, f32, f32, f64),
+    Release(f32, f32, f64),
+    Scroll(f32, f32, f64),
+}
+
+static HOOK_QUEUE: OnceLock<Mutex<VecDeque<HookEvent>>> = OnceLock::new();
+
+fn push_hook_event(ev: HookEvent) {
+    let q = HOOK_QUEUE.get_or_init(|| Mutex::new(VecDeque::with_capacity(64)));
+    if let Ok(mut guard) = q.lock() {
+        if guard.len() >= 128 {
+            guard.pop_front();
+        }
+        guard.push_back(ev);
+    }
+}
+
+struct CursorGuard {
+    hidden: bool,
+    blank: Hcursor,
+}
+
+impl CursorGuard {
+    unsafe fn new() -> Self {
+        let and_bits = [0xFFu8; 128];
+        let xor_bits = [0x00u8; 128];
+        let blank = CreateCursor(null_mut(), 0, 0, 32, 32, and_bits.as_ptr(), xor_bits.as_ptr());
+        Self { hidden: false, blank }
+    }
+
+    fn maintain(&mut self, hide: bool) {
+        unsafe {
+            if hide && !self.hidden && !self.blank.is_null() {
+                for id in [32512u32, 32513, 32649, 32650] {
+                    let c = CopyIcon(self.blank);
+                    if !c.is_null() {
+                        SetSystemCursor(c, id);
+                    }
+                }
+                self.hidden = true;
+            } else if !hide && self.hidden {
+                SystemParametersInfoW(0x0057, 0, null_mut(), 0); // SPI_SETCURSORS
+                self.hidden = false;
+            }
+        }
+    }
+}
+
+impl Drop for CursorGuard {
+    fn drop(&mut self) {
+        self.maintain(false);
+        unsafe {
+            if !self.blank.is_null() {
+                DestroyCursor(self.blank);
+            }
+        }
+    }
+}
+
+struct WinState {
+    prefs: Prefs,
+    paused: bool,
+    studio_visible: bool,
+    studio_hwnd: Hwnd,
+    overlay_hwnd: Hwnd,
+    dot_hwnd: Hwnd,
+    yarn_hwnd: Hwnd,
+    tray_icon: Hicon,
+    hook: Hhook,
+    cursor: CursorGuard,
+
+    ctrl: PetController,
+    yarn: YarnBall,
+    yarn_held: bool,
+    yarn_hover: bool,
+    desktop_drag: bool,
+    prev_cat_pos: Option<(f32, f32)>,
+    ripples: Option<(f32, f32, f32, f32)>,
+    audio: AudioEngine,
+    gpu_frame: Box<GpuFrame>,
+
+    overlay_dib: DibSurface,
+    dot_dib: DibSurface,
+    yarn_dib: DibSurface,
+    studio_buf: Vec<u8>,
+    studio_w: usize,
+    studio_h: usize,
+    studio: StudioUi,
+
+    last_tick_ms: f64,
+    lbtn_down: bool,
+    last_ptr: (f32, f32),
+    menu_open: bool,
+}
+
+static mut WIN_STATE: *mut WinState = null_mut();
+
+unsafe extern "system" fn ll_mouse_proc(code: i32, wp: usize, lp: isize) -> isize {
+    if code >= 0 && lp != 0 {
+        let info = &*(lp as *const MsLlHookStruct);
+        let now_ms = GetTickCount64() as f64;
+        let x = info.pt.x as f32;
+        let y = info.pt.y as f32;
+        match wp as u32 {
+            WM_MOUSEMOVE => push_hook_event(HookEvent::Move(x, y, now_ms)),
+            WM_LBUTTONDOWN => {
+                let ctrl_down = (GetAsyncKeyState(0x11) & (0x8000u16 as i16)) != 0;
+                push_hook_event(HookEvent::Press(
+                    if ctrl_down { SwatSide::Right } else { SwatSide::Left },
+                    x,
+                    y,
+                    now_ms,
+                ));
+            }
+            WM_LBUTTONUP => push_hook_event(HookEvent::Release(x, y, now_ms)),
+            WM_RBUTTONDOWN => push_hook_event(HookEvent::Press(SwatSide::Right, x, y, now_ms)),
+            WM_MBUTTONDOWN => push_hook_event(HookEvent::Press(SwatSide::Both, x, y, now_ms)),
+            WM_MOUSEWHEEL => {
+                let delta = ((info.mouse_data >> 16) as u16 as i16) as f32 / 120.0;
+                push_hook_event(HookEvent::Scroll(0.0, -delta * 54.0, now_ms));
+            }
+            WM_MOUSEHWHEEL => {
+                let delta = ((info.mouse_data >> 16) as u16 as i16) as f32 / 120.0;
+                push_hook_event(HookEvent::Scroll(delta * 54.0, 0.0, now_ms));
+            }
+            _ => {}
+        }
+    }
+    CallNextHookEx(null_mut(), code, wp, lp)
+}
+
+unsafe fn build_tray_icon() -> Hicon {
+    let mut frame = Box::new(GpuFrame::default());
+    let mut pose = eval_clip(CoatId::BlackCat.animal(), ClipId::Sit, 0.1, -0.58);
+    pose.root.yaw += -0.58;
+    pack_gpu_frame_opts(&mut frame, CoatId::BlackCat, &pose, 0.56, 32.0, 32.0, 16.0, 24.0, None, false);
+    let mut bgra = vec![0u8; 32 * 32 * 4];
+    render_scene_bgra(&mut bgra, 32, 32.0, 32.0, 1.0, Some([0.0; 4]), &[], &[(&frame, [0.0, 0.0, 32.0, 32.0])], None);
+
+    let bi = BitmapInfo {
+        bmi_header: BitmapInfoHeader {
+            bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+            bi_width: 32,
+            bi_height: -32,
+            bi_planes: 1,
+            bi_bit_count: 32,
+            bi_compression: 0,
+            bi_size_image: 0,
+            bi_x_pels_per_meter: 0,
+            bi_y_pels_per_meter: 0,
+            bi_clr_used: 0,
+            bi_clr_important: 0,
+        },
+        bmi_colors: [0; 3],
+    };
+    let sdc = GetDC(null_mut());
+    let hdc = CreateCompatibleDC(sdc);
+    let mut bits: *mut c_void = null_mut();
+    let color_bmp = CreateDIBSection(hdc, &bi, 0, &mut bits, null_mut(), 0);
+    if !bits.is_null() {
+        std::ptr::copy_nonoverlapping(bgra.as_ptr(), bits as *mut u8, bgra.len());
+    }
+    let mask = [0u8; 128];
+    let mask_bmp = CreateBitmap(32, 32, 1, 1, mask.as_ptr() as *const c_void);
+    let ii = IconInfo { f_icon: 1, x_hotspot: 0, y_hotspot: 0, hbm_mask: mask_bmp, hbm_color: color_bmp };
+    let icon = CreateIconIndirect(&ii);
+    DeleteObject(mask_bmp);
+    DeleteObject(color_bmp);
+    DeleteDC(hdc);
+    ReleaseDC(null_mut(), sdc);
+    icon
+}
+
+unsafe fn update_layered(hwnd: Hwnd, dib: &DibSurface, x: i32, y: i32) {
+    let pt_dst = Point { x, y };
+    let sz = Size { cx: dib.w as i32, cy: dib.h as i32 };
+    let pt_src = Point { x: 0, y: 0 };
+    let bf = BlendFunction { blend_op: 0, blend_flags: 0, source_constant_alpha: 255, alpha_format: 1 };
+    UpdateLayeredWindow(hwnd, null_mut(), &pt_dst, &sz, dib.hdc, &pt_src, 0, &bf, 2);
+}
+
+unsafe fn tray_popup(st: &mut WinState) {
+    st.menu_open = true;
+    st.cursor.maintain(false);
+    let menu = CreatePopupMenu();
+    let add = |id: usize, txt: &str, checked: bool| {
+        let flags = if checked { 0x0008u32 } else { 0u32 };
+        let w = wide(txt);
+        AppendMenuW(menu, flags, id, w.as_ptr());
+    };
+    add(100, "Open Pet cursor Window", false);
+    AppendMenuW(menu, 0x0800, 0, null());
+    add(101, "Active on Desktop", !st.paused);
+    add(102, "Hide Arrow (Minimal Dot)", st.prefs.cursor_replace);
+    add(103, "Desktop Yarn Ball", st.prefs.yarn);
+    AppendMenuW(menu, 0x0800, 0, null());
+    for (i, &c) in CoatId::ALL.iter().enumerate() {
+        add(200 + i, &format!("Pet: {}", c.label()), c == st.prefs.coat);
+    }
+    AppendMenuW(menu, 0x0800, 0, null());
+    for (idx, (lbl, s)) in [("Size: 0.85x", 0.85f32), ("Size: 1.00x", 1.0), ("Size: 1.30x", 1.3), ("Size: 1.65x", 1.65)].iter().enumerate() {
+        add(300 + idx, lbl, (st.prefs.scale - s).abs() < 0.08);
+    }
+    add(400, if st.prefs.sound { "Sound: On" } else { "Sound: Muted" }, st.prefs.sound);
+    AppendMenuW(menu, 0x0800, 0, null());
+    add(999, "Quit Pet cursor", false);
+
+    let mut pt = Point::default();
+    GetCursorPos(&mut pt);
+    SetForegroundWindow(st.studio_hwnd);
+    TrackPopupMenu(menu, 0x0002, pt.x, pt.y, 0, st.studio_hwnd, null());
+    DestroyMenu(menu);
+    st.menu_open = false;
+}
+
+impl WinState {
+    fn cursor_in_studio(&self, gx: i32, gy: i32) -> bool {
+        if !self.studio_visible || unsafe { IsWindowVisible(self.studio_hwnd) } == 0 {
+            return false;
+        }
+        let mut r = Rect::default();
+        if unsafe { GetWindowRect(self.studio_hwnd, &mut r) } == 0 {
+            return false;
+        }
+        gx >= r.left && gx <= r.right && gy >= r.top && gy <= r.bottom
+    }
+
+    fn apply_menu_cmd(&mut self, id: usize) {
+        match id {
+            100 => {
+                self.studio_visible = true;
+                unsafe {
+                    ShowWindow(self.studio_hwnd, 5);
+                    SetForegroundWindow(self.studio_hwnd);
+                }
+            }
+            101 => self.paused = !self.paused,
+            102 => {
+                self.prefs.cursor_replace = !self.prefs.cursor_replace;
+                self.prefs.save();
+            }
+            103 => {
+                self.prefs.yarn = !self.prefs.yarn;
+                self.prefs.save();
+            }
+            200..=206 => {
+                if let Some(&c) = CoatId::ALL.get(id - 200) {
+                    self.prefs.coat = c;
+                    self.ctrl.set_coat(c);
+                    self.audio.set_coat(c);
+                    self.studio.sync_external(c, self.prefs.volume, self.prefs.sound);
+                    self.prefs.save();
+                }
+            }
+            300..=303 => {
+                const S: [f32; 4] = [0.85, 1.0, 1.3, 1.65];
+                self.prefs.scale = S[id - 300];
+                self.ctrl.set_scale(self.prefs.scale);
+                self.prefs.save();
+            }
+            400 => {
+                self.prefs.sound = !self.prefs.sound;
+                self.audio.set_enabled(self.prefs.sound);
+                self.studio.sync_external(self.prefs.coat, self.prefs.volume, self.prefs.sound);
+                self.prefs.save();
+            }
+            999 => unsafe {
+                PostQuitMessage(0);
+            },
+            _ => {}
+        }
+    }
+
+    fn tick(&mut self) {
+        let now_ms = unsafe { GetTickCount64() } as f64;
+        let dt = (((now_ms - self.last_tick_ms) / 1000.0) as f32).clamp(1.0 / 240.0, 0.05);
+        self.last_tick_ms = now_ms;
+
+        let mut pt = Point::default();
+        unsafe { GetCursorPos(&mut pt) };
+        let inside_studio = self.cursor_in_studio(pt.x, pt.y);
+        let lbtn_now = unsafe { (GetAsyncKeyState(0x01) & (0x8000u16 as i16)) != 0 };
+
+        if let Some(q) = HOOK_QUEUE.get() {
+            if let Ok(mut guard) = q.lock() {
+                while let Some(ev) = guard.pop_front() {
+                    if inside_studio || self.paused || self.menu_open {
+                        continue;
+                    }
+                    match ev {
+                        HookEvent::Move(x, y, t) => {
+                            self.last_ptr = (x, y);
+                            self.ctrl.pointer_move(x, y, t);
+                        }
+                        HookEvent::Press(side, x, y, t) => {
+                            let (ycx, ycy) = self.yarn.center_2d();
+                            if self.prefs.yarn && side == SwatSide::Left && (x - ycx).hypot(y - ycy) <= self.yarn.r + 22.0 {
+                                self.yarn_held = true;
+                                self.ctrl.pointer_move(x, y, t);
+                                self.ctrl.grab(self.yarn.r * 1.45 / self.prefs.scale, self.yarn.r * crate::math::COS_E, None);
+                            } else {
+                                self.ctrl.press(side, x, y, t);
+                            }
+                        }
+                        HookEvent::Release(_, _, _) => {
+                            if self.yarn_held {
+                                self.yarn_held = false;
+                                self.ctrl.drop();
+                                self.yarn.release_throw();
+                            }
+                        }
+                        HookEvent::Scroll(dx, dy, t) => self.ctrl.scroll(dx, dy, t),
+                    }
+                }
+            }
+        }
+
+        // File / Explorer drag detection on Windows ("wool-effect" copy)
+        if !lbtn_now || inside_studio || self.paused || self.menu_open || self.yarn_held {
+            if self.desktop_drag {
+                self.desktop_drag = false;
+                self.ctrl.drop();
+            }
+        } else if !self.desktop_drag {
+            let drag_win = unsafe { FindWindowA(b"SysDragImage\0".as_ptr() as *const i8, null()) };
+            if !drag_win.is_null() {
+                self.desktop_drag = true;
+                self.ctrl.grab(16.0, 0.0, None);
+            }
+        }
+        self.lbtn_down = lbtn_now;
+
+        if self.studio_visible {
+            self.studio.tick(dt, now_ms, &mut self.audio);
+            for cmd in self.studio.take_commands() {
+                match cmd {
+                    StudioCommand::ToggleDesktopPause => self.paused = !self.paused,
+                    StudioCommand::ToggleDesktopReplace => {
+                        self.prefs.cursor_replace = !self.prefs.cursor_replace;
+                        self.prefs.save();
+                    }
+                    StudioCommand::ToggleSound => {
+                        self.prefs.sound = !self.prefs.sound;
+                        self.audio.set_enabled(self.prefs.sound);
+                        self.studio.sync_external(self.prefs.coat, self.prefs.volume, self.prefs.sound);
+                        self.prefs.save();
+                    }
+                    StudioCommand::SetVolume(v) => {
+                        self.prefs.volume = v;
+                        self.prefs.sound = v > 0.01;
+                        self.audio.set_enabled(self.prefs.sound);
+                        self.audio.set_volume(v);
+                        self.studio.sync_external(self.prefs.coat, v, self.prefs.sound);
+                        self.prefs.save();
+                    }
+                    StudioCommand::SelectCoat(c) => {
+                        self.prefs.coat = c;
+                        self.ctrl.set_coat(c);
+                        self.audio.set_coat(c);
+                        self.prefs.save();
+                    }
+                }
+            }
+            unsafe { InvalidateRect(self.studio_hwnd, null(), 0) };
+        }
+
+        let show_desktop = !self.paused && !inside_studio;
+        self.cursor.maintain(show_desktop && self.prefs.cursor_replace && !self.menu_open);
+
+        if show_desktop {
+            self.ctrl.pointer_move(pt.x as f32, pt.y as f32, now_ms);
+            let out = self.ctrl.update(dt, Some(now_ms));
+            if let Some((p, n)) = out.state_change {
+                self.audio.on_state_change(p, n, now_ms);
+            }
+            if let Some(loud) = out.meow_event {
+                self.audio.play_meow(loud, now_ms);
+            }
+            if let Some(hit) = out.hit {
+                self.audio.play_paw(hit.side);
+                self.ripples = Some((
+                    (hit.x - out.x) / out.scale,
+                    (hit.y - out.y) / out.scale,
+                    0.0,
+                    if hit.side == SwatSide::Both { 1.4 } else { 1.0 },
+                ));
+            }
+            self.audio.update_loops(out.state, now_ms);
+            if let Some(mut rp) = self.ripples {
+                rp.2 += dt;
+                self.ripples = if rp.2 >= 0.5 { None } else { Some(rp) };
+            }
+            let ripple_info = self.ripples.map(|r| (r.0, r.1, r.2 / 0.5, r.3));
+
+            if self.prefs.yarn {
+                self.yarn.interact_with_pet(&out, &mut self.prev_cat_pos, self.yarn_held, dt);
+                let (ycx, ycy) = self.yarn.center_2d();
+                let hover = self.yarn_held || (out.hotspot_x - ycx).hypot(out.hotspot_y - ycy) <= self.yarn.r + 18.0;
+                if hover != self.yarn_hover {
+                    self.yarn_hover = hover;
+                    unsafe {
+                        let ex = GetWindowLongW(self.yarn_hwnd, GWLP_EXSTYLE) as u32;
+                        let next = if hover { ex & !WS_EX_TRANSPARENT } else { ex | WS_EX_TRANSPARENT };
+                        SetWindowLongW(self.yarn_hwnd, GWLP_EXSTYLE, next as i32);
+                    }
+                }
+                let yx = (ycx - YARN_SZ as f32 * 0.5).floor() as i32;
+                let yy = (ycy - YARN_SZ as f32 * 0.5).floor() as i32;
+                let yu = self.yarn.pack_uniforms(YARN_SZ as f32, YARN_SZ as f32, yx as f32, yy as f32);
+                let yrect = yarn_tight_rect(&yu, YARN_SZ as f32, YARN_SZ as f32);
+                unsafe {
+                    render_scene_bgra(self.yarn_dib.slice_mut(), YARN_SZ, YARN_SZ as f32, YARN_SZ as f32, 1.0, Some([0.0; 4]), &[(&yu, yrect)], &[], None);
+                    ShowWindow(self.yarn_hwnd, 8);
+                    update_layered(self.yarn_hwnd, &self.yarn_dib, yx, yy);
+                }
+            } else {
+                unsafe { ShowWindow(self.yarn_hwnd, 0) };
+            }
+
+            let ox = (out.x - OVERLAY_SZ as f32 * 0.5).floor() as i32;
+            let oy = (out.y - OVERLAY_SZ as f32 * 0.62).floor() as i32;
+            let dot_local_x = out.hotspot_x - ox as f32;
+            let dot_local_y = out.hotspot_y - oy as f32;
+            let dot_inside = self.prefs.cursor_replace
+                && dot_local_x >= 10.0
+                && dot_local_x <= OVERLAY_SZ as f32 - 10.0
+                && dot_local_y >= 10.0
+                && dot_local_y <= OVERLAY_SZ as f32 - 10.0;
+            pack_gpu_frame_opts(
+                &mut self.gpu_frame,
+                self.prefs.coat,
+                &out.pose,
+                out.scale,
+                OVERLAY_SZ as f32,
+                OVERLAY_SZ as f32,
+                out.x - ox as f32,
+                out.y - oy as f32,
+                ripple_info,
+                false,
+            );
+            let prect = pet_tight_rect(&self.gpu_frame, OVERLAY_SZ as f32, OVERLAY_SZ as f32);
+            let dot_in = if dot_inside {
+                Some(GpuDotUniforms {
+                    geom: [dot_local_x, dot_local_y, 4.4, 2.5],
+                    opts: [1.0, if lbtn_now { 0.84 } else { 1.0 }, 0.18, 0.0],
+                })
+            } else {
+                None
+            };
+            unsafe {
+                render_scene_bgra(
+                    self.overlay_dib.slice_mut(),
+                    OVERLAY_SZ,
+                    OVERLAY_SZ as f32,
+                    OVERLAY_SZ as f32,
+                    1.0,
+                    Some([0.0; 4]),
+                    &[],
+                    &[(&self.gpu_frame, prect)],
+                    dot_in.as_ref(),
+                );
+                ShowWindow(self.overlay_hwnd, 8);
+                SetWindowPos(self.overlay_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                update_layered(self.overlay_hwnd, &self.overlay_dib, ox, oy);
+            }
+            if self.prefs.cursor_replace && !dot_inside {
+                let d_out = GpuDotUniforms {
+                    geom: [DOT_SZ as f32 * 0.5, DOT_SZ as f32 * 0.5, 4.4, 2.5],
+                    opts: [1.0, if lbtn_now { 0.84 } else { 1.0 }, 0.18, 0.0],
+                };
+                unsafe {
+                    render_scene_bgra(
+                        self.dot_dib.slice_mut(),
+                        DOT_SZ,
+                        DOT_SZ as f32,
+                        DOT_SZ as f32,
+                        1.0,
+                        Some([0.0; 4]),
+                        &[],
+                        &[],
+                        Some(&d_out),
+                    );
+                    ShowWindow(self.dot_hwnd, 8);
+                    SetWindowPos(self.dot_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    update_layered(self.dot_hwnd, &self.dot_dib, pt.x - DOT_SZ as i32 / 2, pt.y - DOT_SZ as i32 / 2);
+                }
+            } else {
+                unsafe { ShowWindow(self.dot_hwnd, 0) };
+            }
+        } else {
+            unsafe {
+                ShowWindow(self.overlay_hwnd, 0);
+                ShowWindow(self.dot_hwnd, 0);
+                ShowWindow(self.yarn_hwnd, 0);
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn overlay_wnd_proc(hwnd: Hwnd, msg: u32, wp: usize, lp: isize) -> isize {
+    DefWindowProcW(hwnd, msg, wp, lp)
+}
+
+unsafe extern "system" fn studio_wnd_proc(hwnd: Hwnd, msg: u32, wp: usize, lp: isize) -> isize {
+    let st = if WIN_STATE.is_null() { None } else { Some(&mut *WIN_STATE) };
+    match msg {
+        WM_TIMER => {
+            if let Some(s) = st {
+                s.tick();
+            }
+            0
+        }
+        WM_SIZE => {
+            if let Some(s) = st {
+                let mut rc = Rect::default();
+                GetClientRect(hwnd, &mut rc);
+                let w = (rc.right - rc.left).max(640) as usize;
+                let h = (rc.bottom - rc.top).max(480) as usize;
+                s.studio_w = w;
+                s.studio_h = h;
+                s.studio_buf.resize(w * h * 4, 0);
+                s.studio.resize(w as f32, h as f32);
+            }
+            0
+        }
+        WM_PAINT => {
+            let mut ps = PaintStruct {
+                hdc: null_mut(),
+                f_erase: 0,
+                rc_paint: Rect::default(),
+                f_restore: 0,
+                f_inc_update: 0,
+                rgb_reserved: [0; 32],
+            };
+            let hdc = BeginPaint(hwnd, &mut ps);
+            if let Some(s) = st {
+                if s.studio_w > 0 && s.studio_h > 0 && s.studio_buf.len() >= s.studio_w * s.studio_h * 4 {
+                    s.studio.render_bgra(&mut s.studio_buf, s.studio_w, s.paused, s.prefs.cursor_replace);
+                    let bi = BitmapInfo {
+                        bmi_header: BitmapInfoHeader {
+                            bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                            bi_width: s.studio_w as i32,
+                            bi_height: -(s.studio_h as i32),
+                            bi_planes: 1,
+                            bi_bit_count: 32,
+                            bi_compression: 0,
+                            bi_size_image: 0,
+                            bi_x_pels_per_meter: 0,
+                            bi_y_pels_per_meter: 0,
+                            bi_clr_used: 0,
+                            bi_clr_important: 0,
+                        },
+                        bmi_colors: [0; 3],
+                    };
+                    StretchDIBits(
+                        hdc,
+                        0,
+                        0,
+                        s.studio_w as i32,
+                        s.studio_h as i32,
+                        0,
+                        0,
+                        s.studio_w as i32,
+                        s.studio_h as i32,
+                        s.studio_buf.as_ptr() as *const c_void,
+                        &bi,
+                        0,
+                        0x00CC_0020, // SRCCOPY
+                    );
+                }
+            }
+            EndPaint(hwnd, &ps);
+            0
+        }
+        WM_SETCURSOR => {
+            if let Some(s) = st {
+                if (lp & 0xFFFF) == 1 && s.studio.wants_hidden_os_cursor() {
+                    SetCursor(null_mut());
+                    return 1;
+                }
+                SetCursor(LoadCursorW(null_mut(), 32512));
+                return 1;
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
+        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP => {
+            if let Some(s) = st {
+                let x = ((lp & 0xFFFF) as i16) as f32;
+                let y = (((lp >> 16) & 0xFFFF) as i16) as f32;
+                let ctrl = (GetAsyncKeyState(0x11) & (0x8000u16 as i16)) != 0;
+                let now_ms = GetTickCount64() as f64;
+                match msg {
+                    WM_MOUSEMOVE => s.studio.on_mouse_move(x, y, now_ms),
+                    WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                        SetCapture(hwnd);
+                        s.studio.on_mouse_down(0, x, y, ctrl, msg == WM_LBUTTONDBLCLK, now_ms);
+                    }
+                    WM_RBUTTONDOWN => s.studio.on_mouse_down(1, x, y, ctrl, false, now_ms),
+                    WM_MBUTTONDOWN => s.studio.on_mouse_down(2, x, y, ctrl, false, now_ms),
+                    WM_LBUTTONUP => {
+                        ReleaseCapture();
+                        s.studio.on_mouse_up(0, x, y, ctrl, now_ms);
+                    }
+                    WM_RBUTTONUP => s.studio.on_mouse_up(1, x, y, ctrl, now_ms),
+                    WM_MBUTTONUP => s.studio.on_mouse_up(2, x, y, ctrl, now_ms),
+                    _ => {}
+                }
+                InvalidateRect(hwnd, null(), 0);
+            }
+            0
+        }
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+            if let Some(s) = st {
+                let d = ((wp >> 16) as u16 as i16) as f32 / 120.0;
+                let now_ms = GetTickCount64() as f64;
+                if msg == WM_MOUSEWHEEL {
+                    s.studio.on_scroll(0.0, -d * 54.0, now_ms);
+                } else {
+                    s.studio.on_scroll(d * 54.0, 0.0, now_ms);
+                }
+                InvalidateRect(hwnd, null(), 0);
+            }
+            0
+        }
+        WM_TRAY => {
+            if (lp as u32) == WM_RBUTTONUP || (lp as u32) == WM_LBUTTONUP {
+                if let Some(s) = st {
+                    if (lp as u32) == WM_LBUTTONUP {
+                        s.studio_visible = true;
+                        ShowWindow(s.studio_hwnd, 5);
+                        SetForegroundWindow(s.studio_hwnd);
+                    } else {
+                        tray_popup(s);
+                    }
+                }
+            }
+            0
+        }
+        WM_COMMAND => {
+            if let Some(s) = st {
+                s.apply_menu_cmd(wp & 0xFFFF);
+            }
+            0
+        }
+        WM_HOTKEY => {
+            if let Some(s) = st {
+                match wp as i32 {
+                    1 => s.apply_menu_cmd(101),
+                    2 => s.apply_menu_cmd(102),
+                    3 => s.apply_menu_cmd(103),
+                    _ => {}
+                }
+            }
+            0
+        }
+        WM_CLOSE => {
+            if let Some(s) = st {
+                s.studio_visible = false;
+                ShowWindow(hwnd, 0);
+            }
+            0
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+pub fn run_app() {
+    unsafe {
+        // Per-Monitor DPI Awareness v2 when supported
+        let u32_mod = GetModuleHandleA(b"user32.dll\0".as_ptr() as *const i8);
+        if !u32_mod.is_null() {
+            let p = GetProcAddress(u32_mod, b"SetProcessDpiAwarenessContext\0".as_ptr() as *const i8);
+            if !p.is_null() {
+                let f: unsafe extern "system" fn(isize) -> i32 = std::mem::transmute(p);
+                let _ = f(-4);
+            } else {
+                let _ = SetProcessDPIAware();
+            }
+        }
+
+        let hinst = GetModuleHandleW(null());
+        let icon = build_tray_icon();
+
+        let ov_cls = wide("PetCursorOverlay");
+        let wc_ov = WndClassExW {
+            cb_size: std::mem::size_of::<WndClassExW>() as u32,
+            style: 0,
+            lpfn_wnd_proc: overlay_wnd_proc,
+            cb_cls_extra: 0,
+            cb_wnd_extra: 0,
+            h_instance: hinst,
+            h_icon: null_mut(),
+            h_cursor: null_mut(),
+            hbr_background: null_mut(),
+            lpsz_menu_name: null(),
+            lpsz_class_name: ov_cls.as_ptr(),
+            h_icon_sm: null_mut(),
+        };
+        RegisterClassExW(&wc_ov);
+
+        let st_cls = wide("PetCursorStudio");
+        let wc_st = WndClassExW {
+            cb_size: std::mem::size_of::<WndClassExW>() as u32,
+            style: 0x0008, // CS_DBLCLKS
+            lpfn_wnd_proc: studio_wnd_proc,
+            cb_cls_extra: 0,
+            cb_wnd_extra: 0,
+            h_instance: hinst,
+            h_icon: icon,
+            h_cursor: LoadCursorW(null_mut(), 32512),
+            hbr_background: null_mut(),
+            lpsz_menu_name: null(),
+            lpsz_class_name: st_cls.as_ptr(),
+            h_icon_sm: icon,
+        };
+        RegisterClassExW(&wc_st);
+
+        let title = wide("Pet cursor");
+        let studio_hwnd = CreateWindowExW(
+            0,
+            st_cls.as_ptr(),
+            title.as_ptr(),
+            WS_OVERLAPPEDWINDOW,
+            100,
+            80,
+            1120,
+            740,
+            null_mut(),
+            null_mut(),
+            hinst,
+            null_mut(),
+        );
+        let ov_ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
+        let overlay_hwnd = CreateWindowExW(ov_ex, ov_cls.as_ptr(), title.as_ptr(), WS_POPUP, 0, 0, OVERLAY_SZ as i32, OVERLAY_SZ as i32, null_mut(), null_mut(), hinst, null_mut());
+        let dot_hwnd = CreateWindowExW(ov_ex, ov_cls.as_ptr(), title.as_ptr(), WS_POPUP, 0, 0, DOT_SZ as i32, DOT_SZ as i32, null_mut(), null_mut(), hinst, null_mut());
+        let yarn_hwnd = CreateWindowExW(ov_ex, ov_cls.as_ptr(), title.as_ptr(), WS_POPUP, 0, 0, YARN_SZ as i32, YARN_SZ as i32, null_mut(), null_mut(), hinst, null_mut());
+
+        let mut nid = NotifyIconDataW {
+            cb_size: std::mem::size_of::<NotifyIconDataW>() as u32,
+            h_wnd: studio_hwnd,
+            u_id: 1,
+            u_flags: 1 | 2 | 4, // NIF_MESSAGE | NIF_ICON | NIF_TIP
+            u_callback_message: WM_TRAY,
+            h_icon: icon,
+            sz_tip: [0; 128],
+            dw_state: 0,
+            dw_state_mask: 0,
+            sz_info: [0; 256],
+            u_timeout_or_version: 0,
+            sz_info_title: [0; 64],
+            dw_info_flags: 0,
+            guid_item: [0; 16],
+            h_balloon_icon: null_mut(),
+        };
+        for (i, u) in "Pet cursor".encode_utf16().take(127).enumerate() {
+            nid.sz_tip[i] = u;
+        }
+        Shell_NotifyIconW(0, &nid);
+
+        RegisterHotKey(studio_hwnd, 1, 0x0002 | 0x0001, 0x50); // Ctrl+Alt+P
+        RegisterHotKey(studio_hwnd, 2, 0x0002 | 0x0001, 0x4D); // Ctrl+Alt+M
+        RegisterHotKey(studio_hwnd, 3, 0x0002 | 0x0001, 0x59); // Ctrl+Alt+Y
+
+        let hook = SetWindowsHookExW(14, ll_mouse_proc, hinst, 0);
+        let prefs = Prefs::load();
+        let sw = GetSystemMetrics(0).max(800) as f32;
+        let sh = GetSystemMetrics(1).max(600) as f32;
+        let mut pt = Point::default();
+        GetCursorPos(&mut pt);
+        let mut ctrl = PetController::new(prefs.coat, pt.x as f32, pt.y as f32, prefs.scale, false);
+        ctrl.set_bounds(0.0, 0.0);
+        let mut yarn = YarnBall::new();
+        yarn.set_bounds(0.0, sw, 38.0, sh - 28.0, prefs.scale, true);
+        let audio = AudioEngine::new(prefs.coat, prefs.sound, prefs.volume);
+
+        let st_w = 1104usize;
+        let st_h = 700usize;
+        let studio = StudioUi::new(prefs.coat, st_w as f32, st_h as f32, prefs.volume, prefs.sound);
+        let state = Box::new(WinState {
+            prefs,
+            paused: false,
+            studio_visible: true,
+            studio_hwnd,
+            overlay_hwnd,
+            dot_hwnd,
+            yarn_hwnd,
+            tray_icon: icon,
+            hook,
+            cursor: CursorGuard::new(),
+            ctrl,
+            yarn,
+            yarn_held: false,
+            yarn_hover: false,
+            desktop_drag: false,
+            prev_cat_pos: None,
+            ripples: None,
+            audio,
+            gpu_frame: Box::new(GpuFrame::default()),
+            overlay_dib: DibSurface::new(OVERLAY_SZ, OVERLAY_SZ),
+            dot_dib: DibSurface::new(DOT_SZ, DOT_SZ),
+            yarn_dib: DibSurface::new(YARN_SZ, YARN_SZ),
+            studio_buf: vec![0u8; st_w * st_h * 4],
+            studio_w: st_w,
+            studio_h: st_h,
+            studio,
+            last_tick_ms: GetTickCount64() as f64,
+            lbtn_down: false,
+            last_ptr: (pt.x as f32, pt.y as f32),
+            menu_open: false,
+        });
+        WIN_STATE = Box::into_raw(state);
+
+        ShowWindow(studio_hwnd, 5);
+        UpdateWindow(studio_hwnd);
+        SetTimer(studio_hwnd, 1, 16, null_mut());
+
+        let mut msg = Msg::default();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        KillTimer(studio_hwnd, 1);
+        UnregisterHotKey(studio_hwnd, 1);
+        UnregisterHotKey(studio_hwnd, 2);
+        UnregisterHotKey(studio_hwnd, 3);
+        Shell_NotifyIconW(2, &nid);
+        if !WIN_STATE.is_null() {
+            let mut boxed = Box::from_raw(WIN_STATE);
+            boxed.cursor.maintain(false);
+            if !boxed.hook.is_null() {
+                UnhookWindowsHookEx(boxed.hook);
+            }
+            if !boxed.tray_icon.is_null() {
+                DestroyIcon(boxed.tray_icon);
+            }
+            WIN_STATE = null_mut();
+        }
+        DestroyWindow(yarn_hwnd);
+        DestroyWindow(dot_hwnd);
+        DestroyWindow(overlay_hwnd);
+    }
+}

@@ -1,88 +1,477 @@
 use crate::controller::{PetState, SwatSide};
 use crate::math::{clamp, TAU};
 use crate::pose::{AnimalKind, CoatId};
-use std::ffi::c_void;
-use std::ptr::null_mut;
 use std::sync::{Arc, Mutex};
 
 const SAMPLE_RATE: f32 = 44_100.0;
-const K_AUDIO_UNIT_TYPE_OUTPUT: u32 = u32::from_be_bytes(*b"auou");
-const K_AUDIO_UNIT_SUBTYPE_DEFAULT_OUTPUT: u32 = u32::from_be_bytes(*b"def ");
-const K_AUDIO_UNIT_MANUFACTURER_APPLE: u32 = u32::from_be_bytes(*b"appl");
-const K_AUDIO_FORMAT_LINEAR_PCM: u32 = u32::from_be_bytes(*b"lpcm");
-const K_AUDIO_FORMAT_FLAG_IS_FLOAT: u32 = 1 << 0;
-const K_AUDIO_FORMAT_FLAG_IS_PACKED: u32 = 1 << 3;
-const K_AUDIO_FORMAT_FLAG_IS_NON_INTERLEAVED: u32 = 1 << 5;
-const K_AUDIO_UNIT_PROP_STREAM_FORMAT: u32 = 8;
-const K_AUDIO_UNIT_PROP_SET_RENDER_CALLBACK: u32 = 23;
-const K_AUDIO_UNIT_SCOPE_INPUT: u32 = 1;
 
-#[repr(C)]
-struct AudioComponentDescription {
-    component_type: u32,
-    component_sub_type: u32,
-    component_manufacturer: u32,
-    component_flags: u32,
-    component_flags_mask: u32,
-}
+#[cfg(target_os = "macos")]
+mod platform_audio {
+    use super::DspState;
+    use super::SAMPLE_RATE;
+    use std::ffi::c_void;
+    use std::ptr::null_mut;
+    use std::sync::{Arc, Mutex};
 
-#[repr(C)]
-struct AudioStreamBasicDescription {
-    sample_rate: f64,
-    format_id: u32,
-    format_flags: u32,
-    bytes_per_packet: u32,
-    frames_per_packet: u32,
-    bytes_per_frame: u32,
-    channels_per_frame: u32,
-    bits_per_channel: u32,
-    reserved: u32,
-}
+    const K_AUDIO_UNIT_TYPE_OUTPUT: u32 = u32::from_be_bytes(*b"auou");
+    const K_AUDIO_UNIT_SUBTYPE_DEFAULT_OUTPUT: u32 = u32::from_be_bytes(*b"def ");
+    const K_AUDIO_UNIT_MANUFACTURER_APPLE: u32 = u32::from_be_bytes(*b"appl");
+    const K_AUDIO_FORMAT_LINEAR_PCM: u32 = u32::from_be_bytes(*b"lpcm");
+    const K_AUDIO_FORMAT_FLAG_IS_FLOAT: u32 = 1 << 0;
+    const K_AUDIO_FORMAT_FLAG_IS_PACKED: u32 = 1 << 3;
+    const K_AUDIO_FORMAT_FLAG_IS_NON_INTERLEAVED: u32 = 1 << 5;
+    const K_AUDIO_UNIT_PROP_STREAM_FORMAT: u32 = 8;
+    const K_AUDIO_UNIT_PROP_SET_RENDER_CALLBACK: u32 = 23;
+    const K_AUDIO_UNIT_SCOPE_INPUT: u32 = 1;
 
-#[repr(C)]
-struct AudioBuffer {
-    number_channels: u32,
-    data_byte_size: u32,
-    data: *mut c_void,
-}
+    #[repr(C)]
+    struct AudioComponentDescription {
+        component_type: u32,
+        component_sub_type: u32,
+        component_manufacturer: u32,
+        component_flags: u32,
+        component_flags_mask: u32,
+    }
 
-#[repr(C)]
-struct AudioBufferList {
-    number_buffers: u32,
-    buffers: [AudioBuffer; 2],
-}
+    #[repr(C)]
+    struct AudioStreamBasicDescription {
+        sample_rate: f64,
+        format_id: u32,
+        format_flags: u32,
+        bytes_per_packet: u32,
+        frames_per_packet: u32,
+        bytes_per_frame: u32,
+        channels_per_frame: u32,
+        bits_per_channel: u32,
+        reserved: u32,
+    }
 
-type RenderCallbackFn = unsafe extern "C" fn(
-    in_ref_con: *mut c_void,
-    io_action_flags: *mut u32,
-    in_time_stamp: *const c_void,
-    in_bus_number: u32,
-    in_number_frames: u32,
-    io_data: *mut AudioBufferList,
-) -> i32;
+    #[repr(C)]
+    struct AudioBuffer {
+        number_channels: u32,
+        data_byte_size: u32,
+        data: *mut c_void,
+    }
 
-#[repr(C)]
-struct AURenderCallbackStruct {
-    input_proc: RenderCallbackFn,
-    input_proc_ref_con: *mut c_void,
-}
+    #[repr(C)]
+    struct AudioBufferList {
+        number_buffers: u32,
+        buffers: [AudioBuffer; 2],
+    }
 
-extern "C" {
-    fn AudioComponentFindNext(comp: *mut c_void, desc: *const AudioComponentDescription) -> *mut c_void;
-    fn AudioComponentInstanceNew(comp: *mut c_void, out: *mut *mut c_void) -> i32;
-    fn AudioComponentInstanceDispose(unit: *mut c_void) -> i32;
-    fn AudioUnitSetProperty(
-        unit: *mut c_void,
-        id: u32,
-        scope: u32,
-        element: u32,
-        data: *const c_void,
-        size: u32,
+    type RenderCallbackFn = unsafe extern "C" fn(
+        in_ref_con: *mut c_void,
+        io_action_flags: *mut u32,
+        in_time_stamp: *const c_void,
+        in_bus_number: u32,
+        in_number_frames: u32,
+        io_data: *mut AudioBufferList,
     ) -> i32;
-    fn AudioUnitInitialize(unit: *mut c_void) -> i32;
-    fn AudioUnitUninitialize(unit: *mut c_void) -> i32;
-    fn AudioOutputUnitStart(unit: *mut c_void) -> i32;
-    fn AudioOutputUnitStop(unit: *mut c_void) -> i32;
+
+    #[repr(C)]
+    struct AURenderCallbackStruct {
+        input_proc: RenderCallbackFn,
+        input_proc_ref_con: *mut c_void,
+    }
+
+    extern "C" {
+        fn AudioComponentFindNext(comp: *mut c_void, desc: *const AudioComponentDescription) -> *mut c_void;
+        fn AudioComponentInstanceNew(comp: *mut c_void, out: *mut *mut c_void) -> i32;
+        fn AudioComponentInstanceDispose(unit: *mut c_void) -> i32;
+        fn AudioUnitSetProperty(
+            unit: *mut c_void,
+            id: u32,
+            scope: u32,
+            element: u32,
+            data: *const c_void,
+            size: u32,
+        ) -> i32;
+        fn AudioUnitInitialize(unit: *mut c_void) -> i32;
+        fn AudioUnitUninitialize(unit: *mut c_void) -> i32;
+        fn AudioOutputUnitStart(unit: *mut c_void) -> i32;
+        fn AudioOutputUnitStop(unit: *mut c_void) -> i32;
+    }
+
+    unsafe extern "C" fn audio_render_cb(
+        in_ref_con: *mut c_void,
+        _io_action_flags: *mut u32,
+        _in_time_stamp: *const c_void,
+        _in_bus_number: u32,
+        in_number_frames: u32,
+        io_data: *mut AudioBufferList,
+    ) -> i32 {
+        if in_ref_con.is_null() || io_data.is_null() {
+            return 0;
+        }
+        let arc = &*(in_ref_con as *const Mutex<DspState>);
+        let abl = &mut *io_data;
+        let n = in_number_frames as usize;
+        let mut bufs: [*mut f32; 2] = [null_mut(), null_mut()];
+        for ch in 0..(abl.number_buffers as usize).min(2) {
+            bufs[ch] = abl.buffers[ch].data as *mut f32;
+        }
+        if bufs[0].is_null() || bufs[1].is_null() {
+            return 0;
+        }
+        let l = std::slice::from_raw_parts_mut(bufs[0], n);
+        let r = std::slice::from_raw_parts_mut(bufs[1], n);
+        if let Ok(mut st) = arc.try_lock() {
+            st.render(l, r);
+        } else {
+            l.fill(0.0);
+            r.fill(0.0);
+        }
+        0
+    }
+
+    pub struct Sink {
+        dsp: Arc<Mutex<DspState>>,
+        unit: *mut c_void,
+        running: bool,
+    }
+
+    impl Sink {
+        pub fn new(dsp: Arc<Mutex<DspState>>) -> Self {
+            Self { dsp, unit: null_mut(), running: false }
+        }
+
+        pub fn ensure_running(&mut self) {
+            if self.unit.is_null() {
+                unsafe {
+                    let desc = AudioComponentDescription {
+                        component_type: K_AUDIO_UNIT_TYPE_OUTPUT,
+                        component_sub_type: K_AUDIO_UNIT_SUBTYPE_DEFAULT_OUTPUT,
+                        component_manufacturer: K_AUDIO_UNIT_MANUFACTURER_APPLE,
+                        component_flags: 0,
+                        component_flags_mask: 0,
+                    };
+                    let comp = AudioComponentFindNext(null_mut(), &desc);
+                    if comp.is_null() {
+                        return;
+                    }
+                    let mut unit: *mut c_void = null_mut();
+                    if AudioComponentInstanceNew(comp, &mut unit) != 0 || unit.is_null() {
+                        return;
+                    }
+                    let asbd = AudioStreamBasicDescription {
+                        sample_rate: SAMPLE_RATE as f64,
+                        format_id: K_AUDIO_FORMAT_LINEAR_PCM,
+                        format_flags: K_AUDIO_FORMAT_FLAG_IS_FLOAT
+                            | K_AUDIO_FORMAT_FLAG_IS_PACKED
+                            | K_AUDIO_FORMAT_FLAG_IS_NON_INTERLEAVED,
+                        bytes_per_packet: 4,
+                        frames_per_packet: 1,
+                        bytes_per_frame: 4,
+                        channels_per_frame: 2,
+                        bits_per_channel: 32,
+                        reserved: 0,
+                    };
+                    AudioUnitSetProperty(
+                        unit,
+                        K_AUDIO_UNIT_PROP_STREAM_FORMAT,
+                        K_AUDIO_UNIT_SCOPE_INPUT,
+                        0,
+                        &asbd as *const _ as *const c_void,
+                        std::mem::size_of::<AudioStreamBasicDescription>() as u32,
+                    );
+                    let raw_ptr = Arc::as_ptr(&self.dsp) as *mut c_void;
+                    let cb = AURenderCallbackStruct {
+                        input_proc: audio_render_cb,
+                        input_proc_ref_con: raw_ptr,
+                    };
+                    AudioUnitSetProperty(
+                        unit,
+                        K_AUDIO_UNIT_PROP_SET_RENDER_CALLBACK,
+                        K_AUDIO_UNIT_SCOPE_INPUT,
+                        0,
+                        &cb as *const _ as *const c_void,
+                        std::mem::size_of::<AURenderCallbackStruct>() as u32,
+                    );
+                    if AudioUnitInitialize(unit) != 0 {
+                        AudioComponentInstanceDispose(unit);
+                        return;
+                    }
+                    self.unit = unit;
+                }
+            }
+            if !self.running && !self.unit.is_null() {
+                unsafe {
+                    if AudioOutputUnitStart(self.unit) == 0 {
+                        self.running = true;
+                    }
+                }
+            }
+        }
+
+        pub fn stop(&mut self) {
+            if self.running && !self.unit.is_null() {
+                unsafe {
+                    AudioOutputUnitStop(self.unit);
+                }
+                self.running = false;
+            }
+        }
+    }
+
+    impl Drop for Sink {
+        fn drop(&mut self) {
+            self.stop();
+            if !self.unit.is_null() {
+                unsafe {
+                    AudioUnitUninitialize(self.unit);
+                    AudioComponentInstanceDispose(self.unit);
+                }
+                self.unit = null_mut();
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod platform_audio {
+    use super::DspState;
+    use super::SAMPLE_RATE;
+    use std::ffi::c_void;
+    use std::ptr::null_mut;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::thread::JoinHandle;
+
+    #[repr(C)]
+    struct WaveFormatEx {
+        w_format_tag: u16,
+        n_channels: u16,
+        n_samples_per_sec: u32,
+        n_avg_bytes_per_sec: u32,
+        n_block_align: u16,
+        w_bits_per_sample: u16,
+        cb_size: u16,
+    }
+
+    #[repr(C)]
+    struct WaveHdr {
+        lp_data: *mut i16,
+        dw_buffer_length: u32,
+        dw_bytes_recorded: u32,
+        dw_user: usize,
+        dw_flags: u32,
+        dw_loops: u32,
+        lp_next: *mut c_void,
+        reserved: usize,
+    }
+
+    extern "system" {
+        fn waveOutOpen(phwo: *mut *mut c_void, u_device_id: u32, pwfx: *const WaveFormatEx, dw_callback: usize, dw_instance: usize, fdw_open: u32) -> u32;
+        fn waveOutClose(hwo: *mut c_void) -> u32;
+        fn waveOutPrepareHeader(hwo: *mut c_void, pwh: *mut WaveHdr, cbwh: u32) -> u32;
+        fn waveOutUnprepareHeader(hwo: *mut c_void, pwh: *mut WaveHdr, cbwh: u32) -> u32;
+        fn waveOutWrite(hwo: *mut c_void, pwh: *mut WaveHdr, cbwh: u32) -> u32;
+        fn waveOutReset(hwo: *mut c_void) -> u32;
+    }
+
+    pub struct Sink {
+        dsp: Arc<Mutex<DspState>>,
+        active: Arc<AtomicBool>,
+        worker: Option<JoinHandle<()>>,
+    }
+
+    impl Sink {
+        pub fn new(dsp: Arc<Mutex<DspState>>) -> Self {
+            Self { dsp, active: Arc::new(AtomicBool::new(false)), worker: None }
+        }
+
+        pub fn ensure_running(&mut self) {
+            if self.active.load(Ordering::Relaxed) {
+                return;
+            }
+            self.stop();
+            let flag = Arc::new(AtomicBool::new(true));
+            self.active = flag.clone();
+            let dsp = self.dsp.clone();
+            self.worker = std::thread::Builder::new()
+                .name("pet-audio".into())
+                .spawn(move || unsafe {
+                    let wfx = WaveFormatEx {
+                        w_format_tag: 1, // WAVE_FORMAT_PCM
+                        n_channels: 2,
+                        n_samples_per_sec: SAMPLE_RATE as u32,
+                        n_avg_bytes_per_sec: SAMPLE_RATE as u32 * 4,
+                        n_block_align: 4,
+                        w_bits_per_sample: 16,
+                        cb_size: 0,
+                    };
+                    let mut hwo: *mut c_void = null_mut();
+                    if waveOutOpen(&mut hwo, 0xFFFF_FFFFu32, &wfx, 0, 0, 0) != 0 || hwo.is_null() {
+                        flag.store(false, Ordering::Relaxed);
+                        return;
+                    }
+                    const N_FRAMES: usize = 1024;
+                    const N_BUFS: usize = 3;
+                    let mut pcm = vec![vec![0i16; N_FRAMES * 2]; N_BUFS];
+                    let mut hdrs = [
+                        WaveHdr { lp_data: null_mut(), dw_buffer_length: (N_FRAMES * 4) as u32, dw_bytes_recorded: 0, dw_user: 0, dw_flags: 1, dw_loops: 0, lp_next: null_mut(), reserved: 0 },
+                        WaveHdr { lp_data: null_mut(), dw_buffer_length: (N_FRAMES * 4) as u32, dw_bytes_recorded: 0, dw_user: 0, dw_flags: 1, dw_loops: 0, lp_next: null_mut(), reserved: 0 },
+                        WaveHdr { lp_data: null_mut(), dw_buffer_length: (N_FRAMES * 4) as u32, dw_bytes_recorded: 0, dw_user: 0, dw_flags: 1, dw_loops: 0, lp_next: null_mut(), reserved: 0 },
+                    ];
+                    let mut fl = [0.0f32; N_FRAMES];
+                    let mut fr = [0.0f32; N_FRAMES];
+                    for (i, h) in hdrs.iter_mut().enumerate() {
+                        h.lp_data = pcm[i].as_mut_ptr();
+                        let _ = waveOutPrepareHeader(hwo, h, std::mem::size_of::<WaveHdr>() as u32);
+                    }
+                    while flag.load(Ordering::Relaxed) {
+                        let mut wrote = false;
+                        for (i, h) in hdrs.iter_mut().enumerate() {
+                            if (h.dw_flags & 1) != 0 {
+                                if let Ok(mut st) = dsp.lock() {
+                                    st.render(&mut fl, &mut fr);
+                                } else {
+                                    fl.fill(0.0);
+                                    fr.fill(0.0);
+                                }
+                                for f in 0..N_FRAMES {
+                                    pcm[i][f * 2] = (fl[f] * 32767.0).clamp(-32767.0, 32767.0) as i16;
+                                    pcm[i][f * 2 + 1] = (fr[f] * 32767.0).clamp(-32767.0, 32767.0) as i16;
+                                }
+                                let _ = waveOutWrite(hwo, h, std::mem::size_of::<WaveHdr>() as u32);
+                                wrote = true;
+                            }
+                        }
+                        if !wrote {
+                            std::thread::sleep(std::time::Duration::from_millis(8));
+                        }
+                    }
+                    let _ = waveOutReset(hwo);
+                    for h in &mut hdrs {
+                        let _ = waveOutUnprepareHeader(hwo, h, std::mem::size_of::<WaveHdr>() as u32);
+                    }
+                    let _ = waveOutClose(hwo);
+                })
+                .ok();
+        }
+
+        pub fn stop(&mut self) {
+            self.active.store(false, Ordering::Relaxed);
+            if let Some(h) = self.worker.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    impl Drop for Sink {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod platform_audio {
+    use super::DspState;
+    use super::SAMPLE_RATE;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::thread::JoinHandle;
+
+    pub struct Sink {
+        dsp: Arc<Mutex<DspState>>,
+        active: Arc<AtomicBool>,
+        worker: Option<JoinHandle<()>>,
+    }
+
+    impl Sink {
+        pub fn new(dsp: Arc<Mutex<DspState>>) -> Self {
+            Self { dsp, active: Arc::new(AtomicBool::new(false)), worker: None }
+        }
+
+        pub fn ensure_running(&mut self) {
+            if self.active.load(Ordering::Relaxed) {
+                return;
+            }
+            self.stop();
+            let flag = Arc::new(AtomicBool::new(true));
+            self.active = flag.clone();
+            let dsp = self.dsp.clone();
+            let rate = format!("{}", SAMPLE_RATE as u32);
+            self.worker = std::thread::Builder::new()
+                .name("pet-audio".into())
+                .spawn(move || {
+                    let candidates: &[(&str, &[&str])] = &[
+                        ("pw-cat", &["--playback", "--raw", "--rate", &rate, "--channels", "2", "--format", "s16", "-"]),
+                        ("paplay", &["--raw", "--rate=44100", "--format=s16le", "--channels=2"]),
+                        ("aplay", &["-q", "-f", "S16_LE", "-r", "44100", "-c", "2", "-t", "raw", "-"]),
+                    ];
+                    let mut child = None;
+                    for (bin, args) in candidates {
+                        if let Ok(c) = Command::new(bin)
+                            .args(*args)
+                            .stdin(Stdio::piped())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .spawn()
+                        {
+                            child = Some(c);
+                            break;
+                        }
+                    }
+                    let Some(mut ch) = child else {
+                        flag.store(false, Ordering::Relaxed);
+                        return;
+                    };
+                    let Some(mut stdin) = ch.stdin.take() else {
+                        let _ = ch.kill();
+                        let _ = ch.wait();
+                        flag.store(false, Ordering::Relaxed);
+                        return;
+                    };
+                    const N_FRAMES: usize = 1024;
+                    let mut fl = [0.0f32; N_FRAMES];
+                    let mut fr = [0.0f32; N_FRAMES];
+                    let mut bytes = vec![0u8; N_FRAMES * 4];
+                    while flag.load(Ordering::Relaxed) {
+                        if let Ok(mut st) = dsp.lock() {
+                            st.render(&mut fl, &mut fr);
+                        } else {
+                            fl.fill(0.0);
+                            fr.fill(0.0);
+                        }
+                        for i in 0..N_FRAMES {
+                            let l = (fl[i] * 32767.0).clamp(-32767.0, 32767.0) as i16;
+                            let r = (fr[i] * 32767.0).clamp(-32767.0, 32767.0) as i16;
+                            let le = l.to_le_bytes();
+                            let re = r.to_le_bytes();
+                            bytes[i * 4] = le[0];
+                            bytes[i * 4 + 1] = le[1];
+                            bytes[i * 4 + 2] = re[0];
+                            bytes[i * 4 + 3] = re[1];
+                        }
+                        if stdin.write_all(&bytes).is_err() {
+                            break;
+                        }
+                    }
+                    drop(stdin);
+                    let _ = ch.kill();
+                    let _ = ch.wait();
+                    flag.store(false, Ordering::Relaxed);
+                })
+                .ok();
+        }
+
+        pub fn stop(&mut self) {
+            self.active.store(false, Ordering::Relaxed);
+            if let Some(h) = self.worker.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    impl Drop for Sink {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -399,47 +788,9 @@ fn mix_f(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-unsafe extern "C" fn audio_render_cb(
-    in_ref_con: *mut c_void,
-    _io_action_flags: *mut u32,
-    _in_time_stamp: *const c_void,
-    _in_bus_number: u32,
-    in_number_frames: u32,
-    io_data: *mut AudioBufferList,
-) -> i32 {
-    if in_ref_con.is_null() || io_data.is_null() {
-        return 0;
-    }
-    let arc = &*(in_ref_con as *const Mutex<DspState>);
-    let abl = &mut *io_data;
-    let n = in_number_frames as usize;
-    let mut bufs: [*mut f32; 2] = [null_mut(), null_mut()];
-    for ch in 0..(abl.number_buffers as usize).min(2) {
-        bufs[ch] = abl.buffers[ch].data as *mut f32;
-    }
-    if bufs[0].is_null() {
-        return 0;
-    }
-    let l = std::slice::from_raw_parts_mut(bufs[0], n);
-    let r = if !bufs[1].is_null() {
-        std::slice::from_raw_parts_mut(bufs[1], n)
-    } else {
-        return 0;
-    };
-
-    if let Ok(mut st) = arc.try_lock() {
-        st.render(l, r);
-    } else {
-        l.fill(0.0);
-        r.fill(0.0);
-    }
-    0
-}
-
 pub struct AudioEngine {
     dsp: Arc<Mutex<DspState>>,
-    unit: *mut c_void,
-    running: bool,
+    sink: platform_audio::Sink,
     coat: CoatId,
     sleep_started_ms: f64,
     last_meow_ms: f64,
@@ -455,10 +806,10 @@ impl AudioEngine {
             st.master_gain = clamp(volume, 0.0, 1.0);
             st.kind = coat.animal();
         }
+        let sink = platform_audio::Sink::new(dsp.clone());
         Self {
             dsp,
-            unit: null_mut(),
-            running: false,
+            sink,
             coat,
             sleep_started_ms: -1e9,
             last_meow_ms: -1e9,
@@ -483,80 +834,11 @@ impl AudioEngine {
                 return;
             }
         }
-        if self.unit.is_null() {
-            unsafe {
-                let desc = AudioComponentDescription {
-                    component_type: K_AUDIO_UNIT_TYPE_OUTPUT,
-                    component_sub_type: K_AUDIO_UNIT_SUBTYPE_DEFAULT_OUTPUT,
-                    component_manufacturer: K_AUDIO_UNIT_MANUFACTURER_APPLE,
-                    component_flags: 0,
-                    component_flags_mask: 0,
-                };
-                let comp = AudioComponentFindNext(null_mut(), &desc);
-                if comp.is_null() {
-                    return;
-                }
-                let mut unit: *mut c_void = null_mut();
-                if AudioComponentInstanceNew(comp, &mut unit) != 0 || unit.is_null() {
-                    return;
-                }
-                let asbd = AudioStreamBasicDescription {
-                    sample_rate: SAMPLE_RATE as f64,
-                    format_id: K_AUDIO_FORMAT_LINEAR_PCM,
-                    format_flags: K_AUDIO_FORMAT_FLAG_IS_FLOAT
-                        | K_AUDIO_FORMAT_FLAG_IS_PACKED
-                        | K_AUDIO_FORMAT_FLAG_IS_NON_INTERLEAVED,
-                    bytes_per_packet: 4,
-                    frames_per_packet: 1,
-                    bytes_per_frame: 4,
-                    channels_per_frame: 2,
-                    bits_per_channel: 32,
-                    reserved: 0,
-                };
-                AudioUnitSetProperty(
-                    unit,
-                    K_AUDIO_UNIT_PROP_STREAM_FORMAT,
-                    K_AUDIO_UNIT_SCOPE_INPUT,
-                    0,
-                    &asbd as *const _ as *const c_void,
-                    std::mem::size_of::<AudioStreamBasicDescription>() as u32,
-                );
-                let raw_ptr = Arc::as_ptr(&self.dsp) as *mut c_void;
-                let cb = AURenderCallbackStruct {
-                    input_proc: audio_render_cb,
-                    input_proc_ref_con: raw_ptr,
-                };
-                AudioUnitSetProperty(
-                    unit,
-                    K_AUDIO_UNIT_PROP_SET_RENDER_CALLBACK,
-                    K_AUDIO_UNIT_SCOPE_INPUT,
-                    0,
-                    &cb as *const _ as *const c_void,
-                    std::mem::size_of::<AURenderCallbackStruct>() as u32,
-                );
-                if AudioUnitInitialize(unit) != 0 {
-                    AudioComponentInstanceDispose(unit);
-                    return;
-                }
-                self.unit = unit;
-            }
-        }
-        if !self.running && !self.unit.is_null() {
-            unsafe {
-                if AudioOutputUnitStart(self.unit) == 0 {
-                    self.running = true;
-                }
-            }
-        }
+        self.sink.ensure_running();
     }
 
     fn stop_unit(&mut self) {
-        if self.running && !self.unit.is_null() {
-            unsafe {
-                AudioOutputUnitStop(self.unit);
-            }
-            self.running = false;
-        }
+        self.sink.stop();
     }
 
     pub fn set_coat(&mut self, coat: CoatId) {
@@ -702,13 +984,6 @@ impl AudioEngine {
 impl Drop for AudioEngine {
     fn drop(&mut self) {
         self.stop_unit();
-        if !self.unit.is_null() {
-            unsafe {
-                AudioUnitUninitialize(self.unit);
-                AudioComponentInstanceDispose(self.unit);
-            }
-            self.unit = null_mut();
-        }
     }
 }
 

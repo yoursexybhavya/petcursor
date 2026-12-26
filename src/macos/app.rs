@@ -2,7 +2,7 @@ use crate::audio::AudioEngine;
 use crate::clips::ClipId;
 use crate::controller::{PetController, PetState, SwatSide};
 use crate::macos::metal::{
-    pet_tight_rect, yarn_tight_rect, MetalContext, MetalSurface,
+    pet_tight_rect, yarn_tight_rect, GpuDotUniforms, MetalContext, MetalSurface,
 };
 use crate::macos::objc::{
     ca_transaction_begin_no_actions, ca_transaction_commit, cf_str, class_addMethod, cls, msg0,
@@ -11,12 +11,11 @@ use crate::macos::objc::{
     CACurrentMediaTime, CFMachPortCreateRunLoopSource, CFMachPortInvalidate, CFRelease,
     CFRunLoopAddSource, CFRunLoopGetMain, CGDisplayHideCursor, CGDisplayShowCursor, CGEventCreate,
     CGEventGetDoubleValueField, CGEventGetFlags, CGEventGetIntegerValueField, CGEventGetLocation,
-    CGEventRef, CGEventSourceButtonState,
-    CGEventSourceCounterForEventType, CGEventSourceFlagsState, CGEventTapCreate, CGEventTapEnable,
-    CGMainDisplayID, CGPoint, CGPreflightListenEventAccess, CGRect, CGRequestListenEventAccess,
-    CGSMainConnectionID, CGSSetConnectionProperty, CGSize, CGWindowLevelForKey, Class,
-    GlobalBlock, GlobalMonitorBlock, Id, Sel, kCFBooleanTrue, kCFRunLoopCommonModes,
-    _NSConcreteGlobalBlock, NIL, NO, YES,
+    CGEventRef, CGEventSourceButtonState, CGEventSourceCounterForEventType,
+    CGEventSourceFlagsState, CGEventTapCreate, CGEventTapEnable, CGMainDisplayID, CGPoint,
+    CGPreflightListenEventAccess, CGRect, CGRequestListenEventAccess, CGSMainConnectionID,
+    CGSSetConnectionProperty, CGWindowLevelForKey, Class, GlobalBlock, GlobalMonitorBlock, Id,
+    Sel, kCFBooleanTrue, kCFRunLoopCommonModes, _NSConcreteGlobalBlock, NIL, NO, YES,
 };
 use crate::macos::studio::{StudioCommand, StudioTab, StudioWindow};
 use crate::math::SIN_E;
@@ -30,11 +29,6 @@ use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static SIGNAL_EXIT: AtomicBool = AtomicBool::new(false);
-
-const PET_BASE_W: f64 = 290.0;
-const PET_BASE_H: f64 = 310.0;
-const YARN_PANEL_SIZE: f64 = 280.0;
-const DOT_PANEL_SIZE: f64 = 24.0;
 
 extern "C" {
     fn CFAbsoluteTimeGetCurrent() -> f64;
@@ -94,26 +88,19 @@ impl Default for Prefs {
 }
 
 impl Prefs {
-    fn path() -> Option<PathBuf> {
+    fn app_support_dir(name: &str) -> Option<PathBuf> {
         let home = std::env::var_os("HOME")?;
         Some(
             PathBuf::from(home)
                 .join("Library")
                 .join("Application Support")
-                .join("PatCursor")
+                .join(name)
                 .join("prefs.ini"),
         )
     }
 
-    fn legacy_path() -> Option<PathBuf> {
-        let home = std::env::var_os("HOME")?;
-        Some(
-            PathBuf::from(home)
-                .join("Library")
-                .join("Application Support")
-                .join("CatCursor")
-                .join("prefs.ini"),
-        )
+    fn path() -> Option<PathBuf> {
+        Self::app_support_dir("PetCursor")
     }
 
     fn load() -> Self {
@@ -121,8 +108,10 @@ impl Prefs {
         let Some(path) = Self::path() else { return p };
         let (txt, migrated) = if let Ok(s) = fs::read_to_string(&path) {
             (s, false)
-        } else if let Some(old) = Self::legacy_path().and_then(|lp| fs::read_to_string(lp).ok()) {
-            (old, true)
+        } else if let Some(s) = Self::app_support_dir("PatCursor").and_then(|lp| fs::read_to_string(lp).ok()) {
+            (s, true)
+        } else if let Some(s) = Self::app_support_dir("CatCursor").and_then(|lp| fs::read_to_string(lp).ok()) {
+            (s, true)
         } else {
             return p;
         };
@@ -188,12 +177,22 @@ struct CursorGuard {
     hide_count: u32,
     bg_set: bool,
     front_pid: i32,
+    last_pid_poll_ms: f64,
+    last_zone: u8,
     last_refresh_ms: f64,
 }
 
 impl CursorGuard {
     fn new() -> Self {
-        Self { hidden: false, hide_count: 0, bg_set: false, front_pid: -1, last_refresh_ms: -1e9 }
+        Self {
+            hidden: false,
+            hide_count: 0,
+            bg_set: false,
+            front_pid: -1,
+            last_pid_poll_ms: -1e9,
+            last_zone: 0,
+            last_refresh_ms: -1e9,
+        }
     }
 
     unsafe fn current_front_pid() -> i32 {
@@ -206,7 +205,7 @@ impl CursorGuard {
         }
     }
 
-    fn maintain_hidden(&mut self, hide: bool, now_ms: f64) {
+    fn maintain_hidden(&mut self, hide: bool, zone: u8, now_ms: f64) {
         unsafe {
             let did = CGMainDisplayID();
             if hide {
@@ -217,21 +216,35 @@ impl CursorGuard {
                     CFRelease(key);
                     self.bg_set = true;
                 }
-                let cur_front = Self::current_front_pid();
-                if !self.hidden {
-                    CGDisplayHideCursor(did);
-                    self.hide_count = 1;
-                    self.hidden = true;
-                    self.front_pid = cur_front;
-                    self.last_refresh_ms = now_ms;
-                } else if cur_front != self.front_pid || (now_ms - self.last_refresh_ms) >= 100.0 {
-                    // Balanced Show+Hide re-asserts hiding if the foreground app/Dock/Menubar changed cursor shape
-                    // without ever inflating WindowServer's internal hide depth above 1.
+                if (now_ms - self.last_pid_poll_ms) >= 220.0 || !self.hidden {
+                    self.last_pid_poll_ms = now_ms;
+                    let cur_front = Self::current_front_pid();
+                    if !self.hidden {
+                        CGDisplayHideCursor(did);
+                        self.hide_count = 1;
+                        self.hidden = true;
+                        self.front_pid = cur_front;
+                        self.last_zone = zone;
+                        self.last_refresh_ms = now_ms;
+                        return;
+                    }
+                    if cur_front != self.front_pid {
+                        CGDisplayShowCursor(did);
+                        CGDisplayHideCursor(did);
+                        self.front_pid = cur_front;
+                        self.last_zone = zone;
+                        self.last_refresh_ms = now_ms;
+                        return;
+                    }
+                }
+                if (zone != self.last_zone && zone != 0)
+                    || (now_ms - self.last_refresh_ms) >= 350.0
+                {
                     CGDisplayShowCursor(did);
                     CGDisplayHideCursor(did);
-                    self.front_pid = cur_front;
                     self.last_refresh_ms = now_ms;
                 }
+                self.last_zone = zone;
             } else if self.hidden || self.hide_count > 0 {
                 while self.hide_count > 0 {
                     CGDisplayShowCursor(did);
@@ -239,6 +252,7 @@ impl CursorGuard {
                 }
                 self.hidden = false;
                 self.front_pid = -1;
+                self.last_zone = 0;
             }
         }
     }
@@ -246,7 +260,7 @@ impl CursorGuard {
 
 impl Drop for CursorGuard {
     fn drop(&mut self) {
-        self.maintain_hidden(false, 0.0);
+        self.maintain_hidden(false, 0, 0.0);
     }
 }
 
@@ -279,22 +293,10 @@ pub struct AppState {
     cursor: CursorGuard,
 
     metal: MetalContext,
-    pet_panel: Id,
-    pet_surface: MetalSurface,
-    pet_panel_size: (f64, f64),
-    last_pet_origin: (f64, f64),
+    overlay_panel: Id,
+    overlay_surface: MetalSurface,
     overlay_visible: bool,
-
-    dot_panel: Id,
-    dot_layer: Id,
-    dot_visible: bool,
-    last_dot_origin: (f64, f64),
-    last_dot_pressed: bool,
-
-    yarn_panel: Id,
-    yarn_surface: MetalSurface,
-    yarn_visible: bool,
-    last_yarn_origin: (f64, f64),
+    last_overlay_rect: CGRect,
 
     screen_cocoa_rect: CGRect,
     screen_top: (f32, f32, f32, f32),
@@ -309,6 +311,7 @@ pub struct AppState {
     _status_item: Id,
     menu: Id,
     handler_obj: Id,
+    drag_pb: Id,
     _scroll_global_mon: Id,
     _scroll_local_mon: Id,
     gpu_frame: Box<GpuFrame>,
@@ -317,6 +320,9 @@ pub struct AppState {
     timer: *mut c_void,
     last_tick_s: f64,
     last_input_ms: f64,
+    last_listen_check_ms: f64,
+    last_scroll_ev_ms: f64,
+    last_fallback_scroll_ms: f64,
     last_poll_pos: (f32, f32),
     prev_btns: [bool; 3],
     prev_ev_counts: [u32; 4],
@@ -384,11 +390,19 @@ impl AppState {
         }
     }
 
-    fn should_show_dot(&self) -> bool {
-        let should_hide_overlay = self.paused || self.inside_studio;
-        let studio_play_dot = self.inside_studio && self.studio.wants_play_dot();
-        let hide_desktop_arrow = self.prefs.cursor_replace && !should_hide_overlay;
-        (hide_desktop_arrow || studio_play_dot) && !self.menu_open
+    fn cursor_zone(&self) -> u8 {
+        if self.inside_studio || self.paused || !self.prefs.cursor_replace {
+            return 0;
+        }
+        let (_, sy, _, sh) = self.screen_top;
+        let gy = self.last_poll_pos.1;
+        if gy < sy + 42.0 {
+            1
+        } else if gy > sy + sh - 86.0 {
+            2
+        } else {
+            0
+        }
     }
 
     fn sync_cursor_visibility(&mut self, allow_show_panels: bool, now_ms: f64) {
@@ -396,53 +410,29 @@ impl AppState {
         let studio_play_dot = self.inside_studio && self.studio.wants_play_dot();
         let hide_desktop_arrow = self.prefs.cursor_replace && !should_hide_overlay;
         let hide_cursor = (hide_desktop_arrow || studio_play_dot) && !self.menu_open;
-        self.cursor.maintain_hidden(hide_cursor, now_ms);
+        let zone = self.cursor_zone();
+        self.cursor.maintain_hidden(hide_cursor, zone, now_ms);
         self.studio.set_play_cursor_hidden(studio_play_dot && !self.menu_open);
-
-        // Show #dot across the desktop (whenever Cursor: Dot is enabled) AND across the Studio Play workspace
-        let show_dot = hide_cursor;
 
         unsafe {
             if should_hide_overlay {
                 if self.overlay_visible {
                     self.overlay_visible = false;
-                    let _: () = msg1(self.pet_panel, c"orderOut:", NIL);
-                }
-                if self.yarn_visible {
-                    self.yarn_visible = false;
-                    let _: () = msg1(self.yarn_panel, c"orderOut:", NIL);
+                    let _: () = msg1(self.overlay_panel, c"orderOut:", NIL);
                 }
                 let _: () = msg1(self.yarn_hit_panel, c"orderOut:", NIL);
             } else if allow_show_panels {
                 if !self.overlay_visible {
                     self.overlay_visible = true;
-                    let _: () = msg1(self.pet_panel, c"orderFrontRegardless", NIL);
+                    let _: () = msg1(self.overlay_panel, c"orderFrontRegardless", NIL);
                 }
                 if self.prefs.yarn {
-                    if !self.yarn_visible {
-                        self.yarn_visible = true;
-                        let _: () = msg1(self.yarn_panel, c"orderFrontRegardless", NIL);
-                    }
                     let _: () = msg1(self.yarn_hit_panel, c"orderFrontRegardless", NIL);
                 } else {
-                    if self.yarn_visible {
-                        self.yarn_visible = false;
-                        let _: () = msg1(self.yarn_panel, c"orderOut:", NIL);
-                    }
                     let _: () = msg1(self.yarn_hit_panel, c"orderOut:", NIL);
                 }
-            } else if !self.prefs.yarn && self.yarn_visible {
-                self.yarn_visible = false;
-                let _: () = msg1(self.yarn_panel, c"orderOut:", NIL);
+            } else if !self.prefs.yarn {
                 let _: () = msg1(self.yarn_hit_panel, c"orderOut:", NIL);
-            }
-
-            if !show_dot && self.dot_visible {
-                self.dot_visible = false;
-                let _: () = msg1(self.dot_panel, c"orderOut:", NIL);
-            } else if show_dot && allow_show_panels && !self.dot_visible {
-                self.dot_visible = true;
-                let _: () = msg1(self.dot_panel, c"orderFrontRegardless", NIL);
             }
         }
     }
@@ -457,18 +447,6 @@ impl AppState {
     fn sync_scale(&mut self) {
         let s = self.prefs.scale * (1.0 - 0.42 * self.menu_shrink);
         self.controller.set_scale(s);
-
-        let pw = (PET_BASE_W * self.prefs.scale as f64).ceil().max(240.0);
-        let ph = (PET_BASE_H * self.prefs.scale as f64).ceil().max(260.0);
-        if (pw - self.pet_panel_size.0).abs() >= 1.0 || (ph - self.pet_panel_size.1).abs() >= 1.0 {
-            self.pet_panel_size = (pw, ph);
-            unsafe {
-                ca_transaction_begin_no_actions();
-                let _: () = msg1(self.pet_panel, c"setContentSize:", CGSize { width: pw, height: ph });
-                self.pet_surface.resize(pw, ph, self.screen_scale);
-                ca_transaction_commit();
-            }
-        }
     }
 
     fn apply_studio_commands(&mut self) {
@@ -590,33 +568,24 @@ impl AppState {
                 self.last_input_ms = now_ms;
             }
 
-            // Detect real Finder/Desktop file drags via NSDragPboard ("Apple CFPasteboard drag")
-            let drag_pb: Id = msg1(
-                cls(c"NSPasteboard"),
-                c"pasteboardWithName:",
-                ns_string("Apple CFPasteboard drag"),
-            );
-            let cur_cc: isize = if !drag_pb.is_null() {
-                msg0(drag_pb, c"changeCount")
-            } else {
-                self.idle_drag_cc
-            };
+            // Detect Finder/Desktop/App drags ONLY when primary button is held (no per-frame pboardd IPC otherwise)
             if !b0 || self.inside_studio || self.paused || self.menu_open || self.yarn_held {
-                if !b0 {
-                    self.idle_drag_cc = cur_cc;
+                if !b0 && self.prev_btns[0] && !self.drag_pb.is_null() {
+                    self.idle_drag_cc = msg0(self.drag_pb, c"changeCount");
                 }
                 if self.desktop_file_drag {
                     self.desktop_file_drag = false;
                     self.controller.drop();
                 }
-            } else if !self.desktop_file_drag && cur_cc != self.idle_drag_cc && !drag_pb.is_null() {
-                let types: Id = msg0(drag_pb, c"types");
-                let has_file = !types.is_null()
-                    && (msg1::<Id, i8>(types, c"containsObject:", ns_string("public.file-url")) != 0
-                        || msg1::<Id, i8>(types, c"containsObject:", ns_string("NSFilenamesPboardType")) != 0);
-                if has_file {
-                    self.desktop_file_drag = true;
-                    self.controller.grab(14.0, 0.0, None);
+            } else if !self.desktop_file_drag && !self.drag_pb.is_null() {
+                let cur_cc: isize = msg0(self.drag_pb, c"changeCount");
+                if cur_cc != self.idle_drag_cc {
+                    let types: Id = msg0(self.drag_pb, c"types");
+                    let n_types: usize = if !types.is_null() { msg0(types, c"count") } else { 0 };
+                    if n_types > 0 {
+                        self.desktop_file_drag = true;
+                        self.controller.grab(16.0, 0.0, None);
+                    }
                 }
             }
 
@@ -656,45 +625,26 @@ impl AppState {
                     self.controller.press(SwatSide::Both, lx, ly, now_ms);
                     self.last_input_ms = now_ms;
                 }
+                if !self.tap_verified
+                    && (now_ms - self.last_scroll_ev_ms) > 120.0
+                    && c_s != self.prev_ev_counts[3]
+                    && (now_ms - self.last_fallback_scroll_ms) >= 55.0
+                {
+                    let d_cnt = c_s.wrapping_sub(self.prev_ev_counts[3]).clamp(1, 3) as f32;
+                    self.last_fallback_scroll_ms = now_ms;
+                    self.last_input_ms = now_ms;
+                    self.controller.scroll(0.0, -110.0 * d_cnt, now_ms);
+                }
             }
             self.prev_ev_counts = [c_l, c_r, c_m, c_s];
             self.prev_btns = next_btns;
         }
     }
 
-    fn update_dot_panel(&mut self, hx: f32, hy: f32, prim_h: f64, show_dot: bool) {
-        if !show_dot {
-            return;
-        }
-        let origin_x = (hx as f64 - DOT_PANEL_SIZE * 0.5).round();
-        let origin_y = (prim_h - (hy as f64 + DOT_PANEL_SIZE * 0.5)).round();
-        let pos_changed = (origin_x - self.last_dot_origin.0).abs() >= 0.5
-            || (origin_y - self.last_dot_origin.1).abs() >= 0.5;
-        let press_changed = self.dot_pressed != self.last_dot_pressed;
-        if !pos_changed && !press_changed {
-            return;
-        }
-        unsafe {
-            ca_transaction_begin_no_actions();
-            if pos_changed {
-                self.last_dot_origin = (origin_x, origin_y);
-                let _: () = msg1(self.dot_panel, c"setFrameOrigin:", CGPoint { x: origin_x, y: origin_y });
-            }
-            if press_changed {
-                self.last_dot_pressed = self.dot_pressed;
-                let sz = if self.dot_pressed { 12.6 } else { 15.0 };
-                let off = (DOT_PANEL_SIZE - sz) * 0.5;
-                let _: () = msg1(self.dot_layer, c"setFrame:", CGRect::new(off, off, sz, sz));
-                let _: () = msg1(self.dot_layer, c"setCornerRadius:", sz * 0.5);
-            }
-            ca_transaction_commit();
-        }
-    }
-
     fn tick(&mut self) {
         let _pool = AutoreleasePool::new();
         if SIGNAL_EXIT.load(Ordering::SeqCst) {
-            self.cursor.maintain_hidden(false, 0.0);
+            self.cursor.maintain_hidden(false, 0, 0.0);
             unsafe {
                 let app: Id = msg0(cls(c"NSApplication"), c"sharedApplication");
                 let _: () = msg1(app, c"terminate:", NIL);
@@ -710,7 +660,10 @@ impl AppState {
         }
         let now_ms = now_s * 1000.0;
 
-        self.listen_access_ok = unsafe { AXIsProcessTrusted() != 0 || CGPreflightListenEventAccess() != 0 };
+        if (now_ms - self.last_listen_check_ms) >= 500.0 {
+            self.last_listen_check_ms = now_ms;
+            self.listen_access_ok = unsafe { AXIsProcessTrusted() != 0 || CGPreflightListenEventAccess() != 0 };
+        }
         self.apply_studio_commands();
         self.poll_pointer_and_buttons(now_ms);
 
@@ -784,15 +737,10 @@ impl AppState {
         }
 
         self.sync_cursor_visibility(false, now_ms);
-        let show_dot = self.should_show_dot();
 
-        // Update Studio Window when visible (and keep live #dot updated above Play views)
+        // Update Studio Window when visible (Play view draws #dot directly in its own Metal surface)
         if self.studio.visible {
             self.studio.tick(dt, now_ms, &self.metal, &mut self.audio);
-            if self.inside_studio && self.studio.wants_play_dot() {
-                let prim_h = Self::primary_screen_height();
-                self.update_dot_panel(self.last_poll_pos.0, self.last_poll_pos.1, prim_h, show_dot);
-            }
         }
 
         let mut desktop_state = PetState::Sleep;
@@ -802,17 +750,22 @@ impl AppState {
             let (s_rect, top_x, top_y, backing, fps) =
                 Self::active_screen_info(self.last_poll_pos.0, self.last_poll_pos.1);
             self.max_fps = fps;
-            if (s_rect.origin.x - self.screen_cocoa_rect.origin.x).abs() > 0.5
-                || (s_rect.origin.y - self.screen_cocoa_rect.origin.y).abs() > 0.5
-                || (s_rect.size.width - self.screen_cocoa_rect.size.width).abs() > 0.5
-                || (s_rect.size.height - self.screen_cocoa_rect.size.height).abs() > 0.5
+            if (s_rect.origin.x - self.last_overlay_rect.origin.x).abs() > 0.5
+                || (s_rect.origin.y - self.last_overlay_rect.origin.y).abs() > 0.5
+                || (s_rect.size.width - self.last_overlay_rect.size.width).abs() > 0.5
+                || (s_rect.size.height - self.last_overlay_rect.size.height).abs() > 0.5
                 || (backing - self.screen_scale).abs() > 0.01
             {
                 self.screen_cocoa_rect = s_rect;
+                self.last_overlay_rect = s_rect;
                 self.screen_top = (top_x, top_y, s_rect.size.width as f32, s_rect.size.height as f32);
                 self.screen_scale = backing;
-                self.pet_surface.resize(self.pet_panel_size.0, self.pet_panel_size.1, backing);
-                self.yarn_surface.resize(YARN_PANEL_SIZE, YARN_PANEL_SIZE, backing);
+                unsafe {
+                    ca_transaction_begin_no_actions();
+                    let _: () = msg2(self.overlay_panel, c"setFrame:display:", s_rect, NO);
+                    self.overlay_surface.resize(s_rect.size.width, s_rect.size.height, backing);
+                    ca_transaction_commit();
+                }
                 self.sync_yarn_bounds(false);
             }
 
@@ -953,91 +906,52 @@ impl AppState {
                 None
             };
 
-            // Follow cursor freely everywhere on screen including Menu Bar, Notch, Popovers, and Dock
-            let (sx, sy, _vp_w, _vp_h) = self.screen_top;
-            let prim_h = Self::primary_screen_height();
-            let render_x = out.x - sx;
-            let render_y = out.y - sy;
-
-            let (pw, ph) = self.pet_panel_size;
-            let p_left = (sx as f64 + render_x as f64 - pw * 0.5).floor();
-            let p_top = (sy as f64 + render_y as f64 - ph * 0.62).floor();
-            let p_cocoa_y = prim_h - (p_top + ph);
-            let anchor_local_x = sx as f32 + render_x - p_left as f32;
-            let anchor_local_y = sy as f32 + render_y - p_top as f32;
+            // Stationary per-screen Metal overlay: zero setFrameOrigin per frame, zero waitUntilScheduled stalls,
+            // and yarn + pet + #dot composite together identically to Studio Play.
+            let (sx, sy, vp_w, vp_h) = self.screen_top;
+            let anchor_local_x = out.x - sx;
+            let anchor_local_y = out.y - sy;
 
             pack_gpu_frame_opts(
                 &mut self.gpu_frame,
                 self.prefs.coat,
                 &out.pose,
                 out.scale,
-                pw as f32,
-                ph as f32,
+                vp_w,
+                vp_h,
                 anchor_local_x,
                 anchor_local_y,
                 ripple_info,
                 self.prefs.show_bones,
             );
-            let pet_rect = pet_tight_rect(&self.gpu_frame, pw as f32, ph as f32);
-
-            unsafe {
-                ca_transaction_begin_no_actions();
-                if (p_left - self.last_pet_origin.0).abs() >= 0.5
-                    || (p_cocoa_y - self.last_pet_origin.1).abs() >= 0.5
-                {
-                    self.last_pet_origin = (p_left, p_cocoa_y);
-                    let _: () = msg1(
-                        self.pet_panel,
-                        c"setFrameOrigin:",
-                        CGPoint { x: p_left, y: p_cocoa_y },
-                    );
-                }
+            let pet_rect = pet_tight_rect(&self.gpu_frame, vp_w, vp_h);
+            let dot_opt = if self.prefs.cursor_replace && !self.menu_open {
+                Some(GpuDotUniforms {
+                    geom: [out.hotspot_x - sx, out.hotspot_y - sy, 4.4, 2.5],
+                    opts: [1.0, if self.dot_pressed { 0.84 } else { 1.0 }, 0.18, 0.0],
+                })
+            } else {
+                None
+            };
+            if self.prefs.yarn {
+                let yu = self.yarn.pack_uniforms(vp_w, vp_h, sx, sy);
+                let y_rect = yarn_tight_rect(&yu, vp_w, vp_h);
                 self.metal.render_scene(
-                    &mut self.pet_surface,
+                    &mut self.overlay_surface,
+                    [0.0, 0.0, 0.0, 0.0],
+                    &[(&yu, y_rect)],
+                    &[(&self.gpu_frame, pet_rect)],
+                    dot_opt.as_ref(),
+                );
+            } else {
+                self.metal.render_scene(
+                    &mut self.overlay_surface,
                     [0.0, 0.0, 0.0, 0.0],
                     &[],
                     &[(&self.gpu_frame, pet_rect)],
-                    None,
+                    dot_opt.as_ref(),
                 );
-                ca_transaction_commit();
             }
-
-            if self.prefs.yarn {
-                let (ycx, ycy) = self.yarn.center_2d();
-                let y_left = (ycx as f64 - YARN_PANEL_SIZE * 0.5).floor();
-                let y_top = (ycy as f64 - YARN_PANEL_SIZE * 0.5).floor();
-                let y_cocoa_y = prim_h - (y_top + YARN_PANEL_SIZE);
-                let yu = self.yarn.pack_uniforms(
-                    YARN_PANEL_SIZE as f32,
-                    YARN_PANEL_SIZE as f32,
-                    y_left as f32,
-                    y_top as f32,
-                );
-                let y_rect = yarn_tight_rect(&yu, YARN_PANEL_SIZE as f32, YARN_PANEL_SIZE as f32);
-                unsafe {
-                    ca_transaction_begin_no_actions();
-                    if (y_left - self.last_yarn_origin.0).abs() >= 0.5
-                        || (y_cocoa_y - self.last_yarn_origin.1).abs() >= 0.5
-                    {
-                        self.last_yarn_origin = (y_left, y_cocoa_y);
-                        let _: () = msg1(
-                            self.yarn_panel,
-                            c"setFrameOrigin:",
-                            CGPoint { x: y_left, y: y_cocoa_y },
-                        );
-                    }
-                    self.metal.render_scene(
-                        &mut self.yarn_surface,
-                        [0.0, 0.0, 0.0, 0.0],
-                        &[(&yu, y_rect)],
-                        &[],
-                        None,
-                    );
-                    ca_transaction_commit();
-                }
-            }
-
-            self.update_dot_panel(out.hotspot_x, out.hotspot_y, prim_h, show_dot);
         }
 
         self.sync_cursor_visibility(true, now_ms);
@@ -1093,7 +1007,7 @@ impl AppState {
                 item
             };
 
-            add_item(self.menu, "Open Pat cursor Window", Some(c"onOpenStudio:"), 0, false, "");
+            add_item(self.menu, "Open Pet cursor Window", Some(c"onOpenStudio:"), 0, false, "");
             if !self.listen_access_ok {
                 add_item(
                     self.menu,
@@ -1180,7 +1094,7 @@ impl AppState {
             let _: () = msg0(snd_sub, c"release");
 
             let _: () = msg1(self.menu, c"addItem:", msg0::<Id>(cls(c"NSMenuItem"), c"separatorItem"));
-            add_item(self.menu, "Quit Pat cursor", Some(c"onQuit:"), 0, false, "q");
+            add_item(self.menu, "Quit Pet cursor", Some(c"onQuit:"), 0, false, "q");
         }
     }
 }
@@ -1206,6 +1120,7 @@ unsafe fn dispatch_scroll_event(ev: Id, is_global: bool) {
     let now_ms = CACurrentMediaTime() * 1000.0;
     with_state(|st| {
         st.last_input_ms = now_ms;
+        st.last_scroll_ev_ms = now_ms;
         if st.studio.visible && st.studio.pointer_inside {
             if !is_global && st.studio.tab() == StudioTab::SpriteSheet {
                 st.studio.on_scroll(sx, sy, now_ms);
@@ -1373,6 +1288,7 @@ unsafe extern "C" fn event_tap_cb(
         22 => {
             st.tap_verified = true;
             st.last_input_ms = now_ms;
+            st.last_scroll_ev_ms = now_ms;
             st.prev_ev_counts[3] = CGEventSourceCounterForEventType(0, 22);
             st.last_tap_ev_ms[3] = now_ms;
             let continuous = CGEventGetIntegerValueField(event, 88) != 0;
@@ -1539,7 +1455,7 @@ extern "C" fn on_select_volume(_self: Id, _sel: *mut c_void, sender: Id) {
 extern "C" fn on_quit(_self: Id, _sel: *mut c_void, _sender: Id) {
     unsafe {
         with_state(|st| {
-            st.cursor.maintain_hidden(false, 0.0);
+            st.cursor.maintain_hidden(false, 0, 0.0);
             if !st.timer.is_null() {
                 CFRunLoopTimerInvalidate(st.timer);
             }
@@ -1687,30 +1603,6 @@ unsafe fn make_overlay_panel(panel_cls: Class, rect: CGRect, level: isize, ignor
     panel
 }
 
-unsafe fn make_dot_panel(panel_cls: Class, level: isize) -> (Id, Id) {
-    let panel = make_overlay_panel(panel_cls, CGRect::new(0.0, 0.0, DOT_PANEL_SIZE, DOT_PANEL_SIZE), level, true, None);
-    let view: Id = msg0(panel, c"contentView");
-    let _: () = msg1(view, c"setWantsLayer:", YES);
-    let root: Id = msg0(view, c"layer");
-    let dot: Id = msg0(cls(c"CALayer"), c"layer");
-    let sz = 15.0f64;
-    let off = (DOT_PANEL_SIZE - sz) * 0.5;
-    let _: () = msg1(dot, c"setFrame:", CGRect::new(off, off, sz, sz));
-    let _: () = msg1(dot, c"setCornerRadius:", sz * 0.5);
-    let fill_ns: Id = msg4(cls(c"NSColor"), c"colorWithSRGBRed:green:blue:alpha:", 0.02, 0.02, 0.02, 1.0);
-    let fill_cg: *const c_void = msg0(fill_ns, c"CGColor");
-    let _: () = msg1(dot, c"setBackgroundColor:", fill_cg);
-    let rim_ns: Id = msg4(cls(c"NSColor"), c"colorWithSRGBRed:green:blue:alpha:", 0.965, 0.965, 0.953, 1.0);
-    let rim_cg: *const c_void = msg0(rim_ns, c"CGColor");
-    let _: () = msg1(dot, c"setBorderColor:", rim_cg);
-    let _: () = msg1(dot, c"setBorderWidth:", 2.4f64);
-    let _: () = msg1(dot, c"setShadowOpacity:", 0.25f32);
-    let _: () = msg1(dot, c"setShadowRadius:", 2.2f64);
-    let _: () = msg1(dot, c"setShadowOffset:", crate::macos::objc::CGSize { width: 0.0, height: -1.0 });
-    let _: () = msg1(root, c"addSublayer:", dot);
-    (panel, dot)
-}
-
 pub fn run_app() {
     unsafe {
         let _pool = AutoreleasePool::new();
@@ -1739,7 +1631,7 @@ pub fn run_app() {
         let quit_it: Id = msg3(
             msg0::<Id>(cls(c"NSMenuItem"), c"alloc"),
             c"initWithTitle:action:keyEquivalent:",
-            ns_string("Quit Pat cursor"),
+            ns_string("Quit Pet cursor"),
             sel(c"onQuit:"),
             ns_string("q"),
         );
@@ -1781,25 +1673,11 @@ pub fn run_app() {
             true,
         );
 
-        // Strict panel Z-order: dot_panel (top) > pet_panel > yarn_panel
+        // Single stationary per-screen Metal overlay covering active screen (draws yarn + pet + #dot atomically)
         let max_level = CGWindowLevelForKey(14) as isize;
-        let pw = (PET_BASE_W * prefs.scale as f64).ceil().max(240.0);
-        let ph = (PET_BASE_H * prefs.scale as f64).ceil().max(260.0);
-        let pet_panel = make_overlay_panel(overlay_panel_cls, CGRect::new(0.0, 0.0, pw, ph), max_level - 1, true, None);
-        let pet_view: Id = msg0(pet_panel, c"contentView");
-        let pet_surface = metal.create_surface_with_tx(pet_view, pw, ph, backing, true);
-
-        let (dot_panel, dot_layer) = make_dot_panel(overlay_panel_cls, max_level);
-
-        let yarn_panel = make_overlay_panel(
-            overlay_panel_cls,
-            CGRect::new(0.0, 0.0, YARN_PANEL_SIZE, YARN_PANEL_SIZE),
-            max_level - 2,
-            true,
-            None,
-        );
-        let yarn_view: Id = msg0(yarn_panel, c"contentView");
-        let yarn_surface = metal.create_surface_with_tx(yarn_view, YARN_PANEL_SIZE, YARN_PANEL_SIZE, backing, true);
+        let overlay_panel = make_overlay_panel(overlay_panel_cls, s_rect, max_level, true, None);
+        let overlay_view: Id = msg0(overlay_panel, c"contentView");
+        let overlay_surface = metal.create_surface(overlay_view, s_rect.size.width, s_rect.size.height, backing);
 
         let yarn_hit_panel = make_overlay_panel(
             overlay_panel_cls,
@@ -1817,13 +1695,13 @@ pub fn run_app() {
             cls(c"NSImage"),
             c"imageWithSystemSymbolName:accessibilityDescription:",
             ns_string("pawprint.fill"),
-            ns_string("Pat cursor"),
+            ns_string("Pet cursor"),
         );
         if !sym.is_null() {
             let _: () = msg1(sym, c"setTemplate:", YES);
             let _: () = msg1(btn, c"setImage:", sym);
         } else {
-            let _: () = msg1(btn, c"setTitle:", ns_string("Pat"));
+            let _: () = msg1(btn, c"setTitle:", ns_string("Pet"));
         }
         let menu: Id = msg0(cls(c"NSMenu"), c"new");
         let _: () = msg1(menu, c"setDelegate:", handler_obj);
@@ -1864,13 +1742,16 @@ pub fn run_app() {
             scroll_local_block as *mut GlobalMonitorBlock as Id,
         );
 
-        let drag_pb0: Id = msg1(
+        let drag_pb: Id = msg1(
             cls(c"NSPasteboard"),
             c"pasteboardWithName:",
             ns_string("Apple CFPasteboard drag"),
         );
-        let idle_drag_cc = if !drag_pb0.is_null() {
-            msg0(drag_pb0, c"changeCount")
+        if !drag_pb.is_null() {
+            let _: Id = msg0(drag_pb, c"retain");
+        }
+        let idle_drag_cc = if !drag_pb.is_null() {
+            msg0(drag_pb, c"changeCount")
         } else {
             0
         };
@@ -1894,20 +1775,10 @@ pub fn run_app() {
             audio,
             cursor: CursorGuard::new(),
             metal,
-            pet_panel,
-            pet_surface,
-            pet_panel_size: (pw, ph),
-            last_pet_origin: (-1e6, -1e6),
+            overlay_panel,
+            overlay_surface,
             overlay_visible: false,
-            dot_panel,
-            dot_layer,
-            dot_visible: false,
-            last_dot_origin: (-1e6, -1e6),
-            last_dot_pressed: false,
-            yarn_panel,
-            yarn_surface,
-            yarn_visible: false,
-            last_yarn_origin: (-1e6, -1e6),
+            last_overlay_rect: s_rect,
             screen_cocoa_rect: s_rect,
             screen_top: (top_x, top_y, s_rect.size.width as f32, s_rect.size.height as f32),
             screen_scale: backing,
@@ -1918,6 +1789,7 @@ pub fn run_app() {
             _status_item: status_item,
             menu,
             handler_obj,
+            drag_pb,
             _scroll_global_mon: scroll_global_mon,
             _scroll_local_mon: scroll_local_mon,
             gpu_frame: Box::new(GpuFrame::default()),
@@ -1925,6 +1797,9 @@ pub fn run_app() {
             timer: null_mut(),
             last_tick_s: CACurrentMediaTime(),
             last_input_ms: CACurrentMediaTime() * 1000.0,
+            last_listen_check_ms: CACurrentMediaTime() * 1000.0,
+            last_scroll_ev_ms: -1e9,
+            last_fallback_scroll_ms: -1e9,
             last_poll_pos: (init_x, init_y),
             prev_btns: [false; 3],
             prev_ev_counts: [

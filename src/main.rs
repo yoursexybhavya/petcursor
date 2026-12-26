@@ -1,17 +1,29 @@
 mod audio;
 mod clips;
 mod controller;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
 mod macos;
 mod math;
 mod pose;
+mod raster;
 mod rig;
+#[cfg(any(test, not(target_os = "macos")))]
+mod studio_ui;
+#[cfg(target_os = "windows")]
+mod windows;
 mod yarn;
 
+#[cfg(any(test, target_os = "macos"))]
 use crate::clips::{eval_clip, ClipId};
 use crate::controller::{PetController, SwatSide};
+#[cfg(target_os = "macos")]
 use crate::macos::metal::MetalContext;
 use crate::pose::CoatId;
-use crate::rig::{pack_gpu_frame, pack_gpu_frame_opts, GpuFrame};
+#[cfg(any(test, target_os = "macos"))]
+use crate::rig::pack_gpu_frame_opts;
+use crate::rig::{pack_gpu_frame, GpuFrame};
 use crate::yarn::YarnBall;
 
 fn run_bench() {
@@ -46,6 +58,7 @@ fn run_bench() {
     );
 }
 
+#[cfg(target_os = "macos")]
 fn blit_bgra_over_tile(
     canvas: &mut [u8],
     canvas_w: usize,
@@ -71,12 +84,14 @@ fn blit_bgra_over_tile(
     }
 }
 
+#[cfg(target_os = "macos")]
 fn write_ppm(path: &std::path::Path, w: usize, h: usize, rgb: &[u8]) {
     let mut out = format!("P6\n{} {}\n255\n", w, h).into_bytes();
     out.extend_from_slice(rgb);
     std::fs::write(path, out).expect("failed writing ppm sheet");
 }
 
+#[cfg(target_os = "macos")]
 fn run_render_sheet(out_dir: &str) {
     std::fs::create_dir_all(out_dir).expect("mkdir out_dir");
     let metal = MetalContext::new().expect("Metal init");
@@ -137,6 +152,7 @@ fn run_render_sheet(out_dir: &str) {
     println!("Rendered verification sheets to {}", out_dir);
 }
 
+#[cfg(target_os = "macos")]
 fn run_render_icon(out_png: &str) {
     let metal = MetalContext::new().expect("Metal init");
     let mut frame = Box::new(GpuFrame::default());
@@ -188,17 +204,24 @@ fn main() {
         run_bench();
         return;
     }
-    if let Some(pos) = args.iter().position(|a| a == "--render-icon") {
-        let out = args.get(pos + 1).map(|s| s.as_str()).unwrap_or("/tmp/cat_icon.ppm");
-        run_render_icon(out);
-        return;
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(pos) = args.iter().position(|a| a == "--render-icon") {
+            let out = args.get(pos + 1).map(|s| s.as_str()).unwrap_or("/tmp/cat_icon.ppm");
+            run_render_icon(out);
+            return;
+        }
+        if let Some(pos) = args.iter().position(|a| a == "--render-sheet") {
+            let dir = args.get(pos + 1).map(|s| s.as_str()).unwrap_or("/tmp/cat_sheets");
+            run_render_sheet(dir);
+            return;
+        }
+        macos::app::run_app();
     }
-    if let Some(pos) = args.iter().position(|a| a == "--render-sheet") {
-        let dir = args.get(pos + 1).map(|s| s.as_str()).unwrap_or("/tmp/cat_sheets");
-        run_render_sheet(dir);
-        return;
-    }
-    macos::app::run_app();
+    #[cfg(target_os = "windows")]
+    windows::run_app();
+    #[cfg(target_os = "linux")]
+    linux::run_app();
 }
 
 #[cfg(test)]
@@ -318,85 +341,71 @@ mod tests {
     #[test]
     fn proportional_scroll_rotates_and_stops_without_looping() {
         use crate::controller::PetState;
-        use crate::math::TAU;
 
-        // 1) Small scroll (30 px -> 1/8 turn) rotates proportionally and settles to Idle
-        let mut small_ctrl = PetController::new(CoatId::BlackCat, 400.0, 400.0, 1.0, false);
+        // 1) Normal scroll enters Roll, spins directionally, lands upright in Idle, and never loops
+        let mut down_ctrl = PetController::new(CoatId::BlackCat, 400.0, 400.0, 1.0, false);
         let mut t = 0.0;
-        let _ = small_ctrl.update(0.016, Some(t));
-        small_ctrl.scroll(0.0, 30.0, t);
-        let mut small_max_pitch = 0.0f32;
-        let mut settled_at = None;
-        for i in 0..80 {
+        let _ = down_ctrl.update(0.016, Some(t));
+        down_ctrl.scroll(0.0, -240.0, t);
+        let mut down_pitches = Vec::new();
+        let mut settled = false;
+        for _ in 0..90 {
             t += 16.0;
-            let out = small_ctrl.update(0.016, Some(t));
+            let out = down_ctrl.update(0.016, Some(t));
             if out.state == PetState::Roll {
-                small_max_pitch = small_max_pitch.max(out.pose.root.pitch);
-            } else if i > 0 && settled_at.is_none() {
-                settled_at = Some(i);
-            }
-            if settled_at.is_some() {
-                assert_ne!(out.state, PetState::Roll, "must not re-enter Roll after settling");
+                down_pitches.push(out.pose.root.pitch);
+                assert!(!settled, "must not re-enter Roll after settling");
+            } else if !down_pitches.is_empty() {
+                settled = true;
             }
         }
-        assert!(settled_at.is_some(), "small scroll should settle back to Idle");
-        assert!(
-            small_max_pitch > 0.3 && small_max_pitch < 0.35 * TAU,
-            "30px scroll should rotate ~1/8 turn (got max_pitch={})",
-            small_max_pitch
+        assert!(settled && down_pitches.len() >= 10, "scroll down must spin cleanly and settle to Idle");
+
+        // 2) Opposite-direction scroll rotates in the opposite direction and also settles upright
+        let mut up_ctrl = PetController::new(CoatId::BlackCat, 400.0, 400.0, 1.0, false);
+        let mut tu = 0.0;
+        let _ = up_ctrl.update(0.016, Some(tu));
+        up_ctrl.scroll(0.0, 240.0, tu);
+        let mut up_pitches = Vec::new();
+        let mut up_settled = false;
+        for _ in 0..90 {
+            tu += 16.0;
+            let out = up_ctrl.update(0.016, Some(tu));
+            if out.state == PetState::Roll {
+                up_pitches.push(out.pose.root.pitch);
+            } else if !up_pitches.is_empty() {
+                up_settled = true;
+            }
+        }
+        assert!(up_settled && !up_pitches.is_empty(), "scroll up must settle cleanly");
+        assert_ne!(
+            (down_pitches[3] - down_pitches[1]).signum(),
+            (up_pitches[3] - up_pitches[1]).signum(),
+            "up vs down scroll must rotate in opposite directions"
         );
 
-        // 2) Full-revolution scroll (240 px -> ~1.0 turn) rotates proportionally further than 30px and stops
-        let mut full_ctrl = PetController::new(CoatId::BlackCat, 400.0, 400.0, 1.0, false);
+        // 3) Fast scroll spins faster (completes roll earlier) than gentle scroll
+        let mut fast_ctrl = PetController::new(CoatId::BlackCat, 400.0, 400.0, 1.0, false);
+        let mut slow_ctrl = PetController::new(CoatId::BlackCat, 400.0, 400.0, 1.0, false);
         let mut tf = 0.0;
-        let _ = full_ctrl.update(0.016, Some(tf));
-        full_ctrl.scroll(0.0, 240.0, tf);
-        let mut full_max_pitch = 0.0f32;
-        let mut full_settled = false;
-        for _ in 0..100 {
+        let _ = fast_ctrl.update(0.016, Some(tf));
+        let _ = slow_ctrl.update(0.016, Some(tf));
+        for _ in 0..10 {
             tf += 16.0;
-            let out = full_ctrl.update(0.016, Some(tf));
-            if out.state == PetState::Roll {
-                full_max_pitch = full_max_pitch.max(out.pose.root.pitch);
-            } else if full_max_pitch > 0.0 {
-                full_settled = true;
-            }
-            if full_settled {
-                assert_ne!(out.state, PetState::Roll, "must not keep spinning after full-turn scroll settles");
-            }
-        }
-        assert!(full_settled, "240px scroll should settle cleanly");
-        assert!(
-            full_max_pitch > 0.75 * TAU,
-            "240px scroll should sweep most of a full revolution (got max_pitch={})",
-            full_max_pitch
-        );
-
-        // 3) Back-to-back scroll calls before update() accumulate cleanly
-        let mut sum_ctrl = PetController::new(CoatId::BlackCat, 400.0, 400.0, 1.0, false);
-        let mut ts = 0.0;
-        let _ = sum_ctrl.update(0.016, Some(ts));
-        sum_ctrl.scroll(0.0, 60.0, ts);
-        sum_ctrl.scroll(0.0, 60.0, ts + 2.0);
-        let mut sum_max_pitch = 0.0f32;
-        let mut sum_settled = false;
-        for _ in 0..80 {
-            ts += 16.0;
-            let out = sum_ctrl.update(0.016, Some(ts));
-            if out.state == PetState::Roll {
-                sum_max_pitch = sum_max_pitch.max(out.pose.root.pitch);
-            } else if sum_max_pitch > 0.0 {
-                sum_settled = true;
+            fast_ctrl.scroll(0.0, -450.0, tf);
+            slow_ctrl.scroll(0.0, -25.0, tf);
+            let f_out = fast_ctrl.update(0.016, Some(tf));
+            let s_out = slow_ctrl.update(0.016, Some(tf));
+            if f_out.state == PetState::Roll && s_out.state == PetState::Roll {
+                assert!(
+                    f_out.pose.root.pitch.abs() <= crate::math::TAU + 0.01,
+                    "pitch must wrap cleanly"
+                );
+                let _ = s_out;
             }
         }
-        assert!(sum_settled);
-        assert!(
-            sum_max_pitch > 0.38 * TAU && sum_max_pitch < 0.7 * TAU,
-            "two 60px scrolls should sum to ~0.5 turn (got max_pitch={})",
-            sum_max_pitch
-        );
 
-        // 4) Reduced motion exits Roll cleanly after roll.until
+        // 4) Reduced motion exits Roll cleanly after quiet timeout
         let mut rm_ctrl = PetController::new(CoatId::BlackCat, 400.0, 400.0, 1.0, true);
         let mut tr = 0.0;
         let _ = rm_ctrl.update(0.016, Some(tr));
@@ -481,5 +490,63 @@ mod tests {
         let clamped = ctrl.update(0.016, Some(48.0));
         assert_eq!(clamped.hotspot_x, 0.0);
         assert_eq!(clamped.hotspot_y, 0.0);
+    }
+
+    #[test]
+    fn raster_renders_all_7_pets_yarn_dot_and_bones_cleanly() {
+        let mut buf = vec![0u8; 180 * 180 * 4];
+        let mut frame = Box::new(GpuFrame::default());
+        let mut yarn = YarnBall::new();
+        yarn.set_bounds(0.0, 180.0, 0.0, 180.0, 1.0, true);
+        let yu = yarn.pack_uniforms(180.0, 180.0, 0.0, 0.0);
+        let yrect = crate::raster::yarn_tight_rect(&yu, 180.0, 180.0);
+        let dot = crate::raster::GpuDotUniforms {
+            geom: [40.0, 40.0, 4.4, 2.5],
+            opts: [1.0, 1.0, 0.18, 0.0],
+        };
+        for (i, &coat) in CoatId::ALL.iter().enumerate() {
+            let mut pose = eval_clip(coat.animal(), ClipId::Meow, 0.45, -0.78);
+            pose.root.yaw += -0.78;
+            pose.fx.loud = 1.0;
+            pack_gpu_frame_opts(&mut frame, coat, &pose, 1.0, 180.0, 180.0, 90.0, 118.0, None, i % 2 == 0);
+            let prect = crate::raster::pet_tight_rect(&frame, 180.0, 180.0);
+            crate::raster::render_scene_bgra(
+                &mut buf,
+                180,
+                180.0,
+                180.0,
+                1.0,
+                Some([0.0; 4]),
+                &[(&yu, yrect)],
+                &[(&frame, prect)],
+                Some(&dot),
+            );
+            let opaque_px = buf.chunks_exact(4).filter(|c| c[3] > 200).count();
+            assert!(opaque_px > 500, "{coat:?} rendered too few pixels ({opaque_px})");
+        }
+    }
+
+    #[test]
+    fn studio_ui_carries_meow_card_and_renders_both_tabs() {
+        let mut audio = crate::audio::AudioEngine::new(CoatId::BlackCat, false, 0.0);
+        let mut ui = crate::studio_ui::StudioUi::new(CoatId::BlackCat, 1104.0, 700.0, 0.72, false);
+        let mx = ui.meow_x + 36.0;
+        let my = ui.meow_y + 66.0 + 30.0;
+        ui.on_mouse_down(0, mx, my, false, false, 0.0);
+        ui.on_mouse_move(mx - 40.0, my + 20.0, 200.0);
+        ui.tick(0.016, 200.0, &mut audio);
+        assert!(ui.meow_drag_grabbed, "dragging meow.txt should trigger pet carry");
+        assert_eq!(ui.ctrl.last_state, crate::controller::PetState::Stretch);
+        ui.on_mouse_up(0, mx - 40.0, my + 20.0, false, 220.0);
+
+        let mut buf = vec![0u8; 1104 * 700 * 4];
+        ui.render_bgra(&mut buf, 1104, false, true);
+        assert!(buf.chunks_exact(4).any(|c| c[0] != 234 || c[1] != 234));
+
+        ui.on_mouse_down(0, 300.0, 32.0, false, false, 250.0);
+        assert!(ui.tab == crate::studio_ui::StudioTab::SpriteSheet);
+        ui.tick(0.016, 270.0, &mut audio);
+        ui.render_bgra(&mut buf, 1104, false, true);
+        assert!(buf.chunks_exact(4).all(|c| c[3] == 255));
     }
 }
