@@ -1,8 +1,8 @@
 {
-  "version": "0.3.0",
+  "version": "0.3.1",
   "mac_url": "https://petcursor.vercel.app/downloads/Pet-cursor-mac.dmg",
   "windows_url": "https://petcursor.vercel.app/downloads/Pet-cursor-windows-x64.zip",
   "linux_url": "https://petcursor.vercel.app/downloads/Pet-cursor-linux-x64.tar.gz",
   "release_url": "https://github.com/yoursexybhavya/petcursor/releases/latest",
-  "notes": "Video & cursor-hide retreat (dot vanishes immediately and pet walks off-screen when video hides cursor or plays fullscreen, then trots back when you move), plus true in-app self-updater across macOS, Windows, and Linux."
+  "notes": "Realistic 44.1 kHz audio bank with all 43 recorded pet voices, purrs, panting, nibbling, squeaks, thumps, pats, rubs, falls, and sleep breathing synced across macOS, Windows, and Linux."
 }

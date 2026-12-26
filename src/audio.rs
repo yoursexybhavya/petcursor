@@ -1,5 +1,5 @@
 use crate::controller::{PetState, SwatSide};
-use crate::math::{clamp, TAU};
+use crate::math::clamp;
 use crate::pose::{AnimalKind, CoatId};
 use std::sync::{Arc, Mutex};
 
@@ -474,83 +474,251 @@ mod platform_audio {
     }
 }
 
-#[derive(Copy, Clone, Debug)]
-enum VoiceKind {
-    CatMeow { pitch: f32, soft: bool },
-    DogBark { pitch: f32, soft: bool },
-    HamsterSqueak { pitch: f32, soft: bool },
-    RabbitThump { pitch: f32, soft: bool },
-    PawPat { double: bool },
-    FallWhoosh,
-    StretchRub { drop: bool },
+static SOUND_PAK: &[u8] = include_bytes!("../assets/sounds.pak");
+
+const fn decode_ulaw_byte(u: u8) -> f32 {
+    let u = !u;
+    let sign = if (u & 0x80) != 0 { -1.0 } else { 1.0 };
+    let exp = ((u >> 4) & 0x07) as i32;
+    let mant = (u & 0x0F) as i32;
+    let mag = (((mant << 3) + 0x84) << exp) - 0x84;
+    sign * (mag as f32 / 32768.0)
 }
 
-#[derive(Copy, Clone, Debug)]
-struct Voice {
+const fn make_ulaw_lut() -> [f32; 256] {
+    let mut lut = [0.0f32; 256];
+    let mut i = 0;
+    while i < 256 {
+        lut[i] = decode_ulaw_byte(i as u8);
+        i += 1;
+    }
+    lut
+}
+
+static ULAW_LUT: [f32; 256] = make_ulaw_lut();
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[repr(usize)]
+pub enum SoundClip {
+    Meow1 = 0,
+    Meow2,
+    Meow3,
+    Meow4,
+    Mew1,
+    Mew2,
+    Pat,
+    Pats,
+    Rub,
+    Drop,
+    Fall,
+    Roll,
+    Purr,
+    Sleep,
+    Bark1,
+    Bark2,
+    Bark3,
+    Bark4,
+    Boof1,
+    Boof2,
+    Squeak1,
+    Squeak2,
+    Squeak3,
+    Squeak4,
+    Peep1,
+    Peep2,
+    Pant,
+    DogSleep,
+    HamSleep,
+    Nibble,
+    Arf1,
+    Arf2,
+    Arf3,
+    Ruff1,
+    Ruff2,
+    Ruff3,
+    Thump1,
+    Thump2,
+    Thump3,
+    ThumpLow1,
+    ThumpLow2,
+    Munch,
+    RabbitSleep,
+}
+
+impl SoundClip {
+    pub const ALL_COUNT: usize = 43;
+
+    fn loop_window_s(self) -> (f32, f32) {
+        match self {
+            SoundClip::Roll => (0.10, 0.46),
+            SoundClip::Purr => (0.10, 8.03263),
+            SoundClip::Sleep => (0.10, 5.37363),
+            SoundClip::Pant => (0.10, 2.02249),
+            SoundClip::DogSleep => (0.10, 5.93),
+            SoundClip::HamSleep => (0.10, 4.25333),
+            SoundClip::Nibble => (0.10, 2.071),
+            SoundClip::Munch => (0.10, 2.27601),
+            SoundClip::RabbitSleep => (0.10, 3.47172),
+            _ => (0.05, 0.25),
+        }
+    }
+}
+
+pub fn clip_samples(clip: SoundClip) -> Option<(&'static [u8], f32)> {
+    let idx = clip as usize;
+    if SOUND_PAK.len() < 12 || &SOUND_PAK[0..8] != b"PCSND001" {
+        return None;
+    }
+    let count = u32::from_le_bytes(SOUND_PAK[8..12].try_into().ok()?) as usize;
+    if idx >= count {
+        return None;
+    }
+    let base = 12 + idx * 12;
+    let entry = SOUND_PAK.get(base..base + 12)?;
+    let off = u32::from_le_bytes(entry[0..4].try_into().ok()?) as usize;
+    let len = u32::from_le_bytes(entry[4..8].try_into().ok()?) as usize;
+    let peak_scale = f32::from_le_bytes(entry[8..12].try_into().ok()?);
+    SOUND_PAK.get(off..off.saturating_add(len)).map(|s| (s, peak_scale))
+}
+
+#[inline]
+pub fn sample_clip_lerp(bytes: &[u8], peak_scale: f32, pos: f32) -> f32 {
+    if bytes.is_empty() || pos < 0.0 {
+        return 0.0;
+    }
+    let i0 = pos as usize;
+    if i0 >= bytes.len() {
+        return 0.0;
+    }
+    let frac = pos - i0 as f32;
+    let s0 = ULAW_LUT[bytes[i0] as usize];
+    let s1 = bytes.get(i0 + 1).map_or(s0, |&b| ULAW_LUT[b as usize]);
+    (s0 + (s1 - s0) * frac) * peak_scale
+}
+
+struct AnimalVoiceSpec {
+    loud: &'static [SoundClip],
+    soft: &'static [SoundClip],
+    happy: SoundClip,
+    sleep: SoundClip,
+    wait_s: f32,
+    again_s: Option<f32>,
+}
+
+fn voice_spec(kind: AnimalKind) -> AnimalVoiceSpec {
+    match kind {
+        AnimalKind::Cat => AnimalVoiceSpec {
+            loud: &[SoundClip::Meow1, SoundClip::Meow2, SoundClip::Meow3, SoundClip::Meow4],
+            soft: &[SoundClip::Mew1, SoundClip::Mew2],
+            happy: SoundClip::Purr,
+            sleep: SoundClip::Sleep,
+            wait_s: 0.0,
+            again_s: None,
+        },
+        AnimalKind::Dog => AnimalVoiceSpec {
+            loud: &[SoundClip::Bark1, SoundClip::Bark2, SoundClip::Bark3, SoundClip::Bark4],
+            soft: &[SoundClip::Boof1, SoundClip::Boof2],
+            happy: SoundClip::Pant,
+            sleep: SoundClip::DogSleep,
+            wait_s: 0.0,
+            again_s: Some(0.36),
+        },
+        AnimalKind::Pug => AnimalVoiceSpec {
+            loud: &[SoundClip::Arf1, SoundClip::Arf2, SoundClip::Arf3],
+            soft: &[SoundClip::Boof1, SoundClip::Boof2],
+            happy: SoundClip::Pant,
+            sleep: SoundClip::DogSleep,
+            wait_s: 0.0,
+            again_s: Some(0.36),
+        },
+        AnimalKind::Dachshund => AnimalVoiceSpec {
+            loud: &[SoundClip::Ruff1, SoundClip::Ruff2, SoundClip::Ruff3],
+            soft: &[SoundClip::Boof1, SoundClip::Boof2],
+            happy: SoundClip::Pant,
+            sleep: SoundClip::DogSleep,
+            wait_s: 0.0,
+            again_s: Some(0.36),
+        },
+        AnimalKind::Hamster => AnimalVoiceSpec {
+            loud: &[SoundClip::Squeak1, SoundClip::Squeak2, SoundClip::Squeak3, SoundClip::Squeak4],
+            soft: &[SoundClip::Peep1, SoundClip::Peep2],
+            happy: SoundClip::Nibble,
+            sleep: SoundClip::HamSleep,
+            wait_s: 0.0,
+            again_s: Some(0.30),
+        },
+        AnimalKind::Rabbit => AnimalVoiceSpec {
+            loud: &[SoundClip::Thump1, SoundClip::Thump2, SoundClip::Thump3],
+            soft: &[SoundClip::ThumpLow1, SoundClip::ThumpLow2],
+            happy: SoundClip::Munch,
+            sleep: SoundClip::RabbitSleep,
+            wait_s: 0.10,
+            again_s: Some(0.36),
+        },
+    }
+}
+
+#[derive(Copy, Clone)]
+struct SampleVoice {
     active: bool,
-    kind: VoiceKind,
-    t: f32,
-    dur: f32,
+    clip: SoundClip,
+    pos: f32,
+    rate: f32,
     gain: f32,
-    phase: f32,
-    phase2: f32,
-    lp1: f32,
-    lp2: f32,
-    bp1: f32,
+    is_fall: bool,
 }
 
-impl Default for Voice {
+impl Default for SampleVoice {
     fn default() -> Self {
         Self {
             active: false,
-            kind: VoiceKind::PawPat { double: false },
-            t: 0.0,
-            dur: 0.1,
+            clip: SoundClip::Pat,
+            pos: 0.0,
+            rate: 1.0,
             gain: 1.0,
-            phase: 0.0,
-            phase2: 0.0,
-            lp1: 0.0,
-            lp2: 0.0,
-            bp1: 0.0,
+            is_fall: false,
         }
     }
 }
 
-struct LoopEnv {
+#[derive(Copy, Clone)]
+struct SampleLoop {
+    clip: SoundClip,
     env: f32,
     target: f32,
     rate: f32,
-    phase: f32,
-    phase2: f32,
-    lp: f32,
-    bp: f32,
+    fade_in_s: f32,
+    fade_out_s: f32,
+    pos: f32,
 }
 
-impl Default for LoopEnv {
-    fn default() -> Self {
+impl SampleLoop {
+    const fn new(clip: SoundClip, fade_in_s: f32, fade_out_s: f32) -> Self {
         Self {
+            clip,
             env: 0.0,
             target: 0.0,
             rate: 1.0,
-            phase: 0.0,
-            phase2: 0.0,
-            lp: 0.0,
-            bp: 0.0,
+            fade_in_s,
+            fade_out_s,
+            pos: 0.10 * SAMPLE_RATE,
         }
     }
 }
 
-struct DelayedTrigger {
+#[derive(Copy, Clone)]
+struct DelayedClip {
     delay_s: f32,
-    kind: VoiceKind,
+    clip: SoundClip,
+    rate: f32,
     gain: f32,
+    animal: AnimalKind,
 }
 
 struct DspState {
-    voices: [Voice; 8],
-    loops: [LoopEnv; 3], // 0: Happy, 1: Roll, 2: Sleep
-    delayed: Option<DelayedTrigger>,
-    rng: u32,
+    voices: [SampleVoice; 8],
+    loops: [SampleLoop; 3], // 0: Happy, 1: Roll, 2: Sleep
+    delayed: [Option<DelayedClip>; 2],
     master_gain: f32,
     muted: bool,
     silent_samples: u32,
@@ -560,10 +728,13 @@ struct DspState {
 impl DspState {
     fn new() -> Self {
         Self {
-            voices: [Voice::default(); 8],
-            loops: [LoopEnv::default(), LoopEnv::default(), LoopEnv::default()],
-            delayed: None,
-            rng: 0x1234_5678,
+            voices: [SampleVoice::default(); 8],
+            loops: [
+                SampleLoop::new(SoundClip::Purr, 0.35, 0.60),
+                SampleLoop::new(SoundClip::Roll, 0.08, 0.12),
+                SampleLoop::new(SoundClip::Sleep, 1.20, 1.60),
+            ],
+            delayed: [None, None],
             master_gain: 0.5,
             muted: false,
             silent_samples: 0,
@@ -571,43 +742,67 @@ impl DspState {
         }
     }
 
-    #[inline]
-    fn white_noise(&mut self) -> f32 {
-        // Fast xorshift32
-        let mut x = self.rng;
-        x ^= x << 13;
-        x ^= x >> 17;
-        x ^= x << 5;
-        self.rng = x;
-        (x as i32 as f32) * (1.0 / 2_147_483_648.0)
+    fn spawn(&mut self, clip: SoundClip, rate: f32, gain: f32, is_fall: bool) {
+        if is_fall {
+            for v in &mut self.voices {
+                if v.is_fall {
+                    v.active = false;
+                }
+            }
+        }
+        let slot = self.voices.iter().position(|v| !v.active).unwrap_or(0);
+        self.voices[slot] = SampleVoice {
+            active: true,
+            clip,
+            pos: 0.0,
+            rate: rate.clamp(0.4, 2.0),
+            gain,
+            is_fall,
+        };
+        self.silent_samples = 0;
     }
 
-    fn spawn(&mut self, kind: VoiceKind, dur: f32, gain: f32) {
-        if let Some(slot) = self.voices.iter_mut().find(|v| !v.active) {
-            *slot = Voice {
-                active: true,
-                kind,
-                t: 0.0,
-                dur,
-                gain,
-                phase: 0.0,
-                phase2: 0.0,
-                lp1: 0.0,
-                lp2: 0.0,
-                bp1: 0.0,
-            };
+    fn schedule(&mut self, delay_s: f32, clip: SoundClip, rate: f32, gain: f32, animal: AnimalKind) {
+        let idx = usize::from(self.delayed[0].is_some());
+        self.delayed[idx] = Some(DelayedClip {
+            delay_s,
+            clip,
+            rate,
+            gain,
+            animal,
+        });
+    }
+
+    fn set_loop(&mut self, slot: usize, clip: SoundClip, on: bool, rate: f32, fade_in_s: f32, fade_out_s: f32) {
+        let lp = &mut self.loops[slot];
+        if lp.clip != clip {
+            lp.clip = clip;
+            lp.env = 0.0;
+            lp.pos = clip.loop_window_s().0 * SAMPLE_RATE;
         }
-        self.silent_samples = 0;
+        lp.fade_in_s = fade_in_s;
+        lp.fade_out_s = fade_out_s;
+        if on {
+            lp.rate = rate.clamp(0.5, 1.8);
+            lp.target = 1.0;
+        } else {
+            lp.target = 0.0;
+        }
     }
 
     fn render(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
         let dt = 1.0 / SAMPLE_RATE;
-        if let Some(mut d) = self.delayed.take() {
-            d.delay_s -= out_l.len() as f32 * dt;
-            if d.delay_s <= 0.0 {
-                self.spawn(d.kind, 0.28, d.gain);
-            } else {
-                self.delayed = Some(d);
+        let block_s = out_l.len() as f32 * dt;
+        for slot in 0..self.delayed.len() {
+            if let Some(mut d) = self.delayed[slot].take() {
+                d.delay_s -= block_s;
+                if d.delay_s <= 0.0 {
+                    if !self.muted && d.animal == self.kind {
+                        self.spawn(d.clip, d.rate, d.gain, false);
+                    }
+                } else {
+                    self.delayed[slot] = Some(d);
+                }
             }
         }
 
@@ -615,159 +810,62 @@ impl DspState {
         let mut any_sound = false;
 
         for i in 0..out_l.len() {
-            let noise = self.white_noise();
             let mut sum = 0.0f32;
 
-            // Active one-shot voices
             for v in &mut self.voices {
                 if !v.active {
                     continue;
                 }
-                v.t += dt;
-                if v.t >= v.dur {
+                let Some((bytes, peak_scale)) = clip_samples(v.clip) else {
+                    v.active = false;
+                    continue;
+                };
+                if (v.pos as usize) >= bytes.len() {
                     v.active = false;
                     continue;
                 }
                 any_sound = true;
-                let u = v.t / v.dur;
-                let sample = match v.kind {
-                    VoiceKind::CatMeow { pitch, soft } => {
-                        let env = if soft {
-                            (u * std::f32::consts::PI).sin().powf(0.8)
-                        } else {
-                            (u / 0.14).min(1.0) * (1.0 - ((u - 0.14).max(0.0) / 0.86)).powf(1.2)
-                        };
-                        let f0 = if soft {
-                            mix_f(520.0, 620.0, (u * std::f32::consts::PI).sin()) * pitch
-                        } else {
-                            let rise = (u / 0.22).min(1.0);
-                            let fall = ((u - 0.22).max(0.0) / 0.78).min(1.0);
-                            mix_f(410.0, 690.0, rise) * mix_f(1.0, 0.56, fall * fall) * pitch
-                        };
-                        v.phase = (v.phase + f0 * dt).fract();
-                        // Warm saw+sine blend shaped by 2 soft lowpass formants
-                        let osc = (v.phase * TAU).sin() * 0.6 + (v.phase * 2.0 - 1.0) * 0.32 + noise * 0.08;
-                        let fc = (950.0 + 700.0 * (u * std::f32::consts::PI).sin()) * pitch;
-                        let a1 = (TAU * fc * dt).min(0.85);
-                        v.lp1 += (osc - v.lp1) * a1;
-                        v.lp2 += (v.lp1 - v.lp2) * (a1 * 0.75);
-                        v.lp2 * env * 0.34
-                    }
-                    VoiceKind::DogBark { pitch, soft } => {
-                        let env = (u / 0.08).min(1.0) * (1.0 - u).powf(if soft { 2.2 } else { 1.6 });
-                        let f0 = if soft {
-                            mix_f(230.0, 120.0, u) * pitch
-                        } else {
-                            mix_f(460.0, 190.0, u.powf(0.6)) * pitch
-                        };
-                        v.phase = (v.phase + f0 * dt).fract();
-                        let raw = (v.phase * TAU).sin() * 0.55 + (v.phase * 2.0 - 1.0) * 0.25 + noise * 0.35;
-                        let a = (TAU * (if soft { 520.0 } else { 1150.0 }) * dt).min(0.8);
-                        v.lp1 += (raw - v.lp1) * a;
-                        v.lp1 * env * if soft { 0.28 } else { 0.42 }
-                    }
-                    VoiceKind::HamsterSqueak { pitch, soft } => {
-                        let env = (u * std::f32::consts::PI).sin().powf(0.6);
-                        let f0 = mix_f(if soft { 1900.0 } else { 2500.0 }, if soft { 2400.0 } else { 3300.0 }, (u * std::f32::consts::PI).sin()) * pitch;
-                        v.phase = (v.phase + f0 * dt).fract();
-                        let osc = (v.phase * TAU).sin() * 0.85 + noise * 0.05;
-                        osc * env * if soft { 0.14 } else { 0.20 }
-                    }
-                    VoiceKind::RabbitThump { pitch, soft } => {
-                        let env = (1.0 - u).powf(2.4);
-                        let f0 = mix_f(145.0, 52.0, u.powf(0.4)) * pitch;
-                        v.phase = (v.phase + f0 * dt).fract();
-                        let a = (TAU * 380.0 * dt).min(0.8);
-                        v.lp1 += (noise - v.lp1) * a;
-                        ((v.phase * TAU).sin() * 0.75 + v.lp1 * 0.65) * env * if soft { 0.22 } else { 0.45 }
-                    }
-                    VoiceKind::PawPat { double } => {
-                        let env = (1.0 - u).powf(3.0);
-                        let f0 = mix_f(190.0, 75.0, u);
-                        v.phase = (v.phase + f0 * dt).fract();
-                        let a = (TAU * 900.0 * dt).min(0.8);
-                        v.lp1 += (noise - v.lp1) * a;
-                        let tap2 = if double && u > 0.35 && u < 0.7 { 0.65 } else { 0.0 };
-                        ((v.phase * TAU).sin() * 0.3 + v.lp1 * 0.8) * (env + tap2 * 0.5) * 0.22
-                    }
-                    VoiceKind::FallWhoosh => {
-                        let whoosh = (u * std::f32::consts::PI).sin();
-                        let fc = mix_f(320.0, 950.0, (u * std::f32::consts::PI).sin());
-                        let a = (TAU * fc * dt).min(0.8);
-                        v.lp1 += (noise - v.lp1) * a;
-                        v.bp1 += (v.lp1 - v.bp1) * (a * 0.5);
-                        let thump_u = ((u - 0.55) / 0.14).clamp(0.0, 1.0);
-                        let thump = if u > 0.55 && u < 0.7 {
-                            (1.0 - thump_u).powi(2) * (v.phase2 * TAU).sin() * 0.4
-                        } else {
-                            0.0
-                        };
-                        v.phase2 = (v.phase2 + 95.0 * dt).fract();
-                        (v.lp1 - v.bp1) * whoosh * 0.28 + thump
-                    }
-                    VoiceKind::StretchRub { drop } => {
-                        let env = (u * std::f32::consts::PI).sin();
-                        let a = (TAU * if drop { 720.0 } else { 1400.0 } * dt).min(0.8);
-                        v.lp1 += (noise - v.lp1) * a;
-                        v.bp1 += (v.lp1 - v.bp1) * (a * 0.4);
-                        let pop = if drop { (v.phase * TAU).sin() * (1.0 - u).powi(2) * 0.2 } else { 0.0 };
-                        v.phase = (v.phase + 280.0 * dt).fract();
-                        ((v.lp1 - v.bp1) * 0.16 * env) + pop
-                    }
-                };
-                sum += sample * v.gain;
+                sum += sample_clip_lerp(bytes, peak_scale, v.pos) * v.gain;
+                v.pos += v.rate;
             }
 
-            // Continuous loops (0: Happy/Purr, 1: Roll, 2: Sleep)
-            for (li, lp) in self.loops.iter_mut().enumerate() {
-                let speed = if lp.target > lp.env { 4.0 } else { 2.5 };
-                lp.env += (lp.target - lp.env) * (dt * speed).min(1.0);
+            for lp in &mut self.loops {
+                let dur = if lp.target > lp.env { lp.fade_in_s } else { lp.fade_out_s }.max(0.02);
+                let step = dt / dur;
+                if lp.target > lp.env {
+                    lp.env = (lp.env + step).min(lp.target);
+                } else {
+                    lp.env = (lp.env - step).max(lp.target);
+                }
                 if lp.env < 1e-4 {
                     lp.env = 0.0;
                     continue;
                 }
-                any_sound = true;
-                let s = match li {
-                    0 => match self.kind {
-                        AnimalKind::Cat => {
-                            lp.phase = (lp.phase + 26.0 * lp.rate * dt).fract();
-                            lp.phase2 = (lp.phase2 + 52.0 * lp.rate * dt).fract();
-                            let mod26 = 0.55 + 0.45 * (lp.phase * TAU).sin();
-                            let a = (TAU * 220.0 * dt).min(0.5);
-                            lp.lp += (noise - lp.lp) * a;
-                            (lp.lp * 0.65 + (lp.phase2 * TAU).sin() * 0.12) * mod26 * 0.28
-                        }
-                        AnimalKind::Dog | AnimalKind::Pug | AnimalKind::Dachshund => {
-                            lp.phase = (lp.phase + 4.2 * dt).fract();
-                            let breath = (lp.phase * TAU).sin().abs().powf(1.5);
-                            let a = (TAU * 1300.0 * dt).min(0.7);
-                            lp.lp += (noise - lp.lp) * a;
-                            lp.bp += (lp.lp - lp.bp) * (a * 0.3);
-                            (lp.lp - lp.bp) * breath * 0.14
-                        }
-                        _ => {
-                            lp.phase = (lp.phase + 7.5 * dt).fract();
-                            let tick = ((lp.phase * TAU).sin() > 0.7) as i32 as f32;
-                            let a = (TAU * 1800.0 * dt).min(0.7);
-                            lp.lp += (noise - lp.lp) * a;
-                            lp.lp * tick * 0.10
-                        }
-                    },
-                    1 => {
-                        let a = (TAU * 680.0 * dt).min(0.6);
-                        lp.lp += (noise - lp.lp) * a;
-                        lp.bp += (lp.lp - lp.bp) * (a * 0.4);
-                        (lp.lp - lp.bp) * 0.16
-                    }
-                    _ => {
-                        lp.phase = (lp.phase + 0.28 * dt).fract();
-                        let breath = 0.25 + 0.75 * (0.5 - 0.5 * (lp.phase * TAU).cos());
-                        let a = (TAU * 420.0 * dt).min(0.5);
-                        lp.lp += (noise - lp.lp) * a;
-                        lp.lp * breath * 0.09
-                    }
+                let Some((bytes, peak_scale)) = clip_samples(lp.clip) else {
+                    lp.env = 0.0;
+                    continue;
                 };
+                let (ls_s, ll_s) = lp.clip.loop_window_s();
+                let max_pos = (bytes.len().saturating_sub(2)) as f32;
+                let loop_start = (ls_s * SAMPLE_RATE).clamp(0.0, max_pos);
+                let loop_end = ((ls_s + ll_s) * SAMPLE_RATE).clamp(loop_start + 64.0, max_pos);
+                if lp.pos < loop_start || lp.pos >= loop_end {
+                    lp.pos = loop_start;
+                }
+                let mut s = sample_clip_lerp(bytes, peak_scale, lp.pos);
+                // Short 4ms crossfade at loop seam so wraparound is clickless even with rate != 1.0
+                let xfade = 176.0f32.min((loop_end - loop_start) * 0.2);
+                if lp.pos > loop_end - xfade && xfade > 1.0 {
+                    let w = ((lp.pos - (loop_end - xfade)) / xfade).clamp(0.0, 1.0);
+                    let s_wrap = sample_clip_lerp(bytes, peak_scale, loop_start - (loop_end - lp.pos));
+                    s = s * (1.0 - w) + s_wrap * w;
+                }
+                any_sound = true;
                 sum += s * lp.env;
+                lp.pos += lp.rate;
+                if lp.pos >= loop_end {
+                    lp.pos -= loop_end - loop_start;
+                }
             }
 
             let out = clamp(sum * gain, -0.95, 0.95);
@@ -783,11 +881,6 @@ impl DspState {
     }
 }
 
-#[inline]
-fn mix_f(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
-}
-
 pub struct AudioEngine {
     dsp: Arc<Mutex<DspState>>,
     sink: platform_audio::Sink,
@@ -795,6 +888,7 @@ pub struct AudioEngine {
     sleep_started_ms: f64,
     last_meow_ms: f64,
     last_paw_at: Option<std::time::Instant>,
+    loud_idx: usize,
     rng: u32,
 }
 
@@ -814,17 +908,22 @@ impl AudioEngine {
             sleep_started_ms: -1e9,
             last_meow_ms: -1e9,
             last_paw_at: None,
+            loud_idx: 0,
             rng: 0x9E37_79B9,
         }
     }
 
-    fn jitter(&mut self, vary: f32) -> f32 {
+    fn next_rand(&mut self) -> u32 {
         let mut x = self.rng;
         x ^= x << 13;
         x ^= x >> 17;
         x ^= x << 5;
         self.rng = x;
-        let u = (x & 0xFFFF) as f32 / 65535.0;
+        x
+    }
+
+    fn jitter(&mut self, vary: f32) -> f32 {
+        let u = (self.next_rand() & 0xFFFF) as f32 / 65535.0;
         1.0 + (u - 0.5) * vary
     }
 
@@ -845,6 +944,15 @@ impl AudioEngine {
         self.coat = coat;
         if let Ok(mut st) = self.dsp.lock() {
             st.kind = coat.animal();
+            let spec = voice_spec(st.kind);
+            if st.loops[0].clip != spec.happy {
+                st.loops[0].target = 0.0;
+                st.loops[0].fade_out_s = 0.15;
+            }
+            if st.loops[2].clip != spec.sleep {
+                st.loops[2].target = 0.0;
+                st.loops[2].fade_out_s = 0.15;
+            }
         }
     }
 
@@ -859,6 +967,7 @@ impl AudioEngine {
                 for v in &mut st.voices {
                     v.active = false;
                 }
+                st.delayed = [None, None];
             }
         }
         if !on {
@@ -878,34 +987,34 @@ impl AudioEngine {
             return;
         }
         self.last_meow_ms = now_ms;
-        let pitch = self.coat.pitch_rate() * self.jitter(0.1);
-        let soft = loud <= 0.5;
-        let (kind, dur, repeat) = match self.coat.animal() {
-            AnimalKind::Cat => (VoiceKind::CatMeow { pitch, soft }, if soft { 0.24 } else { 0.42 }, None),
-            AnimalKind::Dog | AnimalKind::Pug | AnimalKind::Dachshund => (
-                VoiceKind::DogBark { pitch, soft },
-                if soft { 0.18 } else { 0.24 },
-                if !soft { Some(0.36) } else { None },
-            ),
-            AnimalKind::Hamster => (
-                VoiceKind::HamsterSqueak { pitch, soft },
-                if soft { 0.12 } else { 0.18 },
-                if !soft { Some(0.30) } else { None },
-            ),
-            AnimalKind::Rabbit => (
-                VoiceKind::RabbitThump { pitch, soft },
-                if soft { 0.16 } else { 0.22 },
-                if !soft { Some(0.36) } else { None },
-            ),
+        let animal = self.coat.animal();
+        let spec = voice_spec(animal);
+        let rate1 = self.coat.pitch_rate() * self.jitter(0.1);
+        let clip1 = if loud > 0.5 {
+            let step = 1 + ((self.next_rand() % 2) as usize);
+            self.loud_idx = (self.loud_idx + step) % spec.loud.len();
+            spec.loud[self.loud_idx]
+        } else {
+            let idx = (self.next_rand() as usize) % spec.soft.len();
+            spec.soft[idx]
         };
+        let clip2 = spec.loud[(self.loud_idx + 1) % spec.loud.len()];
+        let rate2 = self.jitter(0.1);
+
         self.ensure_running();
         if let Ok(mut st) = self.dsp.lock() {
             if st.muted {
                 return;
             }
-            st.spawn(kind, dur, 1.0);
-            if let Some(d_s) = repeat {
-                st.delayed = Some(DelayedTrigger { delay_s: d_s, kind, gain: 0.8 });
+            if spec.wait_s > 0.0 {
+                st.schedule(spec.wait_s, clip1, rate1, 1.0, animal);
+            } else {
+                st.spawn(clip1, rate1, 1.0, false);
+            }
+            if loud > 0.5 {
+                if let Some(again_s) = spec.again_s {
+                    st.schedule(spec.wait_s + again_s, clip2, rate2, 0.8, animal);
+                }
             }
         }
     }
@@ -918,28 +1027,30 @@ impl AudioEngine {
             }
         }
         self.last_paw_at = Some(now);
-        let double = side == SwatSide::Both;
+        let clip = if side == SwatSide::Both { SoundClip::Pats } else { SoundClip::Pat };
+        let rate = self.jitter(0.16);
         self.ensure_running();
         if let Ok(mut st) = self.dsp.lock() {
             if !st.muted {
-                st.spawn(VoiceKind::PawPat { double }, if double { 0.16 } else { 0.11 }, 1.0);
+                st.spawn(clip, rate, 1.0, false);
             }
         }
     }
 
     pub fn on_state_change(&mut self, prev: PetState, next: PetState, now_ms: f64) {
+        let rate = self.jitter(0.1);
         if next == PetState::Stretch {
             self.ensure_running();
             if let Ok(mut st) = self.dsp.lock() {
                 if !st.muted {
-                    st.spawn(VoiceKind::StretchRub { drop: false }, 0.22, 0.9);
+                    st.spawn(SoundClip::Rub, rate, 1.0, false);
                 }
             }
         } else if prev == PetState::Stretch && next != PetState::SpinFall {
             self.ensure_running();
             if let Ok(mut st) = self.dsp.lock() {
                 if !st.muted {
-                    st.spawn(VoiceKind::StretchRub { drop: true }, 0.15, 0.85);
+                    st.spawn(SoundClip::Drop, rate, 1.0, false);
                 }
             }
         }
@@ -947,7 +1058,7 @@ impl AudioEngine {
             self.ensure_running();
             if let Ok(mut st) = self.dsp.lock() {
                 if !st.muted {
-                    st.spawn(VoiceKind::FallWhoosh, 1.25, 1.0);
+                    st.spawn(SoundClip::Fall, 1.0, 1.0, true);
                 }
             }
         }
@@ -957,6 +1068,7 @@ impl AudioEngine {
     }
 
     pub fn update_loops(&mut self, state: PetState, now_ms: f64) {
+        let spec = voice_spec(self.coat.animal());
         let happy_on = state == PetState::Purr360;
         let roll_on = state == PetState::Roll;
         let sleep_on = state == PetState::Sleep && (now_ms - self.sleep_started_ms) < 14_000.0;
@@ -966,11 +1078,11 @@ impl AudioEngine {
         }
         let mut should_stop = false;
         if let Ok(mut st) = self.dsp.lock() {
+            let muted = st.muted;
             let rate = self.coat.pitch_rate();
-            st.loops[0].target = if happy_on && !st.muted { 1.0 } else { 0.0 };
-            st.loops[0].rate = rate;
-            st.loops[1].target = if roll_on && !st.muted { 1.0 } else { 0.0 };
-            st.loops[2].target = if sleep_on && !st.muted { 1.0 } else { 0.0 };
+            st.set_loop(0, spec.happy, happy_on && !muted, rate, 0.35, 0.60);
+            st.set_loop(1, SoundClip::Roll, roll_on && !muted, 1.0, 0.08, 0.12);
+            st.set_loop(2, spec.sleep, sleep_on && !muted, rate, 1.20, 1.60);
             if st.silent_samples > (SAMPLE_RATE * 1.5) as u32 && !any_on {
                 should_stop = true;
             }
@@ -1004,5 +1116,34 @@ mod tests {
         audio.play_paw(SwatSide::Right);
         let t2 = audio.last_paw_at.expect("play_paw after >45ms should record timestamp");
         assert!(t2 > t1, "call after 45ms should not be debounced");
+    }
+
+    #[test]
+    fn sound_pak_contains_all_43_realistic_clips_and_renders_audio() {
+        for i in 0..SoundClip::ALL_COUNT {
+            let clip: SoundClip = unsafe { std::mem::transmute(i) };
+            let (bytes, gain) = clip_samples(clip).expect("clip should exist in assets/sounds.pak");
+            assert!(bytes.len() > 4000, "clip {clip:?} too short");
+            assert!(gain > 0.05 && gain < 2.0, "invalid gain scale {gain} for {clip:?}");
+            let mut max_amp = 0.0f32;
+            for pos in (0..bytes.len()).step_by(64) {
+                max_amp = max_amp.max(sample_clip_lerp(bytes, gain, pos as f32).abs());
+            }
+            assert!(max_amp > 0.02, "clip {clip:?} appears silent");
+        }
+
+        // Verify voice rendering produces bounded non-zero audio for all 7 pets
+        let mut fl = [0.0f32; 4096];
+        let mut fr = [0.0f32; 4096];
+        for &coat in &CoatId::ALL {
+            let mut st = DspState::new();
+            st.master_gain = 0.8;
+            st.kind = coat.animal();
+            let spec = voice_spec(st.kind);
+            st.spawn(spec.loud[0], coat.pitch_rate(), 1.0, false);
+            st.render(&mut fl, &mut fr);
+            let peak = fl.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+            assert!(peak > 0.01 && peak <= 0.96, "{coat:?} rendered peak={peak}");
+        }
     }
 }
