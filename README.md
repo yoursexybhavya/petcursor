@@ -6,9 +6,10 @@
 
 [![Website](https://img.shields.io/badge/Website-petcursor.vercel.app-e9b53a?style=for-the-badge&logo=vercel&logoColor=000)](https://petcursor.vercel.app/)
 [![Playground](https://img.shields.io/badge/Try_Online-Web_Playground-050505?style=for-the-badge)](https://petcursor.vercel.app/playground.html)
-[![Download v0.3.1](https://img.shields.io/badge/Download-v0.3.1-2ea44f?style=for-the-badge)](https://github.com/yoursexybhavya/petcursor/releases/latest)
+[![Download v0.3.2](https://img.shields.io/badge/Download-v0.3.2-2ea44f?style=for-the-badge)](https://github.com/yoursexybhavya/petcursor/releases/latest)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=050505)](https://buymeacoffee.com/yoursexybhavya)
 
-[**Download from Website**](https://petcursor.vercel.app/) · [**Try in Browser**](https://petcursor.vercel.app/playground.html) · [**Watch HD Demo Video & Releases**](https://github.com/yoursexybhavya/petcursor/releases/latest)
+[**Download from Website**](https://petcursor.vercel.app/) · [**Try in Browser**](https://petcursor.vercel.app/playground.html) · [**Buy Me a Coffee**](https://buymeacoffee.com/yoursexybhavya) · [**Watch HD Demo Video & Releases**](https://github.com/yoursexybhavya/petcursor/releases/latest)
 
 <br>
 
@@ -125,6 +126,18 @@ Pick your favorite companion anytime: **Black Cat**, **Orange Striped Cat**, **B
 | Show / Hide 3D Yarn Ball | `⌘ ⌥ Y` | `Ctrl + Alt + Y` |
 | Make pet speak right away | Volume Up / Down / Mute keys | Tray or Studio |
 | Play Purr / Spin-Fall reaction | Gentle or fast mouse shake | Gentle or fast mouse shake |
+
+---
+
+## Support the Project
+
+If you enjoy using Pet cursor, you can support future updates on [**buymeacoffee.com/yoursexybhavya**](https://buymeacoffee.com/yoursexybhavya) or scan the QR code below:
+
+<div align="center">
+<a href="https://buymeacoffee.com/yoursexybhavya">
+  <img src="docs/media/bmc-qr.png" alt="Buy me a coffee QR code for yoursexybhavya" width="200">
+</a>
+</div>
 
 ---
 

@@ -3,7 +3,7 @@
 use crate::audio::AudioEngine;
 use crate::clips::{eval_clip, ClipId};
 use crate::controller::{
-    app_is_excluded_fullscreen, title_indicates_video, MediaRetreatTracker, PetController,
+    app_is_excluded_fullscreen, is_dedicated_video_player, MediaRetreatTracker, PetController,
     PetState, SwatSide,
 };
 use crate::pose::CoatId;
@@ -528,6 +528,10 @@ fn push_hook_event(ev: HookEvent) {
     let q = HOOK_QUEUE.get_or_init(|| Mutex::new(VecDeque::with_capacity(64)));
     // Non-blocking try_lock guarantees WH_MOUSE_LL never stalls Windows cursor sensitivity during heavy frames
     if let Ok(mut guard) = q.try_lock() {
+        // Coalesce consecutive Move events so high-DPI mouse jitter never overflows Scroll/Press events
+        if matches!(ev, HookEvent::Move(..)) && matches!(guard.back(), Some(HookEvent::Move(..))) {
+            guard.pop_back();
+        }
         if guard.len() >= 128 {
             guard.pop_front();
         }
@@ -711,6 +715,14 @@ unsafe fn monitor_bounds_at(pt: Point) -> (f32, f32, f32, f32) {
     (0.0, 0.0, 1920.0, 1080.0)
 }
 
+unsafe fn is_stock_cursor(hcur: Hcursor) -> bool {
+    const OCR_IDS: [usize; 14] = [
+        32512, 32513, 32514, 32515, 32516, 32642, 32643, 32644, 32645, 32646, 32648, 32649,
+        32650, 32651,
+    ];
+    OCR_IDS.iter().any(|&id| LoadCursorW(null_mut(), id) == hcur)
+}
+
 unsafe fn foreground_has_video_playback(studio_hwnd: Hwnd) -> bool {
     let fg = GetForegroundWindow();
     if fg.is_null() || fg == studio_hwnd {
@@ -726,13 +738,12 @@ unsafe fn foreground_has_video_playback(studio_hwnd: Hwnd) -> bool {
     if app_is_excluded_fullscreen(&title) || cls.contains("cascadia") || cls.contains("console") {
         return false;
     }
-    if title_indicates_video(&title) {
+    let mut quns = 0u32;
+    if SHQueryUserNotificationState(&mut quns) == 0 && (quns == 3 || quns == 4) {
         return true;
     }
-    let mut quns = 0u32;
-    let d3d_fullscreen = SHQueryUserNotificationState(&mut quns) == 0 && (quns == 3 || quns == 4);
-    if d3d_fullscreen {
-        return true;
+    if !is_dedicated_video_player(&title) {
+        return false;
     }
     let mon = MonitorFromWindow(fg, 2);
     if !mon.is_null() {
@@ -748,7 +759,7 @@ unsafe fn foreground_has_video_playback(studio_hwnd: Hwnd) -> bool {
                 && wr.top <= mi.rc_monitor.top + 2
                 && (wr.right - wr.left) >= mw - 4
                 && (wr.bottom - wr.top) >= mh - 4;
-            if is_fs && !title.is_empty() && !cls.contains("chrome_widgetwin") && !cls.contains("mozilla") {
+            if is_fs {
                 return true;
             }
         }
@@ -928,6 +939,7 @@ unsafe fn tray_popup(st: &mut WinState) {
         UpdateState::Installing { version } => format!("Installing v{version}..."),
         _ => format!("Check for Updates (v{APP_VERSION})"),
     };
+    add(490, "Buy me a coffee...", false);
     add(500, &upd_lbl, false);
     AppendMenuW(menu, 0x0800, 0, null());
     add(999, "Quit Pet cursor", false);
@@ -991,6 +1003,7 @@ impl WinState {
                 self.studio.sync_external(self.prefs.coat, self.prefs.volume, self.prefs.sound);
                 self.prefs.save();
             }
+            490 => open_url(crate::updater::BUY_ME_A_COFFEE_URL),
             500 => self.trigger_update_action(true),
             999 => unsafe {
                 PostQuitMessage(0);
@@ -1125,6 +1138,7 @@ impl WinState {
                         self.prefs.save();
                     }
                     StudioCommand::CheckUpdates => self.trigger_update_action(true),
+                    StudioCommand::OpenSupport => open_url(crate::updater::BUY_ME_A_COFFEE_URL),
                 }
             }
             if self.studio.needs_repaint(self.paused, self.prefs.cursor_replace) {
@@ -1175,7 +1189,7 @@ impl WinState {
             let ci_ok = unsafe { GetCursorInfo(&mut ci) } != 0;
             let sys_hidden = ci_ok && ((ci.flags & 1) == 0 || ci.h_cursor.is_null());
             let mut custom_blank = false;
-            if ci_ok && !sys_hidden && !self.cursor.hidden && ci.h_cursor != self.cursor.blank {
+            if ci_ok && !sys_hidden && (!self.cursor.hidden || !unsafe { is_stock_cursor(ci.h_cursor) }) && ci.h_cursor != self.cursor.blank {
                 if ci.h_cursor != self.last_checked_hcur {
                     self.last_checked_hcur = ci.h_cursor;
                     self.cached_hcur_blank = unsafe { win_cursor_is_blank(ci.h_cursor) };

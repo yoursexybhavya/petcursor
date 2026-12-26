@@ -3,7 +3,7 @@
 use crate::audio::AudioEngine;
 use crate::clips::{eval_clip, ClipId};
 use crate::controller::{
-    app_is_excluded_fullscreen, title_indicates_video, MediaRetreatTracker, PetController,
+    app_is_excluded_fullscreen, is_dedicated_video_player, MediaRetreatTracker, PetController,
     PetState, SwatSide,
 };
 use crate::pose::CoatId;
@@ -450,6 +450,9 @@ pub fn run_app() {
                             studio_dirty = true;
                         }
                     },
+                    StudioCommand::OpenSupport => {
+                        crate::updater::open_url(crate::updater::BUY_ME_A_COFFEE_URL);
+                    }
                 }
             }
             if studio_dirty || studio.needs_repaint(paused, prefs.cursor_replace) {
@@ -466,8 +469,7 @@ pub fn run_app() {
                 cached_cursor_blank = dpy.xfixes_cursor_is_blank();
                 let (is_fs, title) = dpy.active_window_fullscreen_and_title(st_win);
                 let excluded = app_is_excluded_fullscreen(&title);
-                cached_media_playback =
-                    !excluded && (title_indicates_video(&title) || (is_fs && !title.is_empty()));
+                cached_media_playback = !excluded && is_fs && is_dedicated_video_player(&title);
             }
         } else {
             last_media_probe_ms = -1e9;

@@ -190,8 +190,8 @@ impl MediaRetreatTracker {
 
         if now_ms >= self.wake_grace_until_ms {
             let idle_ms = (now_ms - self.last_input_ms).max(0.0);
-            let hidden_ready = self.cursor_hidden_since_ms.is_some_and(|t| now_ms - t >= 250.0) && idle_ms >= 300.0;
-            let media_ready = self.media_idle_since_ms.is_some() && idle_ms >= 2100.0;
+            let hidden_ready = self.cursor_hidden_since_ms.is_some_and(|t| now_ms - t >= 300.0) && idle_ms >= 350.0;
+            let media_ready = self.media_idle_since_ms.is_some() && idle_ms >= 3000.0;
             if hidden_ready || media_ready {
                 self.active = true;
                 self.anchor = (ptr_x, ptr_y);
@@ -236,6 +236,34 @@ pub fn title_indicates_video(lower: &str) -> bool {
         "playing movie",
     ];
     KEYS.iter().any(|k| lower.contains(k))
+}
+
+/// Matches standalone native media player applications (not browsers or editors)
+/// whose fullscreen video playback may hide the cursor without updating system cursor images.
+pub fn is_dedicated_video_player(lower: &str) -> bool {
+    const PLAYERS: &[&str] = &[
+        "quicktime",
+        "vlc",
+        "mpv",
+        "iina",
+        "apple tv",
+        "infuse",
+        "elmedia",
+        "potplayer",
+        "mpc-hc",
+        "mpc-be",
+        "kmplayer",
+        "celluloid",
+        "totem",
+        "smplayer",
+        "kodi",
+        "plex",
+        "stremio",
+        "media player",
+        "movies & tv",
+        "films & tv",
+    ];
+    PLAYERS.iter().any(|k| lower.contains(k))
 }
 
 pub fn app_is_excluded_fullscreen(lower: &str) -> bool {
@@ -299,7 +327,7 @@ const COOLDOWN_S: f32 = 1.2;
 const QUIET_S: f32 = 0.35;
 const ROLL_RATE: [f32; 2] = [1.15, 3.0];
 const ROLL_PX: [f32; 2] = [250.0, 4500.0];
-const ROLL_QUIET_MS: f64 = 160.0;
+const ROLL_QUIET_MS: f64 = 220.0;
 const ROLL_FINISH: f32 = 3.3;
 const ROLL_UP: f32 = 0.9;
 
@@ -1802,6 +1830,9 @@ impl PetController {
         self.roll.d = 0.0;
 
         let rolling = self.now_ms < self.roll.until;
+        if rolling && (self.swat.is_some() || self.dash_swat_queue.is_some()) {
+            self.roll.until += dt as f64 * 1000.0;
+        }
         if rolling
             && !matches!(self.clip.name, ClipId::Roll | ClipId::SpinFall)
             && self.swat.is_none()

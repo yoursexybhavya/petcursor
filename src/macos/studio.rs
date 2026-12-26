@@ -39,6 +39,7 @@ pub enum StudioCommand {
     SelectCoat(CoatId),
     RequestScrollPermission,
     CheckUpdates,
+    OpenSupport,
 }
 
 struct MeowCardState {
@@ -111,6 +112,7 @@ pub struct StudioWindow {
     scroll_unlock_btn: Id,
     desktop_mode_btn: Id,
     replace_btn: Id,
+    coffee_btn: Id,
     update_btn: Id,
     sound_btn: Id,
 
@@ -309,6 +311,13 @@ unsafe fn paint_amber_pill(btn: Id, title: &str, size: f64, semibold: bool, acti
     let bd = if active { [0.85, 0.64, 0.16, 1.0] } else { [0.85, 0.85, 0.83, 1.0] };
     style_view(btn, bg, radius, 1.0, bd);
     let astr = make_attributed(title, size, semibold, fg, 1);
+    let _: () = msg1(btn, c"setAttributedTitle:", astr);
+    let _: () = msg0(astr, c"release");
+}
+
+unsafe fn paint_coffee_pill(btn: Id, title: &str, size: f64, radius: f64) {
+    style_view(btn, [1.0, 0.867, 0.0, 1.0], radius, 1.0, [0.85, 0.71, 0.0, 1.0]);
+    let astr = make_attributed(title, size, true, [0.05, 0.05, 0.05], 1);
     let _: () = msg1(btn, c"setAttributedTitle:", astr);
     let _: () = msg0(astr, c"release");
 }
@@ -946,6 +955,14 @@ extern "C" fn on_studio_update_click(_this: Id, _sel: *mut c_void, _sender: Id) 
     }
 }
 
+extern "C" fn on_studio_coffee_click(_this: Id, _sel: *mut c_void, _sender: Id) {
+    unsafe {
+        if let Some(st) = studio_instance() {
+            st.pending_cmd = StudioCommand::OpenSupport;
+        }
+    }
+}
+
 extern "C" fn on_studio_avatar_click(_this: Id, _sel: *mut c_void, sender: Id) {
     unsafe {
         let idx: isize = msg0(sender, c"tag");
@@ -1167,6 +1184,7 @@ unsafe fn register_studio_classes() -> (Class, Class, Class, Class, Class, Class
         (c"onStudioScrollUnlock:", on_studio_scroll_unlock as *const c_void, c"v@:@"),
         (c"onStudioSoundToggle:", on_studio_sound_toggle as *const c_void, c"v@:@"),
         (c"onStudioUpdateClick:", on_studio_update_click as *const c_void, c"v@:@"),
+        (c"onStudioCoffeeClick:", on_studio_coffee_click as *const c_void, c"v@:@"),
         (c"onStudioAvatarClick:", on_studio_avatar_click as *const c_void, c"v@:@"),
         (c"onStudioDock:", on_studio_dock as *const c_void, c"v@:@"),
         (c"onMeowMenuItem:", on_meow_menu_item as *const c_void, c"v@:@"),
@@ -1224,7 +1242,7 @@ impl StudioWindow {
             if !aqua.is_null() {
                 let _: () = msg1(window, c"setAppearance:", aqua);
             }
-            let _: () = msg1(window, c"setMinSize:", CGSize { width: 960.0, height: 630.0 });
+            let _: () = msg1(window, c"setMinSize:", CGSize { width: 1060.0, height: 630.0 });
             let _: () = msg1(window, c"setReleasedWhenClosed:", NO);
             let _: () = msg1(window, c"setAcceptsMouseMovedEvents:", YES);
             let _: () = msg1(window, c"setDelegate:", ctrl);
@@ -1250,6 +1268,7 @@ impl StudioWindow {
             let desktop_mode_btn = make_pill_btn(ctrl, c"onStudioDesktopToggle:", 0, "Desktop: On", 11.5, true);
             let replace_btn = make_pill_btn(ctrl, c"onStudioReplaceToggle:", 0, "Pointer: Arrow", 11.5, false);
             let scroll_unlock_btn = make_pill_btn(ctrl, c"onStudioScrollUnlock:", 0, "Unlock Scroll", 11.0, true);
+            let coffee_btn = make_pill_btn(ctrl, c"onStudioCoffeeClick:", 0, "Buy coffee", 11.0, true);
             let update_btn = make_pill_btn(ctrl, c"onStudioUpdateClick:", 0, "Update", 11.0, false);
             let sound_btn = make_pill_btn(ctrl, c"onStudioSoundToggle:", 0, "", 12.0, false);
 
@@ -1267,7 +1286,7 @@ impl StudioWindow {
                 pet_avatar_btns.push(b);
             }
 
-            for v in [tab_play_btn, tab_sheet_btn, scroll_unlock_btn, desktop_mode_btn, replace_btn, update_btn, sound_btn] {
+            for v in [tab_play_btn, tab_sheet_btn, scroll_unlock_btn, desktop_mode_btn, replace_btn, coffee_btn, update_btn, sound_btn] {
                 let _: () = msg1(header_view, c"addSubview:", v);
             }
 
@@ -1514,6 +1533,7 @@ impl StudioWindow {
                 scroll_unlock_btn,
                 desktop_mode_btn,
                 replace_btn,
+                coffee_btn,
                 update_btn,
                 sound_btn,
                 play_container,
@@ -2037,6 +2057,7 @@ impl StudioWindow {
             if !listen_ok {
                 paint_amber_pill(self.scroll_unlock_btn, "Unlock Scroll", 11.0, true, true, 16.0);
             }
+            paint_coffee_pill(self.coffee_btn, "Buy coffee", 11.0, 16.0);
             match current_state() {
                 UpdateState::Available { version, .. } => {
                     paint_amber_pill(self.update_btn, &format!("v{version}!"), 11.0, true, true, 16.0);
@@ -2333,21 +2354,31 @@ impl StudioWindow {
         unsafe {
             let _: () = msg1(self.header_view, c"setFrame:", CGRect::new(0.0, 0.0, w, 66.0));
             let _: () = msg1(self.title_lbl, c"setFrame:", CGRect::new(54.0, 21.0, 98.0, 24.0));
-            let _: () = msg1(self.tab_play_btn, c"setFrame:", CGRect::new(156.0, 17.0, 62.0, 32.0));
-            let _: () = msg1(self.tab_sheet_btn, c"setFrame:", CGRect::new(224.0, 17.0, 100.0, 32.0));
+            let _: () = msg1(self.tab_play_btn, c"setFrame:", CGRect::new(156.0, 17.0, 60.0, 32.0));
+            let _: () = msg1(self.tab_sheet_btn, c"setFrame:", CGRect::new(222.0, 17.0, 98.0, 32.0));
 
             let right = w - 18.0;
             let _: () = msg1(self.sound_btn, c"setFrame:", CGRect::new(right - 36.0, 17.0, 36.0, 32.0));
-            let _: () = msg1(self.update_btn, c"setFrame:", CGRect::new(right - 108.0, 17.0, 66.0, 32.0));
-            let _: () = msg1(self.replace_btn, c"setFrame:", CGRect::new(right - 222.0, 17.0, 108.0, 32.0));
-            let _: () = msg1(self.desktop_mode_btn, c"setFrame:", CGRect::new(right - 332.0, 17.0, 104.0, 32.0));
-            let _: () = msg1(self.scroll_unlock_btn, c"setFrame:", CGRect::new(right - 436.0, 17.0, 98.0, 32.0));
+            let _: () = msg1(self.update_btn, c"setFrame:", CGRect::new(right - 104.0, 17.0, 62.0, 32.0));
+            let _: () = msg1(self.coffee_btn, c"setFrame:", CGRect::new(right - 190.0, 17.0, 80.0, 32.0));
+            let _: () = msg1(self.replace_btn, c"setFrame:", CGRect::new(right - 300.0, 17.0, 104.0, 32.0));
+            let _: () = msg1(self.desktop_mode_btn, c"setFrame:", CGRect::new(right - 404.0, 17.0, 98.0, 32.0));
+            let _: () = msg1(self.scroll_unlock_btn, c"setFrame:", CGRect::new(right - 500.0, 17.0, 90.0, 32.0));
 
-            let avatars_end = if self.listen_ok { right - 342.0 } else { right - 446.0 };
-            let mut ax = (avatars_end - 7.0 * 40.0).max(330.0);
+            let avatars_end = if self.listen_ok { right - 412.0 } else { right - 508.0 };
+            let avail = (avatars_end - 328.0).max(196.0);
+            let step = (avail / 7.0).min(40.0);
+            let sz = (step - 4.0).clamp(26.0, 38.0);
+            let ay = 14.0 + (38.0 - sz) * 0.5;
+            let mut ax = avatars_end - step * 7.0;
             for &b in &self.pet_avatar_btns {
-                let _: () = msg1(b, c"setFrame:", CGRect::new(ax, 14.0, 38.0, 38.0));
-                ax += 40.0;
+                let _: () = msg1(b, c"setFrame:", CGRect::new(ax, ay, sz, sz));
+                let _: () = msg1(b, c"setWantsLayer:", YES);
+                let l: Id = msg0(b, c"layer");
+                if !l.is_null() {
+                    let _: () = msg1(l, c"setCornerRadius:", sz * 0.5);
+                }
+                ax += step;
             }
 
             // Play Tab

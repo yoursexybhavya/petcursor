@@ -11,6 +11,7 @@ use std::sync::{Mutex, OnceLock};
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const UPDATE_MANIFEST_URL: &str = "https://petcursor.vercel.app/version.json";
 pub const WEBSITE_URL: &str = "https://petcursor.vercel.app/";
+pub const BUY_ME_A_COFFEE_URL: &str = "https://buymeacoffee.com/yoursexybhavya";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateState {

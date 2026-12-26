@@ -251,6 +251,7 @@ fn main() {
 mod tests {
     use super::*;
     use crate::clips::{eval_clip, ClipId};
+    use crate::controller::PetState;
     use crate::pose::{AnimalKind, CoatId};
     use crate::rig::{GpuDecalSeg, GpuEllipsoid, GpuUniforms};
     use crate::yarn::GpuYarnUniforms;
@@ -570,6 +571,10 @@ mod tests {
 
         ui.on_mouse_down(0, 260.0, 32.0, false, false, 250.0);
         assert!(ui.tab == crate::studio_ui::StudioTab::SpriteSheet);
+        // Header Buy coffee button (right = 1104 - 16 = 1088, coffee = [right - 190, w=80])
+        ui.on_mouse_down(0, 1088.0 - 150.0, 32.0, false, false, 260.0);
+        assert!(ui.take_commands().iter().any(|c| matches!(c, crate::studio_ui::StudioCommand::OpenSupport)));
+        assert_eq!(crate::updater::BUY_ME_A_COFFEE_URL, "https://buymeacoffee.com/yoursexybhavya");
         ui.tick(0.016, 270.0, &mut audio, false);
         assert!(ui.needs_repaint(false, true), "switching tab must invalidate repaint signature");
         ui.render_bgra(&mut buf, 1104, false, true);
@@ -675,5 +680,37 @@ mod tests {
         assert!(crate::controller::title_indicates_video("Rick Astley - YouTube - Google Chrome".to_ascii_lowercase().as_str()));
         assert!(!crate::controller::title_indicates_video("main.rs - Visual Studio Code"));
         assert!(crate::controller::app_is_excluded_fullscreen("antigravity"));
+    }
+
+    #[test]
+    fn non_player_or_visible_cursor_never_false_retreats_and_scroll_rolls_reliably() {
+        let mut tr = crate::controller::MediaRetreatTracker::new();
+        // Browser/Antigravity idle with visible cursor must never trigger offscreen retreat even after 10s
+        assert!(!tr.update(500.0, 500.0, false, true, false, false, 0.0));
+        assert!(!tr.update(500.0, 500.0, false, true, false, false, 10_000.0));
+        // Browser title / Antigravity / Chrome must NOT be treated as a dedicated fullscreen video player
+        assert!(!crate::controller::is_dedicated_video_player("google chrome"));
+        assert!(!crate::controller::is_dedicated_video_player("com.google.antigravity antigravity"));
+        assert!(crate::controller::is_dedicated_video_player("com.apple.quicktimeplayerx quicktime player"));
+        assert!(crate::controller::is_dedicated_video_player("org.videolan.vlc vlc"));
+
+        // Brief click swat followed immediately by scroll must still enter Roll smoothly
+        let mut ctrl = PetController::new(CoatId::BlackCat, 500.0, 500.0, 1.0, false);
+        let mut t = 0.0;
+        ctrl.update(0.016, Some(t));
+        ctrl.press(SwatSide::Left, 500.0, 500.0, t);
+        t += 20.0;
+        ctrl.update(0.016, Some(t));
+        ctrl.scroll(0.0, -54.0, t);
+        let mut rolled = false;
+        for _ in 0..30 {
+            t += 16.0;
+            let out = ctrl.update(0.016, Some(t));
+            if out.state == PetState::Roll {
+                rolled = true;
+                break;
+            }
+        }
+        assert!(rolled, "scrolling shortly after a click swat must still roll");
     }
 }

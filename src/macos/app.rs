@@ -1,7 +1,7 @@
 use crate::audio::AudioEngine;
 use crate::clips::ClipId;
 use crate::controller::{
-    app_is_excluded_fullscreen, title_indicates_video, MediaRetreatTracker, PetController,
+    app_is_excluded_fullscreen, is_dedicated_video_player, MediaRetreatTracker, PetController,
     PetState, SwatSide,
 };
 use crate::macos::metal::{
@@ -11,7 +11,7 @@ use crate::macos::objc::{
     audio_output_is_running, ca_transaction_begin_no_actions, ca_transaction_commit, cf_str,
     cfstring_to_string, cgs_current_cursor_seed, class_addMethod, cls, is_system_cursor_blank,
     msg0, msg1, msg2, msg3, msg4, ns_string, nsimage_from_bgra, objc_allocateClassPair,
-    objc_registerClassPair, sel, sls_cursor_is_visible, AXIsProcessTrusted,
+    objc_registerClassPair, sel, AXIsProcessTrusted,
     AXIsProcessTrustedWithOptions, AutoreleasePool, BlockDescriptor, CACurrentMediaTime,
     CFArrayGetCount, CFArrayGetValueAtIndex, CFDictionaryGetCount, CFDictionaryGetKeysAndValues,
     CFDictionaryGetValue, CFEqual, CFMachPortCreateRunLoopSource, CFMachPortInvalidate,
@@ -33,6 +33,7 @@ use crate::pose::CoatId;
 use crate::rig::{pack_gpu_frame_opts, scene_signature, GpuFrame};
 use crate::updater::{
     check_for_updates_async, current_state, open_url, UpdateState, APP_VERSION,
+    BUY_ME_A_COFFEE_URL,
 };
 use crate::yarn::YarnBall;
 use std::ffi::c_void;
@@ -394,11 +395,13 @@ pub struct AppState {
     gpu_frame: Box<GpuFrame>,
 
     event_tap: *mut c_void,
+    key_tap: *mut c_void,
     timer: *mut c_void,
     last_tick_s: f64,
     last_input_ms: f64,
     last_listen_check_ms: f64,
     last_scroll_ev_ms: f64,
+    last_tap_scroll_ms: f64,
     last_fallback_scroll_ms: f64,
     last_poll_pos: (f32, f32),
     prev_btns: [bool; 3],
@@ -415,6 +418,7 @@ pub struct AppState {
     last_media_probe_ms: f64,
     cached_media_playback: bool,
     last_cursor_seed: u32,
+    last_cursor_check_ms: f64,
     cached_cursor_blank: bool,
     last_upd_check_poll_ms: f64,
     last_upd_state: UpdateState,
@@ -618,6 +622,9 @@ impl AppState {
                 }
             }
             let is_excluded = app_is_excluded_fullscreen(&front_names);
+            if is_excluded || !is_dedicated_video_player(&front_names) {
+                return false;
+            }
 
             let mut front_fullscreen = false;
             if front_pid > 0 {
@@ -659,6 +666,9 @@ impl AppState {
                     CFRelease(arr);
                 }
             }
+            if !front_fullscreen {
+                return false;
+            }
 
             let mut has_media_assertion = false;
             let mut pwr_dict: *const c_void = std::ptr::null();
@@ -666,7 +676,6 @@ impl AppState {
                 let k_true_type = cf_str("AssertionTrueType");
                 let k_type = cf_str("AssertType");
                 let k_name = cf_str("AssertName");
-                let k_proc = cf_str("Process Name");
                 let k_behalf = cf_str("AssertionOnBehalfOfPID");
                 let n = (CFDictionaryGetCount(pwr_dict).clamp(0, 128)) as usize;
                 let mut keys: Vec<*const c_void> = vec![std::ptr::null(); n];
@@ -696,22 +705,15 @@ impl AppState {
                         let aname = cfstring_to_string(CFDictionaryGetValue(item, k_name))
                             .unwrap_or_default()
                             .to_ascii_lowercase();
-                        // Electron IDEs (Antigravity/VS Code) hold an idle "Electron" display assertion without playing video
                         if aname == "electron" {
                             continue;
                         }
-                        let pname = cfstring_to_string(CFDictionaryGetValue(item, k_proc))
-                            .unwrap_or_default()
-                            .to_ascii_lowercase();
                         let mut behalf = 0i32;
                         let bref = CFDictionaryGetValue(item, k_behalf);
                         if !bref.is_null() {
                             let _ = CFNumberGetValue(bref, 3, &mut behalf as *mut i32 as *mut c_void);
                         }
-                        if title_indicates_video(&aname)
-                            || title_indicates_video(&pname)
-                            || ((apid == front_pid || behalf == front_pid) && !is_excluded && !app_is_excluded_fullscreen(&pname))
-                        {
+                        if apid == front_pid || behalf == front_pid {
                             has_media_assertion = true;
                             break 'outer;
                         }
@@ -720,13 +722,11 @@ impl AppState {
                 CFRelease(k_true_type);
                 CFRelease(k_type);
                 CFRelease(k_name);
-                CFRelease(k_proc);
                 CFRelease(k_behalf);
                 CFRelease(pwr_dict);
             }
 
-            let audio_running = audio_output_is_running();
-            has_media_assertion || (front_fullscreen && audio_running && !is_excluded)
+            has_media_assertion || audio_output_is_running()
         }
     }
 
@@ -739,19 +739,20 @@ impl AppState {
 
         let (player_cursor_hidden, media_active) = if external_desktop {
             let seed = unsafe { cgs_current_cursor_seed() };
-            if seed != self.last_cursor_seed || self.last_cursor_seed == 0 {
+            if seed != self.last_cursor_seed || self.last_cursor_seed == 0 || (now_ms - self.last_cursor_check_ms) >= 350.0 {
                 self.last_cursor_seed = seed;
+                self.last_cursor_check_ms = now_ms;
                 self.cached_cursor_blank = unsafe { is_system_cursor_blank() };
             }
-            let sls_hidden = unsafe { !self.cursor.hidden && !sls_cursor_is_visible() };
             if (now_ms - self.last_media_probe_ms) >= 250.0 {
                 self.last_media_probe_ms = now_ms;
                 self.cached_media_playback = self.frontmost_video_playback(top_x, top_y, sw, sh);
             }
-            (self.cached_cursor_blank || sls_hidden, self.cached_media_playback)
+            (self.cached_cursor_blank, self.cached_media_playback)
         } else {
             self.last_media_probe_ms = -1e9;
             self.cached_media_playback = false;
+            self.cached_cursor_blank = false;
             (false, false)
         };
 
@@ -900,6 +901,9 @@ impl AppState {
             StudioCommand::CheckUpdates => {
                 self.trigger_update_action(true);
             }
+            StudioCommand::OpenSupport => {
+                open_url(BUY_ME_A_COFFEE_URL);
+            }
         }
         self.studio.sync_header_state(
             &self.metal,
@@ -1047,7 +1051,8 @@ impl AppState {
             let c_l = CGEventSourceCounterForEventType(0, 1);
             let c_r = CGEventSourceCounterForEventType(0, 3);
             let c_m = CGEventSourceCounterForEventType(0, 25);
-            let c_s = CGEventSourceCounterForEventType(0, 22);
+            // Read HID system scroll counter directly so Electron/browser apps never swallow fallback detection
+            let c_s = CGEventSourceCounterForEventType(1, 22);
             let ctrl = (CGEventSourceFlagsState(0) & 0x0004_0000) != 0;
 
             if !self.inside_studio && !self.paused && !self.menu_open {
@@ -1080,18 +1085,26 @@ impl AppState {
                     self.controller.press(SwatSide::Both, lx, ly, now_ms);
                     self.last_input_ms = now_ms;
                 }
-                if !self.tap_verified
-                    && (now_ms - self.last_scroll_ev_ms) > 120.0
-                    && c_s != self.prev_ev_counts[3]
-                    && (now_ms - self.last_fallback_scroll_ms) >= 55.0
-                {
-                    let d_cnt = c_s.wrapping_sub(self.prev_ev_counts[3]).clamp(1, 3) as f32;
-                    self.last_fallback_scroll_ms = now_ms;
-                    self.last_input_ms = now_ms;
-                    self.controller.scroll(0.0, -110.0 * d_cnt, now_ms);
+                if c_s != self.prev_ev_counts[3] {
+                    if (now_ms - self.last_scroll_ev_ms) <= 120.0 {
+                        self.prev_ev_counts[3] = c_s;
+                    } else if (now_ms - self.last_fallback_scroll_ms) >= 40.0 {
+                        let d_cnt = c_s.wrapping_sub(self.prev_ev_counts[3]).clamp(1, 4) as f32;
+                        self.prev_ev_counts[3] = c_s;
+                        self.last_fallback_scroll_ms = now_ms;
+                        self.last_input_ms = now_ms;
+                        self.controller.scroll(0.0, -85.0 * d_cnt, now_ms);
+                        if !self.timer.is_null() {
+                            CFRunLoopTimerSetNextFireDate(self.timer, CFAbsoluteTimeGetCurrent());
+                        }
+                    }
                 }
+            } else {
+                self.prev_ev_counts[3] = c_s;
             }
-            self.prev_ev_counts = [c_l, c_r, c_m, c_s];
+            self.prev_ev_counts[0] = c_l;
+            self.prev_ev_counts[1] = c_r;
+            self.prev_ev_counts[2] = c_m;
             self.prev_btns = next_btns;
         }
     }
@@ -1810,6 +1823,7 @@ impl AppState {
                 UpdateState::Installing { version } => format!("Installing v{version}..."),
                 _ => format!("Check for Updates (v{APP_VERSION})..."),
             };
+            add_item(self.menu, "Buy me a coffee...", Some(c"onOpenSupport:"), 0, false, "");
             add_item(self.menu, &upd_title, Some(c"onCheckUpdates:"), 0, false, "");
             add_item(self.menu, "Quit Pet cursor", Some(c"onQuit:"), 0, false, "q");
         }
@@ -1834,16 +1848,21 @@ unsafe fn dispatch_scroll_event(ev: Id, is_global: bool) {
     let mul = if precise != 0 { 1.5 } else { 18.0 };
     let sx = (-dx * mul) as f32;
     let sy = (-dy * mul) as f32;
+    if sx.abs() < 0.01 && sy.abs() < 0.01 {
+        return;
+    }
     let now_ms = CACurrentMediaTime() * 1000.0;
     with_state(|st| {
-        st.last_input_ms = now_ms;
-        st.last_scroll_ev_ms = now_ms;
         if st.studio.visible && st.studio.pointer_inside {
+            st.last_input_ms = now_ms;
+            st.last_scroll_ev_ms = now_ms;
             if !is_global && st.studio.tab() == StudioTab::SpriteSheet {
                 st.studio.on_scroll(sx, sy, now_ms);
             }
-        } else if !st.paused && !st.inside_studio && (!is_global || !st.tap_verified) {
-            st.prev_ev_counts[3] = CGEventSourceCounterForEventType(0, 22);
+        } else if !st.paused && !st.inside_studio && (!is_global || (now_ms - st.last_tap_scroll_ms) > 100.0) {
+            st.last_input_ms = now_ms;
+            st.last_scroll_ev_ms = now_ms;
+            st.prev_ev_counts[3] = CGEventSourceCounterForEventType(1, 22);
             st.last_tap_ev_ms[3] = now_ms;
             st.controller.scroll(sx, sy, now_ms);
             if !st.timer.is_null() {
@@ -1885,6 +1904,9 @@ unsafe extern "C" fn event_tap_cb(
     if event_type == 0xFFFF_FFFE || event_type == 0xFFFF_FFFF {
         if !st.event_tap.is_null() {
             CGEventTapEnable(st.event_tap, true);
+        }
+        if !st.key_tap.is_null() {
+            CGEventTapEnable(st.key_tap, true);
         }
         return event;
     }
@@ -2003,18 +2025,38 @@ unsafe extern "C" fn event_tap_cb(
             }
         }
         22 => {
-            st.tap_verified = true;
-            st.last_input_ms = now_ms;
-            st.last_scroll_ev_ms = now_ms;
-            st.prev_ev_counts[3] = CGEventSourceCounterForEventType(0, 22);
-            st.last_tap_ev_ms[3] = now_ms;
             let continuous = CGEventGetIntegerValueField(event, 88) != 0;
-            let mul = if continuous { 1.5 } else { 18.0 };
-            let dy = CGEventGetDoubleValueField(event, 96) as f32 * mul;
-            let dx = CGEventGetDoubleValueField(event, 97) as f32 * mul;
-            st.controller.scroll(-dx, -dy, now_ms);
-            if !st.timer.is_null() {
-                CFRunLoopTimerSetNextFireDate(st.timer, CFAbsoluteTimeGetCurrent());
+            let (sx, sy) = if continuous {
+                let mut dy = CGEventGetIntegerValueField(event, 96) as f32;
+                let mut dx = CGEventGetIntegerValueField(event, 97) as f32;
+                if dy.abs() < 0.01 && dx.abs() < 0.01 {
+                    dy = CGEventGetDoubleValueField(event, 93) as f32 * 10.0;
+                    dx = CGEventGetDoubleValueField(event, 94) as f32 * 10.0;
+                }
+                (-dx * 1.5, -dy * 1.5)
+            } else {
+                let mut dy = CGEventGetDoubleValueField(event, 93) as f32 * 18.0;
+                let mut dx = CGEventGetDoubleValueField(event, 94) as f32 * 18.0;
+                if dy.abs() < 0.01 && dx.abs() < 0.01 {
+                    dy = CGEventGetIntegerValueField(event, 11) as f32 * 18.0;
+                    dx = CGEventGetIntegerValueField(event, 12) as f32 * 18.0;
+                }
+                if dy.abs() < 0.01 && dx.abs() < 0.01 {
+                    dy = CGEventGetIntegerValueField(event, 96) as f32 * 1.8;
+                    dx = CGEventGetIntegerValueField(event, 97) as f32 * 1.8;
+                }
+                (-dx, -dy)
+            };
+            if sx.abs() >= 0.01 || sy.abs() >= 0.01 {
+                st.last_input_ms = now_ms;
+                st.last_scroll_ev_ms = now_ms;
+                st.last_tap_scroll_ms = now_ms;
+                st.prev_ev_counts[3] = CGEventSourceCounterForEventType(1, 22);
+                st.last_tap_ev_ms[3] = now_ms;
+                st.controller.scroll(sx, sy, now_ms);
+                if !st.timer.is_null() {
+                    CFRunLoopTimerSetNextFireDate(st.timer, CFAbsoluteTimeGetCurrent());
+                }
             }
         }
         _ => {}
@@ -2180,6 +2222,9 @@ extern "C" fn on_quit(_self: Id, _sel: *mut c_void, _sender: Id) {
             if !st.event_tap.is_null() {
                 CFMachPortInvalidate(st.event_tap);
             }
+            if !st.key_tap.is_null() {
+                CFMachPortInvalidate(st.key_tap);
+            }
         });
         let app: Id = msg0(cls(c"NSApplication"), c"sharedApplication");
         let _: () = msg1(app, c"terminate:", NIL);
@@ -2192,6 +2237,10 @@ extern "C" fn on_check_updates(_self: Id, _sel: *mut c_void, _sender: Id) {
             st.trigger_update_action(true);
         });
     }
+}
+
+extern "C" fn on_open_support(_self: Id, _sel: *mut c_void, _sender: Id) {
+    open_url(BUY_ME_A_COFFEE_URL);
 }
 
 extern "C" fn yarn_mouse_down(_self: Id, _sel: *mut c_void, _ev: Id) {
@@ -2268,6 +2317,7 @@ unsafe fn register_classes() -> (Class, Class, Class) {
         (c"onToggleSound:", on_toggle_sound as *const c_void, c"v@:@"),
         (c"onSelectVolume:", on_select_volume as *const c_void, c"v@:@"),
         (c"onCheckUpdates:", on_check_updates as *const c_void, c"v@:@"),
+        (c"onOpenSupport:", on_open_support as *const c_void, c"v@:@"),
         (c"onQuit:", on_quit as *const c_void, c"v@:@"),
     ] {
         class_addMethod(h_cls, sel(name), imp, sig.as_ptr());
@@ -2577,11 +2627,13 @@ pub fn run_app() {
             _scroll_local_mon: scroll_local_mon,
             gpu_frame: Box::new(GpuFrame::default()),
             event_tap: null_mut(),
+            key_tap: null_mut(),
             timer: null_mut(),
             last_tick_s: CACurrentMediaTime(),
             last_input_ms: CACurrentMediaTime() * 1000.0,
             last_listen_check_ms: CACurrentMediaTime() * 1000.0,
             last_scroll_ev_ms: -1e9,
+            last_tap_scroll_ms: -1e9,
             last_fallback_scroll_ms: -1e9,
             last_poll_pos: (init_x, init_y),
             prev_btns: [false; 3],
@@ -2589,7 +2641,7 @@ pub fn run_app() {
                 CGEventSourceCounterForEventType(0, 1),
                 CGEventSourceCounterForEventType(0, 3),
                 CGEventSourceCounterForEventType(0, 25),
-                CGEventSourceCounterForEventType(0, 22),
+                CGEventSourceCounterForEventType(1, 22),
             ],
             last_tap_ev_ms: [-1e9; 4],
             last_press_ms: [-1e9; 3],
@@ -2603,6 +2655,7 @@ pub fn run_app() {
             last_media_probe_ms: -1e9,
             cached_media_playback: false,
             last_cursor_seed: 0,
+            last_cursor_check_ms: -1e9,
             cached_cursor_blank: false,
             last_upd_check_poll_ms: -1e9,
             last_upd_state: UpdateState::Idle,
@@ -2614,20 +2667,26 @@ pub fn run_app() {
         let state_ptr = Box::into_raw(state);
         GLOBAL_STATE = state_ptr;
 
-        let mask: u64 = (1 << 1)
+        let pointer_mask: u64 = (1 << 1)
             | (1 << 3)
             | (1 << 5)
             | (1 << 6)
             | (1 << 7)
-            | (1 << 10)
-            | (1 << 14)
             | (1 << 22)
             | (1 << 25)
             | (1 << 27);
-        let tap = CGEventTapCreate(1, 0, 1, mask, event_tap_cb, state_ptr as *mut c_void);
+        let tap = CGEventTapCreate(1, 0, 1, pointer_mask, event_tap_cb, state_ptr as *mut c_void);
         if !tap.is_null() {
             (*state_ptr).event_tap = tap;
             let src = CFMachPortCreateRunLoopSource(null_mut(), tap, 0);
+            CFRunLoopAddSource(CFRunLoopGetMain(), src, kCFRunLoopCommonModes);
+            CFRelease(src);
+        }
+        let key_mask: u64 = (1 << 10) | (1 << 14);
+        let ktap = CGEventTapCreate(1, 0, 1, key_mask, event_tap_cb, state_ptr as *mut c_void);
+        if !ktap.is_null() {
+            (*state_ptr).key_tap = ktap;
+            let src = CFMachPortCreateRunLoopSource(null_mut(), ktap, 0);
             CFRunLoopAddSource(CFRunLoopGetMain(), src, kCFRunLoopCommonModes);
             CFRelease(src);
         }

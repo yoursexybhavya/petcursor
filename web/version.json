@@ -1,8 +1,8 @@
 {
-  "version": "0.3.1",
+  "version": "0.3.2",
   "mac_url": "https://petcursor.vercel.app/downloads/Pet-cursor-mac.dmg",
   "windows_url": "https://petcursor.vercel.app/downloads/Pet-cursor-windows-x64.zip",
   "linux_url": "https://petcursor.vercel.app/downloads/Pet-cursor-linux-x64.tar.gz",
   "release_url": "https://github.com/yoursexybhavya/petcursor/releases/latest",
-  "notes": "Realistic 44.1 kHz audio bank with all 43 recorded pet voices, purrs, panting, nibbling, squeaks, thumps, pats, rubs, falls, and sleep breathing synced across macOS, Windows, and Linux."
+  "notes": "Fixes false offscreen retreat over non-video windows, improves global scroll-to-roll reliability across IDEs/browsers on macOS, Windows, and Linux, and adds Buy me a coffee support."
 }

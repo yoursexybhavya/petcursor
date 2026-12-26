@@ -10,3 +10,4 @@ Pet cursor.app/
 *.mov
 *.png
 !docs/media/*.png
+!web/*.png

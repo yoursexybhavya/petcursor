@@ -27,6 +27,7 @@ pub enum StudioCommand {
     SetVolume(f32),
     SelectCoat(CoatId),
     CheckUpdates,
+    OpenSupport,
 }
 
 const DOCK_SPECS: [(&str, ClipId, f32); 11] = [
@@ -258,22 +259,25 @@ impl StudioUi {
         (self.h - self.header_h() - 116.0).max(140.0)
     }
 
-    fn header_rects(&self) -> ([RectF; 7], RectF, RectF, RectF, RectF, RectF, RectF) {
+    fn header_rects(&self) -> ([RectF; 7], RectF, RectF, RectF, RectF, RectF, RectF, RectF) {
         let play_r = RectF { x: 162.0, y: 17.0, w: 62.0, h: 32.0 };
-        let sheet_r = RectF { x: 230.0, y: 17.0, w: 102.0, h: 32.0 };
+        let sheet_r = RectF { x: 230.0, y: 17.0, w: 100.0, h: 32.0 };
         let right = self.w - 16.0;
         let sound_r = RectF { x: right - 36.0, y: 17.0, w: 36.0, h: 32.0 };
-        let upd_r = RectF { x: right - 110.0, y: 17.0, w: 68.0, h: 32.0 };
-        let repl_r = RectF { x: right - 228.0, y: 17.0, w: 112.0, h: 32.0 };
-        let desk_r = RectF { x: right - 340.0, y: 17.0, w: 106.0, h: 32.0 };
+        let upd_r = RectF { x: right - 104.0, y: 17.0, w: 62.0, h: 32.0 };
+        let coffee_r = RectF { x: right - 190.0, y: 17.0, w: 80.0, h: 32.0 };
+        let repl_r = RectF { x: right - 302.0, y: 17.0, w: 106.0, h: 32.0 };
+        let desk_r = RectF { x: right - 408.0, y: 17.0, w: 100.0, h: 32.0 };
         let av_end = desk_r.x - 10.0;
-        let mut ax = (av_end - 7.0 * 42.0).max(340.0);
+        let avail = (av_end - 338.0).max(196.0);
+        let step = (avail / 7.0).min(42.0);
+        let mut ax = av_end - step * 7.0;
         let mut avs = [RectF::default(); 7];
         for r in &mut avs {
             *r = RectF { x: ax, y: 14.0, w: 38.0, h: 38.0 };
-            ax += 42.0;
+            ax += step;
         }
-        (avs, play_r, sheet_r, desk_r, repl_r, upd_r, sound_r)
+        (avs, play_r, sheet_r, desk_r, repl_r, coffee_r, upd_r, sound_r)
     }
 
     fn vol_rect(&self) -> RectF {
@@ -489,7 +493,7 @@ impl StudioUi {
         }
 
         // Header interactions (common across tabs)
-        let (avs, play_r, sheet_r, desk_r, repl_r, upd_r, sound_r) = self.header_rects();
+        let (avs, play_r, sheet_r, desk_r, repl_r, coffee_r, upd_r, sound_r) = self.header_rects();
         if btn == 0 && y < self.header_h() {
             if play_r.contains(x, y) {
                 self.tab = StudioTab::Play;
@@ -505,6 +509,10 @@ impl StudioUi {
             }
             if repl_r.contains(x, y) {
                 self.pending_cmds.push(StudioCommand::ToggleDesktopReplace);
+                return;
+            }
+            if coffee_r.contains(x, y) {
+                self.pending_cmds.push(StudioCommand::OpenSupport);
                 return;
             }
             if upd_r.contains(x, y) {
@@ -949,7 +957,7 @@ impl StudioUi {
             // Header
             blit_bgra(buf, stride_px, 18, 17, &self.logo_img, 32, 32);
             draw_text_bgra(buf, stride_px, "Pet cursor", 54.0, 26.0, 1.85, ink, 0, 104.0);
-            let (avs, play_r, sheet_r, desk_r, repl_r, upd_r, sound_r) = self.header_rects();
+            let (avs, play_r, sheet_r, desk_r, repl_r, coffee_r, upd_r, sound_r) = self.header_rects();
 
             let paint_tab = |buf: &mut [u8], r: RectF, label: &str, active: bool| {
                 let c = if active { paper } else { [0.918, 0.918, 0.910, 0.85] };
@@ -973,6 +981,8 @@ impl StudioUi {
             };
             paint_amber(buf, desk_r, if desktop_paused { "Desktop: Off" } else { "Desktop: On" }, !desktop_paused);
             paint_amber(buf, repl_r, if cursor_replace { "Pointer: Dot" } else { "Pointer: Arrow" }, cursor_replace);
+            draw_rrect_bgra(buf, stride_px, coffee_r.x, coffee_r.y, coffee_r.w, coffee_r.h, 16.0, [1.0, 0.867, 0.0, 1.0], 1.0, [0.85, 0.71, 0.0, 1.0]);
+            draw_text_bgra(buf, stride_px, "Buy coffee", coffee_r.x, coffee_r.y + 11.0, 1.35, ink, 1, coffee_r.w);
             match current_state() {
                 UpdateState::Available { .. } => paint_amber(buf, upd_r, "Update!", true),
                 UpdateState::Checking => paint_amber(buf, upd_r, "Check...", false),
