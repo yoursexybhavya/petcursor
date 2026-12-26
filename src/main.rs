@@ -1,3 +1,5 @@
+#![cfg_attr(all(not(test), target_os = "windows"), windows_subsystem = "windows")]
+
 mod audio;
 mod clips;
 mod controller;
@@ -11,6 +13,7 @@ mod raster;
 mod rig;
 #[cfg(any(test, not(target_os = "macos")))]
 mod studio_ui;
+mod updater;
 #[cfg(target_os = "windows")]
 mod windows;
 mod yarn;
@@ -149,6 +152,26 @@ fn run_render_sheet(out_dir: &str) {
         blit_bgra_over_tile(&mut s2, tw * 4, (i % 4) * tw, (i / 4) * th, tw, th, &bgra, bg);
     }
     write_ppm(&std::path::Path::new(out_dir).join("actions_grid.ppm"), tw * 4, th * 3, &s2);
+
+    let roll_cases = [
+        (CoatId::GreyRabbit, 0.15f32),
+        (CoatId::GreyRabbit, 0.38),
+        (CoatId::GreyRabbit, 0.62),
+        (CoatId::GreyRabbit, 0.85),
+        (CoatId::GoldenHamster, 0.15),
+        (CoatId::GoldenHamster, 0.38),
+        (CoatId::GoldenHamster, 0.62),
+        (CoatId::GoldenHamster, 0.85),
+    ];
+    let mut s3 = vec![0xEAu8; (tw * 4) * (th * 2) * 3];
+    for (i, &(coat, phase)) in roll_cases.iter().enumerate() {
+        let mut pose = eval_clip(coat.animal(), ClipId::Roll, phase, -0.78);
+        pose.root.yaw += -0.78;
+        pack_gpu_frame_opts(&mut frame, coat, &pose, scale, vp_w, vp_h, anchor_x, vp_h * 0.74, None, false);
+        let bgra = metal.render_pet_offscreen_bgra(&frame, tw, th);
+        blit_bgra_over_tile(&mut s3, tw * 4, (i % 4) * tw, (i / 4) * th, tw, th, &bgra, bg);
+    }
+    write_ppm(&std::path::Path::new(out_dir).join("roll_grid.ppm"), tw * 4, th * 2, &s3);
     println!("Rendered verification sheets to {}", out_dir);
 }
 
@@ -543,10 +566,32 @@ mod tests {
         ui.render_bgra(&mut buf, 1104, false, true);
         assert!(buf.chunks_exact(4).any(|c| c[0] != 234 || c[1] != 234));
 
-        ui.on_mouse_down(0, 300.0, 32.0, false, false, 250.0);
+        ui.on_mouse_down(0, 260.0, 32.0, false, false, 250.0);
         assert!(ui.tab == crate::studio_ui::StudioTab::SpriteSheet);
         ui.tick(0.016, 270.0, &mut audio);
         ui.render_bgra(&mut buf, 1104, false, true);
         assert!(buf.chunks_exact(4).all(|c| c[3] == 255));
+    }
+
+    #[test]
+    fn updater_parses_manifest_and_compares_semver() {
+        assert!(crate::updater::is_newer("0.2.1", "0.2.0"));
+        assert!(crate::updater::is_newer("v1.0.0", "0.9.9"));
+        assert!(!crate::updater::is_newer("0.2.0", "0.2.0"));
+        assert!(!crate::updater::is_newer("0.1.9", "0.2.0"));
+
+        let newer = r#"{"version":"9.9.9","mac_url":"https://petcursor.vercel.app/downloads/Pet-cursor-mac.dmg","windows_url":"https://petcursor.vercel.app/downloads/Pet-cursor-windows-x64.zip","linux_url":"https://petcursor.vercel.app/downloads/Pet-cursor-linux-x64.tar.gz"}"#;
+        match crate::updater::parse_manifest(newer) {
+            crate::updater::UpdateState::Available { version, url } => {
+                assert_eq!(version, "9.9.9");
+                assert!(url.starts_with("https://petcursor.vercel.app/downloads/"));
+            }
+            other => panic!("expected Available, got {other:?}"),
+        }
+        let same = format!(r#"{{"version":"{}"}}"#, crate::updater::APP_VERSION);
+        assert_eq!(
+            crate::updater::parse_manifest(&same),
+            crate::updater::UpdateState::UpToDate(crate::updater::APP_VERSION.to_string())
+        );
     }
 }

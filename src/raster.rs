@@ -960,7 +960,7 @@ fn eval_pet_pixel(
         let m_op = u.eye_extra[1];
         if u.animal_id == 0 && m_op > 0.03 {
             let mdf = make_decal(u, 0.0, -0.3);
-            let mv = smoothstep(0.06, 0.24, mdf.front_f);
+            let mv = smoothstep(0.14, 0.34, mdf.front_f);
             if mv > 0.01 {
                 let (mcx, mcy, _) = decal_project(u, mdf, 0.0, 0.0);
                 let (x1, y1, _) = decal_project(u, mdf, 1.0, 0.0);
@@ -997,7 +997,7 @@ fn eval_pet_pixel(
         } else if u.animal_id == 4 || u.animal_id == 5 {
             let n_el = if u.animal_id == 4 { -0.20 } else { -0.17 };
             let mdf = make_decal(u, 0.0, n_el);
-            let mv = smoothstep(0.05, 0.22, mdf.front_f);
+            let mv = smoothstep(0.14, 0.32, mdf.front_f);
             if mv > 0.01 {
                 let (mcx, mcy, _) = decal_project(u, mdf, 0.0, 0.0);
                 let (x1, y1, _) = decal_project(u, mdf, 1.0, 0.0);
@@ -1531,8 +1531,8 @@ pub fn render_scene_bgra(
         let dizzy = u.eye_state[3];
         for (ei, side) in [-1i32, 1i32].into_iter().enumerate() {
             let df = make_decal(u, side as f32 * eye_az + look_x, eye_el + look_y);
-            let b_vis = smoothstep(0.08, 0.26, df.front_f);
-            if b_vis <= 0.01 {
+            let b_vis_raw = smoothstep(0.18, 0.36, df.front_f);
+            if b_vis_raw <= 0.01 {
                 continue;
             }
             let (ec_x, ec_y, dz_c) = decal_project(u, df, 0.0, 0.0);
@@ -1543,9 +1543,10 @@ pub fn render_scene_bgra(
             let du_yx = x2 - ec_x;
             let du_yy = y2 - ec_y;
             let det = du_xx * du_yy - du_xy * du_yx;
-            if det.abs() <= 1e-5 {
+            if det.abs() <= 0.14 {
                 continue;
             }
+            let b_vis = b_vis_raw * smoothstep(0.14, 0.32, det.abs());
             let is_closed = happy.max(1.0 - smoothstep(0.3, 0.55, eye_open));
             let stroke_c = if dizzy > 0.5 || is_closed > 0.5 { rgb4(u.lid_col) } else { rgb4(u.eye_col) };
             let w_mod = 0.45 + 0.55 * clamp(df.front_f * 1.15, 0.0, 1.0);

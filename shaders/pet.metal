@@ -813,8 +813,8 @@ fragment float4 fs_pet(
 
         for (int side = -1; side <= 1; side += 2) {
             DecalFrame df = make_decal(u, float(side) * eye_az + look_x, eye_el + look_y);
-            float b_vis = smoothstep(0.08f, 0.26f, df.front_f);
-            if (b_vis <= 0.01f) continue;
+            float b_vis_raw = smoothstep(0.18f, 0.36f, df.front_f);
+            if (b_vis_raw <= 0.01f) continue;
 
             float dz_c;
             float2 ec = decal_project(u, df, 0.0f, 0.0f, dz_c);
@@ -823,7 +823,8 @@ fragment float4 fs_pet(
             float2 du_x = decal_project(u, df, 1.0f, 0.0f, dz_c) - ec;
             float2 du_y = decal_project(u, df, 0.0f, 1.0f, dz_c) - ec;
             float det = du_x.x * du_y.y - du_x.y * du_y.x;
-            if (abs(det) < 1e-5f) continue;
+            if (abs(det) <= 0.14f) continue;
+            float b_vis = b_vis_raw * smoothstep(0.14f, 0.32f, abs(det));
             float2 dp = p - ec;
             float lx = ( dp.x * du_y.y - dp.y * du_y.x) / det;
             float ly = (-dp.x * du_x.y + dp.y * du_x.x) / det;

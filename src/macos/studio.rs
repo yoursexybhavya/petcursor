@@ -20,6 +20,7 @@ use crate::macos::objc::{
 use crate::math::{COS_E, SIN_E};
 use crate::pose::CoatId;
 use crate::rig::{pack_gpu_frame_opts, GpuFrame};
+use crate::updater::{current_state, UpdateState, APP_VERSION};
 use crate::yarn::YarnBall;
 
 #[derive(Copy, Clone, Eq, PartialEq)]
@@ -37,6 +38,7 @@ pub enum StudioCommand {
     SetVolume(f32),
     SelectCoat(CoatId),
     RequestScrollPermission,
+    CheckUpdates,
 }
 
 struct MeowCardState {
@@ -109,6 +111,7 @@ pub struct StudioWindow {
     scroll_unlock_btn: Id,
     desktop_mode_btn: Id,
     replace_btn: Id,
+    update_btn: Id,
     sound_btn: Id,
 
     // Play tab views & sim state
@@ -934,6 +937,14 @@ extern "C" fn on_studio_sound_toggle(_this: Id, _sel: *mut c_void, _sender: Id) 
     }
 }
 
+extern "C" fn on_studio_update_click(_this: Id, _sel: *mut c_void, _sender: Id) {
+    unsafe {
+        if let Some(st) = studio_instance() {
+            st.pending_cmd = StudioCommand::CheckUpdates;
+        }
+    }
+}
+
 extern "C" fn on_studio_avatar_click(_this: Id, _sel: *mut c_void, sender: Id) {
     unsafe {
         let idx: isize = msg0(sender, c"tag");
@@ -1154,6 +1165,7 @@ unsafe fn register_studio_classes() -> (Class, Class, Class, Class, Class, Class
         (c"onStudioReplaceToggle:", on_studio_replace_toggle as *const c_void, c"v@:@"),
         (c"onStudioScrollUnlock:", on_studio_scroll_unlock as *const c_void, c"v@:@"),
         (c"onStudioSoundToggle:", on_studio_sound_toggle as *const c_void, c"v@:@"),
+        (c"onStudioUpdateClick:", on_studio_update_click as *const c_void, c"v@:@"),
         (c"onStudioAvatarClick:", on_studio_avatar_click as *const c_void, c"v@:@"),
         (c"onStudioDock:", on_studio_dock as *const c_void, c"v@:@"),
         (c"onMeowMenuItem:", on_meow_menu_item as *const c_void, c"v@:@"),
@@ -1237,6 +1249,7 @@ impl StudioWindow {
             let desktop_mode_btn = make_pill_btn(ctrl, c"onStudioDesktopToggle:", 0, "Desktop: On", 11.5, true);
             let replace_btn = make_pill_btn(ctrl, c"onStudioReplaceToggle:", 0, "Pointer: Arrow", 11.5, false);
             let scroll_unlock_btn = make_pill_btn(ctrl, c"onStudioScrollUnlock:", 0, "Unlock Scroll", 11.0, true);
+            let update_btn = make_pill_btn(ctrl, c"onStudioUpdateClick:", 0, "Update", 11.0, false);
             let sound_btn = make_pill_btn(ctrl, c"onStudioSoundToggle:", 0, "", 12.0, false);
 
             let mut pet_avatar_btns = Vec::with_capacity(CoatId::ALL.len());
@@ -1253,7 +1266,7 @@ impl StudioWindow {
                 pet_avatar_btns.push(b);
             }
 
-            for v in [tab_play_btn, tab_sheet_btn, scroll_unlock_btn, desktop_mode_btn, replace_btn, sound_btn] {
+            for v in [tab_play_btn, tab_sheet_btn, scroll_unlock_btn, desktop_mode_btn, replace_btn, update_btn, sound_btn] {
                 let _: () = msg1(header_view, c"addSubview:", v);
             }
 
@@ -1500,6 +1513,7 @@ impl StudioWindow {
                 scroll_unlock_btn,
                 desktop_mode_btn,
                 replace_btn,
+                update_btn,
                 sound_btn,
                 play_container,
                 play_arena_view,
@@ -2016,6 +2030,20 @@ impl StudioWindow {
             if !listen_ok {
                 paint_amber_pill(self.scroll_unlock_btn, "Unlock Scroll", 11.0, true, true, 16.0);
             }
+            match current_state() {
+                UpdateState::Available { version, .. } => {
+                    paint_amber_pill(self.update_btn, &format!("v{version}!"), 11.0, true, true, 16.0);
+                }
+                UpdateState::Checking => {
+                    paint_amber_pill(self.update_btn, "Check...", 11.0, false, false, 16.0);
+                }
+                UpdateState::UpToDate(_) => {
+                    paint_amber_pill(self.update_btn, &format!("v{APP_VERSION}"), 11.0, false, false, 16.0);
+                }
+                UpdateState::Idle | UpdateState::Failed(_) => {
+                    paint_amber_pill(self.update_btn, "Update", 11.0, false, false, 16.0);
+                }
+            }
             let sound_sym = if sound { "speaker.wave.2.fill" } else { "speaker.slash.fill" };
             let sym: Id = msg2(
                 cls(c"NSImage"),
@@ -2288,21 +2316,22 @@ impl StudioWindow {
         self.turntable_dirty = true;
         unsafe {
             let _: () = msg1(self.header_view, c"setFrame:", CGRect::new(0.0, 0.0, w, 66.0));
-            let _: () = msg1(self.title_lbl, c"setFrame:", CGRect::new(56.0, 21.0, 124.0, 24.0));
-            let _: () = msg1(self.tab_play_btn, c"setFrame:", CGRect::new(184.0, 17.0, 68.0, 32.0));
-            let _: () = msg1(self.tab_sheet_btn, c"setFrame:", CGRect::new(258.0, 17.0, 108.0, 32.0));
+            let _: () = msg1(self.title_lbl, c"setFrame:", CGRect::new(54.0, 21.0, 98.0, 24.0));
+            let _: () = msg1(self.tab_play_btn, c"setFrame:", CGRect::new(156.0, 17.0, 62.0, 32.0));
+            let _: () = msg1(self.tab_sheet_btn, c"setFrame:", CGRect::new(224.0, 17.0, 100.0, 32.0));
 
             let right = w - 18.0;
             let _: () = msg1(self.sound_btn, c"setFrame:", CGRect::new(right - 36.0, 17.0, 36.0, 32.0));
-            let _: () = msg1(self.replace_btn, c"setFrame:", CGRect::new(right - 154.0, 17.0, 112.0, 32.0));
-            let _: () = msg1(self.desktop_mode_btn, c"setFrame:", CGRect::new(right - 266.0, 17.0, 106.0, 32.0));
-            let _: () = msg1(self.scroll_unlock_btn, c"setFrame:", CGRect::new(right - 376.0, 17.0, 104.0, 32.0));
+            let _: () = msg1(self.update_btn, c"setFrame:", CGRect::new(right - 108.0, 17.0, 66.0, 32.0));
+            let _: () = msg1(self.replace_btn, c"setFrame:", CGRect::new(right - 222.0, 17.0, 108.0, 32.0));
+            let _: () = msg1(self.desktop_mode_btn, c"setFrame:", CGRect::new(right - 332.0, 17.0, 104.0, 32.0));
+            let _: () = msg1(self.scroll_unlock_btn, c"setFrame:", CGRect::new(right - 436.0, 17.0, 98.0, 32.0));
 
-            let avatars_end = if self.listen_ok { right - 278.0 } else { right - 386.0 };
-            let mut ax = (avatars_end - 7.0 * 42.0).max(374.0);
+            let avatars_end = if self.listen_ok { right - 342.0 } else { right - 446.0 };
+            let mut ax = (avatars_end - 7.0 * 40.0).max(330.0);
             for &b in &self.pet_avatar_btns {
                 let _: () = msg1(b, c"setFrame:", CGRect::new(ax, 14.0, 38.0, 38.0));
-                ax += 42.0;
+                ax += 40.0;
             }
 
             // Play Tab

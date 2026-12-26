@@ -7,6 +7,9 @@ use crate::pose::CoatId;
 use crate::raster::{pet_tight_rect, render_scene_bgra, yarn_tight_rect, GpuDotUniforms};
 use crate::rig::{pack_gpu_frame_opts, GpuFrame};
 use crate::studio_ui::{StudioCommand, StudioUi};
+use crate::updater::{
+    check_for_updates_async, current_state, open_url, UpdateState, APP_VERSION,
+};
 use crate::yarn::YarnBall;
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -157,6 +160,9 @@ extern "system" {
     fn GetModuleHandleA(name: *const i8) -> Hinstance;
     fn GetProcAddress(mod_: Hinstance, name: *const i8) -> *mut c_void;
     fn GetTickCount64() -> u64;
+    fn CreateMutexW(attrs: *mut c_void, initial_owner: i32, name: *const u16) -> *mut c_void;
+    fn GetLastError() -> u32;
+    fn CloseHandle(h: *mut c_void) -> i32;
 }
 
 #[link(name = "user32")]
@@ -203,7 +209,12 @@ extern "system" {
     fn TrackPopupMenu(menu: Hmenu, flags: u32, x: i32, y: i32, res: i32, hwnd: Hwnd, rect: *const Rect) -> i32;
     fn DestroyMenu(menu: Hmenu) -> i32;
     fn SetForegroundWindow(hwnd: Hwnd) -> i32;
+    fn FindWindowW(cls: *const u16, title: *const u16) -> Hwnd;
+    fn GetForegroundWindow() -> Hwnd;
+    fn GetClassNameW(hwnd: Hwnd, buf: *mut u16, max_cnt: i32) -> i32;
+    fn MessageBoxW(hwnd: Hwnd, text: *const u16, caption: *const u16, ty: u32) -> i32;
     fn CreateCursor(inst: Hinstance, xh: i32, yh: i32, w: i32, h: i32, and_bits: *const u8, xor_bits: *const u8) -> Hcursor;
+    fn CopyImage(h: *mut c_void, ty: u32, cx: i32, cy: i32, flags: u32) -> *mut c_void;
     fn CopyIcon(hicon: Hicon) -> Hicon;
     fn SetSystemCursor(hcur: Hcursor, id: u32) -> i32;
     fn SystemParametersInfoW(action: u32, param: u32, pv: *mut c_void, winini: u32) -> i32;
@@ -478,29 +489,50 @@ fn push_hook_event(ev: HookEvent) {
 struct CursorGuard {
     hidden: bool,
     blank: Hcursor,
+    last_fg: Hwnd,
+    last_apply_ms: f64,
 }
 
 impl CursorGuard {
     unsafe fn new() -> Self {
         let and_bits = [0xFFu8; 128];
         let xor_bits = [0x00u8; 128];
-        let blank = CreateCursor(null_mut(), 0, 0, 32, 32, and_bits.as_ptr(), xor_bits.as_ptr());
-        Self { hidden: false, blank }
+        let hinst = GetModuleHandleW(null());
+        let blank = CreateCursor(hinst, 0, 0, 32, 32, and_bits.as_ptr(), xor_bits.as_ptr());
+        Self {
+            hidden: false,
+            blank,
+            last_fg: null_mut(),
+            last_apply_ms: -1e9,
+        }
     }
 
-    fn maintain(&mut self, hide: bool) {
+    fn maintain(&mut self, hide: bool, now_ms: f64) {
+        const OCR_IDS: [u32; 14] = [
+            32512, 32513, 32514, 32515, 32516, 32642, 32643, 32644, 32645, 32646, 32648, 32649,
+            32650, 32651,
+        ];
         unsafe {
-            if hide && !self.hidden && !self.blank.is_null() {
-                for id in [32512u32, 32513, 32649, 32650] {
-                    let c = CopyIcon(self.blank);
-                    if !c.is_null() {
-                        SetSystemCursor(c, id);
+            if hide && !self.blank.is_null() {
+                let fg = GetForegroundWindow();
+                if !self.hidden || fg != self.last_fg || (now_ms - self.last_apply_ms) >= 600.0 {
+                    for id in OCR_IDS {
+                        let mut c = CopyImage(self.blank, 2, 0, 0, 0);
+                        if c.is_null() {
+                            c = CopyIcon(self.blank);
+                        }
+                        if !c.is_null() {
+                            SetSystemCursor(c, id);
+                        }
                     }
+                    self.hidden = true;
+                    self.last_fg = fg;
+                    self.last_apply_ms = now_ms;
                 }
-                self.hidden = true;
             } else if !hide && self.hidden {
                 SystemParametersInfoW(0x0057, 0, null_mut(), 0); // SPI_SETCURSORS
                 self.hidden = false;
+                self.last_fg = null_mut();
             }
         }
     }
@@ -508,13 +540,27 @@ impl CursorGuard {
 
 impl Drop for CursorGuard {
     fn drop(&mut self) {
-        self.maintain(false);
+        self.maintain(false, 0.0);
         unsafe {
             if !self.blank.is_null() {
                 DestroyCursor(self.blank);
             }
         }
     }
+}
+
+unsafe fn is_snipping_active() -> bool {
+    let fg = GetForegroundWindow();
+    if fg.is_null() {
+        return false;
+    }
+    let mut cls = [0u16; 96];
+    let n = GetClassNameW(fg, cls.as_mut_ptr(), cls.len() as i32).max(0) as usize;
+    if n == 0 {
+        return false;
+    }
+    let s = String::from_utf16_lossy(&cls[..n]);
+    s.contains("Snip") || s.contains("ScreenClipping")
 }
 
 struct WinState {
@@ -551,6 +597,7 @@ struct WinState {
     lbtn_down: bool,
     last_ptr: (f32, f32),
     menu_open: bool,
+    manual_upd_pending: bool,
 }
 
 static mut WIN_STATE: *mut WinState = null_mut();
@@ -641,7 +688,7 @@ unsafe fn update_layered(hwnd: Hwnd, dib: &DibSurface, x: i32, y: i32) {
 
 unsafe fn tray_popup(st: &mut WinState) {
     st.menu_open = true;
-    st.cursor.maintain(false);
+    st.cursor.maintain(false, 0.0);
     let menu = CreatePopupMenu();
     let add = |id: usize, txt: &str, checked: bool| {
         let flags = if checked { 0x0008u32 } else { 0u32 };
@@ -662,6 +709,13 @@ unsafe fn tray_popup(st: &mut WinState) {
         add(300 + idx, lbl, (st.prefs.scale - s).abs() < 0.08);
     }
     add(400, if st.prefs.sound { "Sound: On" } else { "Sound: Muted" }, st.prefs.sound);
+    AppendMenuW(menu, 0x0800, 0, null());
+    let upd_lbl = match current_state() {
+        UpdateState::Available { version, .. } => format!("Update Available: v{version}"),
+        UpdateState::Checking => "Checking for Updates...".to_string(),
+        _ => format!("Check for Updates (v{APP_VERSION})"),
+    };
+    add(500, &upd_lbl, false);
     AppendMenuW(menu, 0x0800, 0, null());
     add(999, "Quit Pet cursor", false);
 
@@ -724,10 +778,28 @@ impl WinState {
                 self.studio.sync_external(self.prefs.coat, self.prefs.volume, self.prefs.sound);
                 self.prefs.save();
             }
+            500 => self.trigger_update_action(true),
             999 => unsafe {
                 PostQuitMessage(0);
             },
             _ => {}
+        }
+    }
+
+    fn trigger_update_action(&mut self, interactive: bool) {
+        match current_state() {
+            UpdateState::Available { url, .. } => open_url(&url),
+            UpdateState::Checking => {
+                if interactive {
+                    self.manual_upd_pending = true;
+                }
+            }
+            UpdateState::Idle | UpdateState::UpToDate(_) | UpdateState::Failed(_) => {
+                if interactive {
+                    self.manual_upd_pending = true;
+                }
+                check_for_updates_async();
+            }
         }
     }
 
@@ -819,13 +891,43 @@ impl WinState {
                         self.audio.set_coat(c);
                         self.prefs.save();
                     }
+                    StudioCommand::CheckUpdates => self.trigger_update_action(true),
                 }
             }
             unsafe { InvalidateRect(self.studio_hwnd, null(), 0) };
         }
 
-        let show_desktop = !self.paused && !inside_studio;
-        self.cursor.maintain(show_desktop && self.prefs.cursor_replace && !self.menu_open);
+        if self.manual_upd_pending {
+            match current_state() {
+                UpdateState::Checking => {}
+                UpdateState::Available { version, url } => {
+                    self.manual_upd_pending = false;
+                    let title = wide("Pet cursor Update Available");
+                    let body = wide(&format!("Pet cursor v{version} is available (current: v{APP_VERSION}).\n\nDownload it now?"));
+                    let res = unsafe { MessageBoxW(self.studio_hwnd, body.as_ptr(), title.as_ptr(), 0x0000_0044) };
+                    if res == 6 {
+                        open_url(&url);
+                    }
+                }
+                UpdateState::UpToDate(v) => {
+                    self.manual_upd_pending = false;
+                    let title = wide("Pet cursor");
+                    let body = wide(&format!("You are running the latest version (v{v})."));
+                    unsafe { MessageBoxW(self.studio_hwnd, body.as_ptr(), title.as_ptr(), 0x0000_0040) };
+                }
+                UpdateState::Failed(err) => {
+                    self.manual_upd_pending = false;
+                    let title = wide("Pet cursor Update Check");
+                    let body = wide(&format!("Could not check for updates:\n{err}"));
+                    unsafe { MessageBoxW(self.studio_hwnd, body.as_ptr(), title.as_ptr(), 0x0000_0030) };
+                }
+                UpdateState::Idle => self.manual_upd_pending = false,
+            }
+        }
+
+        let snip = unsafe { is_snipping_active() };
+        let show_desktop = !self.paused && !inside_studio && !snip;
+        self.cursor.maintain(show_desktop && self.prefs.cursor_replace && !self.menu_open, now_ms);
 
         if show_desktop {
             self.ctrl.pointer_move(pt.x as f32, pt.y as f32, now_ms);
@@ -1113,6 +1215,14 @@ unsafe extern "system" fn studio_wnd_proc(hwnd: Hwnd, msg: u32, wp: usize, lp: i
             }
             0
         }
+        0x0018 => {
+            if let Some(s) = st {
+                if wp != 0 {
+                    s.studio_visible = true;
+                }
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
         WM_CLOSE => {
             if let Some(s) = st {
                 s.studio_visible = false;
@@ -1130,6 +1240,19 @@ unsafe extern "system" fn studio_wnd_proc(hwnd: Hwnd, msg: u32, wp: usize, lp: i
 
 pub fn run_app() {
     unsafe {
+        let mutex_name = wide("Local\\PetCursorSingleInstance");
+        let mutex = CreateMutexW(null_mut(), 1, mutex_name.as_ptr());
+        if !mutex.is_null() && GetLastError() == 183 {
+            let existing = FindWindowW(wide("PetCursorStudio").as_ptr(), null());
+            if !existing.is_null() {
+                ShowWindow(existing, 9);
+                SetForegroundWindow(existing);
+            }
+            CloseHandle(mutex);
+            return;
+        }
+        check_for_updates_async();
+
         // Per-Monitor DPI Awareness v2 when supported
         let u32_mod = GetModuleHandleA(b"user32.dll\0".as_ptr() as *const i8);
         if !u32_mod.is_null() {
@@ -1271,6 +1394,7 @@ pub fn run_app() {
             lbtn_down: false,
             last_ptr: (pt.x as f32, pt.y as f32),
             menu_open: false,
+            manual_upd_pending: false,
         });
         WIN_STATE = Box::into_raw(state);
 
@@ -1291,7 +1415,7 @@ pub fn run_app() {
         Shell_NotifyIconW(2, &nid);
         if !WIN_STATE.is_null() {
             let mut boxed = Box::from_raw(WIN_STATE);
-            boxed.cursor.maintain(false);
+            boxed.cursor.maintain(false, 0.0);
             if !boxed.hook.is_null() {
                 UnhookWindowsHookEx(boxed.hook);
             }
@@ -1303,5 +1427,8 @@ pub fn run_app() {
         DestroyWindow(yarn_hwnd);
         DestroyWindow(dot_hwnd);
         DestroyWindow(overlay_hwnd);
+        if !mutex.is_null() {
+            CloseHandle(mutex);
+        }
     }
 }

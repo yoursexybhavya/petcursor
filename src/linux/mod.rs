@@ -7,9 +7,12 @@ use crate::pose::CoatId;
 use crate::raster::{dot_tight_rect, pet_tight_rect, render_scene_bgra, yarn_tight_rect, GpuDotUniforms};
 use crate::rig::{pack_gpu_frame_opts, GpuFrame};
 use crate::studio_ui::{StudioCommand, StudioUi};
+use crate::updater::{check_for_updates_async, current_state, open_url, UpdateState};
 use crate::yarn::YarnBall;
 use std::env;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::unix::io::AsRawFd;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -23,13 +26,44 @@ const YARN_SZ: usize = 260;
 const DOT_SZ: usize = 36;
 
 static QUIT_REQ: AtomicBool = AtomicBool::new(false);
+static SHOW_STUDIO_REQ: AtomicBool = AtomicBool::new(false);
 
 extern "C" {
     fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
+    fn flock(fd: i32, op: i32) -> i32;
+    fn kill(pid: i32, sig: i32) -> i32;
 }
 
-extern "C" fn on_sig(_sig: i32) {
-    QUIT_REQ.store(true, Ordering::SeqCst);
+extern "C" fn on_sig(sig: i32) {
+    if sig == 10 {
+        SHOW_STUDIO_REQ.store(true, Ordering::SeqCst);
+    } else {
+        QUIT_REQ.store(true, Ordering::SeqCst);
+    }
+}
+
+fn acquire_single_instance_lock() -> Option<File> {
+    let dir = env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    let lock_path = dir.join("pet-cursor.lock");
+    let mut file = OpenOptions::new().read(true).write(true).create(true).open(&lock_path).ok()?;
+    unsafe {
+        if flock(file.as_raw_fd(), 2 | 4) != 0 {
+            let mut s = String::new();
+            let _ = file.read_to_string(&mut s);
+            if let Ok(pid) = s.trim().parse::<i32>() {
+                if pid > 0 {
+                    kill(pid, 10);
+                }
+            }
+            return None;
+        }
+    }
+    let _ = file.set_len(0);
+    let _ = file.seek(SeekFrom::Start(0));
+    let _ = writeln!(file, "{}", std::process::id());
+    Some(file)
 }
 
 #[derive(Clone)]
@@ -125,8 +159,13 @@ fn build_icon_argb() -> [u32; 32 * 32] {
 }
 
 pub fn run_app() {
+    let Some(_lock_file) = acquire_single_instance_lock() else {
+        return;
+    };
+    check_for_updates_async();
     unsafe {
         signal(2, on_sig);
+        signal(10, on_sig);
         signal(15, on_sig);
     }
     let mut dpy = match DisplayConn::connect() {
@@ -194,6 +233,14 @@ pub fn run_app() {
     let mut studio_dirty = true;
 
     while !QUIT_REQ.load(Ordering::Relaxed) {
+        if SHOW_STUDIO_REQ.swap(false, Ordering::SeqCst) {
+            if !studio_visible {
+                studio_visible = true;
+                let _ = dpy.map_window(st_win);
+            }
+            let _ = dpy.configure_pos_above(st_win, studio_rect.0, studio_rect.1, true);
+            studio_dirty = true;
+        }
         let now = Instant::now();
         let now_ms = now.duration_since(start).as_secs_f64() * 1000.0;
         let dt = now.duration_since(last_tick).as_secs_f32().clamp(1.0 / 240.0, 0.05);
@@ -380,6 +427,13 @@ pub fn run_app() {
                         audio.set_coat(c);
                         prefs.save();
                     }
+                    StudioCommand::CheckUpdates => match current_state() {
+                        UpdateState::Available { url, .. } => open_url(&url),
+                        _ => {
+                            check_for_updates_async();
+                            studio_dirty = true;
+                        }
+                    },
                 }
             }
             if studio_dirty || studio.tab == crate::studio_ui::StudioTab::Play || studio.sheet_playing {

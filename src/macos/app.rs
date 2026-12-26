@@ -8,25 +8,32 @@ use crate::macos::objc::{
     ca_transaction_begin_no_actions, ca_transaction_commit, cf_str, class_addMethod, cls, msg0,
     msg1, msg2, msg3, msg4, ns_string, objc_allocateClassPair, objc_registerClassPair, sel,
     AXIsProcessTrusted, AXIsProcessTrustedWithOptions, AutoreleasePool, BlockDescriptor,
-    CACurrentMediaTime, CFMachPortCreateRunLoopSource, CFMachPortInvalidate, CFRelease,
+    CACurrentMediaTime, CFArrayGetCount, CFArrayGetValueAtIndex, CFDictionaryGetValue, CFEqual,
+    CFMachPortCreateRunLoopSource, CFMachPortInvalidate, CFNumberGetValue, CFRelease,
     CFRunLoopAddSource, CFRunLoopGetMain, CGDisplayHideCursor, CGDisplayShowCursor, CGEventCreate,
     CGEventGetDoubleValueField, CGEventGetFlags, CGEventGetIntegerValueField, CGEventGetLocation,
     CGEventRef, CGEventSourceButtonState, CGEventSourceCounterForEventType,
     CGEventSourceFlagsState, CGEventTapCreate, CGEventTapEnable, CGMainDisplayID, CGPoint,
     CGPreflightListenEventAccess, CGRect, CGRequestListenEventAccess, CGSMainConnectionID,
-    CGSSetConnectionProperty, CGWindowLevelForKey, Class, GlobalBlock, GlobalMonitorBlock, Id,
-    Sel, kCFBooleanTrue, kCFRunLoopCommonModes, _NSConcreteGlobalBlock, NIL, NO, YES,
+    CGSSetConnectionProperty, CGWindowLevelForKey, CGWindowListCopyWindowInfo, Class, GlobalBlock,
+    GlobalMonitorBlock, Id, Sel, kCFBooleanTrue, kCFRunLoopCommonModes, kCGWindowAlpha,
+    kCGWindowOwnerName, kCGWindowOwnerPID, _NSConcreteGlobalBlock, NIL, NO, YES,
 };
 use crate::macos::studio::{StudioCommand, StudioTab, StudioWindow};
 use crate::math::SIN_E;
 use crate::pose::CoatId;
 use crate::rig::{pack_gpu_frame_opts, GpuFrame};
+use crate::updater::{
+    check_for_updates_async, current_state, open_url, UpdateState, APP_VERSION,
+};
 use crate::yarn::YarnBall;
 use std::ffi::c_void;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::os::unix::io::AsRawFd;
 use std::path::PathBuf;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 
 static SIGNAL_EXIT: AtomicBool = AtomicBool::new(false);
 
@@ -45,6 +52,50 @@ extern "C" {
     fn CFRunLoopTimerInvalidate(timer: *mut c_void);
     fn CFRunLoopAddTimer(rl: *mut c_void, timer: *mut c_void, mode: *const c_void);
     fn signal(sig: i32, handler: extern "C" fn(i32));
+    fn flock(fd: i32, op: i32) -> i32;
+}
+
+fn petcursor_support_file(name: &str) -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    Some(
+        PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join("PetCursor")
+            .join(name),
+    )
+}
+
+unsafe fn acquire_single_instance_or_activate() -> Option<File> {
+    let lock_path = petcursor_support_file("instance.lock")?;
+    if let Some(dir) = lock_path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let file = OpenOptions::new().read(true).write(true).create(true).open(&lock_path).ok()?;
+    if flock(file.as_raw_fd(), 2 | 4) != 0 {
+        drop(file);
+        if let Some(flag) = petcursor_support_file("show_studio.flag") {
+            let _ = fs::write(flag, b"1");
+        }
+        let my_pid = std::process::id() as i32;
+        let running: Id = msg1(
+            cls(c"NSRunningApplication"),
+            c"runningApplicationsWithBundleIdentifier:",
+            ns_string("dev.petcursor.mac"),
+        );
+        if !running.is_null() {
+            let n: usize = msg0(running, c"count");
+            for i in 0..n {
+                let ra: Id = msg1(running, c"objectAtIndex:", i);
+                let pid: i32 = msg0(ra, c"processIdentifier");
+                if pid != my_pid {
+                    let _: i8 = msg1(ra, c"activateWithOptions:", 3usize);
+                }
+            }
+        }
+        return None;
+    }
+    Some(file)
 }
 
 #[repr(C)]
@@ -332,6 +383,13 @@ pub struct AppState {
     desktop_file_drag: bool,
     dot_pressed: bool,
     max_fps: f64,
+    screenshot_ui_active: bool,
+    last_capture_check_ms: f64,
+    last_upd_check_poll_ms: f64,
+    last_upd_state: UpdateState,
+    manual_upd_pending: bool,
+    last_flag_check_ms: f64,
+    _instance_lock_file: Option<File>,
 }
 
 impl AppState {
@@ -405,8 +463,108 @@ impl AppState {
         }
     }
 
+    fn detect_capture_ui_active() -> bool {
+        unsafe {
+            static CAPTURE_NAMES: OnceLock<[usize; 5]> = OnceLock::new();
+            let names = CAPTURE_NAMES.get_or_init(|| {
+                [
+                    cf_str("Screenshot") as usize,
+                    cf_str("screencaptureui") as usize,
+                    cf_str("screencapture") as usize,
+                    cf_str("CleanShot X") as usize,
+                    cf_str("Shottr") as usize,
+                ]
+            });
+
+            // Collect locale-independent PIDs for com.apple.screencaptureui / screencapture when active
+            let mut cap_pids = [0i64; 4];
+            let mut cap_pid_n = 0usize;
+            for bid_s in ["com.apple.screencaptureui", "com.apple.screencapture"] {
+                let ras: Id = msg1(
+                    cls(c"NSRunningApplication"),
+                    c"runningApplicationsWithBundleIdentifier:",
+                    ns_string(bid_s),
+                );
+                if !ras.is_null() {
+                    let n: usize = msg0(ras, c"count");
+                    for i in 0..n {
+                        if cap_pid_n < cap_pids.len() {
+                            let ra: Id = msg1(ras, c"objectAtIndex:", i);
+                            cap_pids[cap_pid_n] = msg0::<i32>(ra, c"processIdentifier") as i64;
+                            cap_pid_n += 1;
+                        }
+                    }
+                }
+            }
+
+            let ws: Id = msg0(cls(c"NSWorkspace"), c"sharedWorkspace");
+            let fg: Id = msg0(ws, c"frontmostApplication");
+            if !fg.is_null() {
+                let bid: Id = msg0(fg, c"bundleIdentifier");
+                if !bid.is_null() {
+                    let p: *const i8 = msg0(bid, c"UTF8String");
+                    if !p.is_null() {
+                        let s = std::ffi::CStr::from_ptr(p).to_string_lossy();
+                        if s.starts_with("com.apple.screencapture")
+                            || s.contains("cleanshot")
+                            || s.contains("Shottr")
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            let arr = CGWindowListCopyWindowInfo(1 | 16, 0);
+            let mut found = false;
+            if !arr.is_null() {
+                let count = CFArrayGetCount(arr);
+                for i in 0..count {
+                    let dict = CFArrayGetValueAtIndex(arr, i);
+                    if dict.is_null() {
+                        continue;
+                    }
+                    let alpha_ref = CFDictionaryGetValue(dict, kCGWindowAlpha);
+                    if !alpha_ref.is_null() {
+                        let mut alpha = 1.0f64;
+                        if CFNumberGetValue(alpha_ref, 6, &mut alpha as *mut f64 as *mut c_void) != 0
+                            && alpha <= 0.01
+                        {
+                            continue;
+                        }
+                    }
+                    if cap_pid_n > 0 {
+                        let pid_ref = CFDictionaryGetValue(dict, kCGWindowOwnerPID);
+                        let mut pid = 0i64;
+                        if !pid_ref.is_null()
+                            && CFNumberGetValue(pid_ref, 4, &mut pid as *mut i64 as *mut c_void) != 0
+                            && cap_pids[..cap_pid_n].contains(&pid)
+                        {
+                            found = true;
+                            break;
+                        }
+                    }
+                    let owner_ref = CFDictionaryGetValue(dict, kCGWindowOwnerName);
+                    if !owner_ref.is_null() {
+                        for &nm in names {
+                            if CFEqual(owner_ref, nm as *const c_void) != 0 {
+                                found = true;
+                                break;
+                            }
+                        }
+                        if found {
+                            break;
+                        }
+                    }
+                }
+                CFRelease(arr);
+            }
+            found
+        }
+    }
+
     fn sync_cursor_visibility(&mut self, allow_show_panels: bool, now_ms: f64) {
-        let should_hide_overlay = self.paused || self.inside_studio;
+        let should_hide_overlay = self.paused || self.inside_studio || self.screenshot_ui_active;
         let studio_play_dot = self.inside_studio && self.studio.wants_play_dot();
         let hide_desktop_arrow = self.prefs.cursor_replace && !should_hide_overlay;
         let hide_cursor = (hide_desktop_arrow || studio_play_dot) && !self.menu_open;
@@ -489,6 +647,9 @@ impl AppState {
             StudioCommand::RequestScrollPermission => {
                 self.request_global_scroll_access();
             }
+            StudioCommand::CheckUpdates => {
+                self.trigger_update_action(true);
+            }
         }
         self.studio.sync_header_state(
             &self.metal,
@@ -499,6 +660,46 @@ impl AppState {
             self.prefs.volume,
             self.listen_access_ok,
         );
+    }
+
+    fn trigger_update_action(&mut self, interactive: bool) {
+        match current_state() {
+            UpdateState::Available { url, .. } => open_url(&url),
+            UpdateState::Checking => {
+                if interactive {
+                    self.manual_upd_pending = true;
+                }
+            }
+            UpdateState::Idle | UpdateState::UpToDate(_) | UpdateState::Failed(_) => {
+                if interactive {
+                    self.manual_upd_pending = true;
+                }
+                check_for_updates_async();
+                self.rebuild_menu();
+            }
+        }
+        self.studio.sync_header_state(
+            &self.metal,
+            self.prefs.coat,
+            self.paused,
+            self.prefs.cursor_replace,
+            self.prefs.sound,
+            self.prefs.volume,
+            self.listen_access_ok,
+        );
+    }
+
+    fn show_update_alert(title: &str, body: &str) {
+        unsafe {
+            let app: Id = msg0(cls(c"NSApplication"), c"sharedApplication");
+            let _: i8 = msg1(app, c"activateIgnoringOtherApps:", YES);
+            let alert: Id = msg0(cls(c"NSAlert"), c"new");
+            let _: () = msg1(alert, c"setMessageText:", ns_string(title));
+            let _: () = msg1(alert, c"setInformativeText:", ns_string(body));
+            let _: Id = msg1(alert, c"addButtonWithTitle:", ns_string("OK"));
+            let _: isize = msg0(alert, c"runModal");
+            let _: () = msg0(alert, c"release");
+        }
     }
 
     fn request_global_scroll_access(&mut self) {
@@ -736,6 +937,81 @@ impl AppState {
             }
         }
 
+        if (now_ms - self.last_capture_check_ms).abs() >= 60.0 {
+            self.last_capture_check_ms = now_ms;
+            let active = Self::detect_capture_ui_active();
+            if active != self.screenshot_ui_active {
+                self.screenshot_ui_active = active;
+                self.sync_cursor_visibility(true, now_ms);
+            }
+        }
+        if (now_ms - self.last_flag_check_ms).abs() >= 250.0 {
+            self.last_flag_check_ms = now_ms;
+            if let Some(flag) = petcursor_support_file("show_studio.flag") {
+                if flag.exists() {
+                    let _ = fs::remove_file(flag);
+                    self.studio.show_and_focus();
+                }
+            }
+        }
+        if (now_ms - self.last_upd_check_poll_ms).abs() >= 250.0 {
+            self.last_upd_check_poll_ms = now_ms;
+            let st = current_state();
+            if st != self.last_upd_state {
+                self.last_upd_state = st.clone();
+                self.rebuild_menu();
+                self.studio.sync_header_state(
+                    &self.metal,
+                    self.prefs.coat,
+                    self.paused,
+                    self.prefs.cursor_replace,
+                    self.prefs.sound,
+                    self.prefs.volume,
+                    self.listen_access_ok,
+                );
+                if self.manual_upd_pending {
+                    match &st {
+                        UpdateState::Available { version, url } => {
+                            self.manual_upd_pending = false;
+                            unsafe {
+                                let app: Id = msg0(cls(c"NSApplication"), c"sharedApplication");
+                                let _: i8 = msg1(app, c"activateIgnoringOtherApps:", YES);
+                                let alert: Id = msg0(cls(c"NSAlert"), c"new");
+                                let _: () = msg1(alert, c"setMessageText:", ns_string("Pet cursor Update Available"));
+                                let _: () = msg1(
+                                    alert,
+                                    c"setInformativeText:",
+                                    ns_string(&format!("Version v{version} is ready (current: v{APP_VERSION}).")),
+                                );
+                                let _: Id = msg1(alert, c"addButtonWithTitle:", ns_string("Download"));
+                                let _: Id = msg1(alert, c"addButtonWithTitle:", ns_string("Later"));
+                                let resp: isize = msg0(alert, c"runModal");
+                                let _: () = msg0(alert, c"release");
+                                if resp == 1000 {
+                                    open_url(url);
+                                }
+                            }
+                        }
+                        UpdateState::UpToDate(v) => {
+                            self.manual_upd_pending = false;
+                            Self::show_update_alert(
+                                "Pet cursor is up to date",
+                                &format!("You are running the latest version (v{v})."),
+                            );
+                        }
+                        UpdateState::Failed(err) => {
+                            self.manual_upd_pending = false;
+                            Self::show_update_alert(
+                                "Update Check Failed",
+                                &format!("Could not check for updates: {err}"),
+                            );
+                        }
+                        UpdateState::Idle | UpdateState::Checking => {}
+                    }
+                }
+            }
+        }
+
         self.sync_cursor_visibility(false, now_ms);
 
         // Update Studio Window when visible (Play view draws #dot directly in its own Metal surface)
@@ -746,7 +1022,7 @@ impl AppState {
         let mut desktop_state = PetState::Sleep;
         let mut desktop_away = 0.0f32;
 
-        if !self.paused && !self.inside_studio {
+        if !self.paused && !self.inside_studio && !self.screenshot_ui_active {
             let (s_rect, top_x, top_y, backing, fps) =
                 Self::active_screen_info(self.last_poll_pos.0, self.last_poll_pos.1);
             self.max_fps = fps;
@@ -1094,6 +1370,12 @@ impl AppState {
             let _: () = msg0(snd_sub, c"release");
 
             let _: () = msg1(self.menu, c"addItem:", msg0::<Id>(cls(c"NSMenuItem"), c"separatorItem"));
+            let upd_title = match current_state() {
+                UpdateState::Available { version, .. } => format!("Update Available: v{version}..."),
+                UpdateState::Checking => "Checking for Updates...".to_string(),
+                _ => format!("Check for Updates (v{APP_VERSION})..."),
+            };
+            add_item(self.menu, &upd_title, Some(c"onCheckUpdates:"), 0, false, "");
             add_item(self.menu, "Quit Pet cursor", Some(c"onQuit:"), 0, false, "q");
         }
     }
@@ -1456,6 +1738,7 @@ extern "C" fn on_quit(_self: Id, _sel: *mut c_void, _sender: Id) {
     unsafe {
         with_state(|st| {
             st.cursor.maintain_hidden(false, 0, 0.0);
+            st._instance_lock_file.take();
             if !st.timer.is_null() {
                 CFRunLoopTimerInvalidate(st.timer);
             }
@@ -1465,6 +1748,14 @@ extern "C" fn on_quit(_self: Id, _sel: *mut c_void, _sender: Id) {
         });
         let app: Id = msg0(cls(c"NSApplication"), c"sharedApplication");
         let _: () = msg1(app, c"terminate:", NIL);
+    }
+}
+
+extern "C" fn on_check_updates(_self: Id, _sel: *mut c_void, _sender: Id) {
+    unsafe {
+        with_state(|st| {
+            st.trigger_update_action(true);
+        });
     }
 }
 
@@ -1541,6 +1832,7 @@ unsafe fn register_classes() -> (Class, Class, Class) {
         (c"onSelectSize:", on_select_size as *const c_void, c"v@:@"),
         (c"onToggleSound:", on_toggle_sound as *const c_void, c"v@:@"),
         (c"onSelectVolume:", on_select_volume as *const c_void, c"v@:@"),
+        (c"onCheckUpdates:", on_check_updates as *const c_void, c"v@:@"),
         (c"onQuit:", on_quit as *const c_void, c"v@:@"),
     ] {
         class_addMethod(h_cls, sel(name), imp, sig.as_ptr());
@@ -1588,6 +1880,8 @@ unsafe fn make_overlay_panel(panel_cls: Class, rect: CGRect, level: isize, ignor
     let _: () = msg1(panel, c"setLevel:", level);
     let _: () = msg1(panel, c"setIgnoresMouseEvents:", if ignores_mouse { YES } else { NO });
     let _: () = msg1(panel, c"setHidesOnDeactivate:", NO);
+    let _: () = msg1(panel, c"setCanHide:", NO);
+    let _: () = msg1(panel, c"setExcludedFromWindowsMenu:", YES);
     let _: () = msg1(panel, c"setWorksWhenModal:", YES);
     let _: () = msg1(panel, c"setCollectionBehavior:", 1usize | 16 | 64 | 256);
 
@@ -1608,6 +1902,17 @@ pub fn run_app() {
         let _pool = AutoreleasePool::new();
         signal(2, on_sig);
         signal(15, on_sig);
+
+        let demo_mode = std::env::args().any(|a| a == "--demo");
+        let lock_file = if demo_mode {
+            None
+        } else {
+            match acquire_single_instance_or_activate() {
+                Some(f) => Some(f),
+                None => return,
+            }
+        };
+        check_for_updates_async();
 
         let app: Id = msg0(cls(c"NSApplication"), c"sharedApplication");
         let _: i8 = msg1(app, c"setActivationPolicy:", 0isize);
@@ -1674,7 +1979,8 @@ pub fn run_app() {
         );
 
         // Single stationary per-screen Metal overlay covering active screen (draws yarn + pet + #dot atomically)
-        let max_level = CGWindowLevelForKey(14) as isize;
+        // Use kCGCursorWindowLevel (2147483630) so it stays above Dock/MenuBar while yielding to system screenshot pickers.
+        let max_level = CGWindowLevelForKey(19) as isize;
         let overlay_panel = make_overlay_panel(overlay_panel_cls, s_rect, max_level, true, None);
         let overlay_view: Id = msg0(overlay_panel, c"contentView");
         let overlay_surface = metal.create_surface(overlay_view, s_rect.size.width, s_rect.size.height, backing);
@@ -1707,7 +2013,6 @@ pub fn run_app() {
         let _: () = msg1(menu, c"setDelegate:", handler_obj);
         let _: () = msg1(status_item, c"setMenu:", menu);
 
-        let demo_mode = std::env::args().any(|a| a == "--demo");
         let mut studio = StudioWindow::create(&metal, prefs.coat, backing);
         if demo_mode {
             studio.visible = true;
@@ -1814,6 +2119,13 @@ pub fn run_app() {
             desktop_file_drag: false,
             dot_pressed: false,
             max_fps,
+            screenshot_ui_active: false,
+            last_capture_check_ms: -1e9,
+            last_upd_check_poll_ms: -1e9,
+            last_upd_state: UpdateState::Idle,
+            manual_upd_pending: false,
+            last_flag_check_ms: -1e9,
+            _instance_lock_file: lock_file,
         });
 
         let state_ptr = Box::into_raw(state);

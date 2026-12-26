@@ -9,11 +9,11 @@ Native desktop companion & Studio playground built in **pure Rust** (zero extern
   - **Play:** Interactive arena with `#dot` cursor replacement, draggable `meow.txt` with front-paw carrying pose (+ context menu, Open / Get Info modal, Duplicate, Rename, Trash/Restore), vertical `#vol` slider, draggable 3D yarn ball with thread trail, and 11-action `#moves` dock with hover halos & animated icons.
   - **Sprite sheet:** 3D turntable stage with drag-to-turn yaw & 8 azimuth dots, 16 action pills with animal-aware labels, speed selector (`0.25x`–`1.5x`), 9 compass directions, `Show bones` skeleton overlay, and 16-cell frame strip.
 - **Low-Latency Desktop Overlay & Input Parity:**
-  - **macOS:** Single stationary per-screen Metal `CAMetalLayer` overlay (`kCGMaximumWindowLevel` = `2147483631`), non-blocking `presentsWithTransaction = false`, occlusion-aware Studio detection, single-owner `CursorGuard`, `NSDragPboard` file-drag wool carrying, and proportional scroll rotation (`CGEventTap` + `CGEventSourceCounterForEventType` fallback).
-  - **Windows:** Native Win32 (`UpdateLayeredWindow`, `WH_MOUSE_LL` global hooks, `SetSystemCursor` hiding, `SysDragImage` file-drag carrying, tray menu & `Ctrl+Alt+P/M/Y` hotkeys, `winmm` waveOut DSP audio).
-  - **Linux (X11 / XWayland):** Pure-Rust X11 wire protocol client (`x11.rs`) with ARGB32 visual, XShape click-through, XFixes cursor hiding, XInput2 raw global click/scroll hooks, `XdndSelection` file-drag carrying, and static `musl` binary.
+  - **macOS:** Single stationary per-screen Metal `CAMetalLayer` overlay (`kCGCursorWindowLevel` = `2147483630`), auto-hiding during `Cmd+Shift+5` / screenshot UI so Selected Window capture targets apps underneath cleanly, single-instance lock, built-in `Check for Updates` (`version.json`), occlusion-aware Studio detection, `CursorGuard`, `NSDragPboard` file-drag wool carrying, and proportional scroll rotation (`CGEventTap` + `CGEventSourceCounterForEventType` fallback).
+  - **Windows:** Native Win32 (`UpdateLayeredWindow`, `WH_MOUSE_LL` global hooks, all-cursor `SetSystemCursor` hiding with foreground refresh, Snipping Tool auto-hide, single-instance mutex, `Check for Updates`, `SysDragImage` file-drag carrying, tray menu & `Ctrl+Alt+P/M/Y` hotkeys, `winmm` waveOut DSP audio).
+  - **Linux (X11 / XWayland):** Pure-Rust X11 wire protocol client (`x11.rs`) with ARGB32 visual, XShape click-through, XFixes cursor hiding, XInput2 raw global click/scroll hooks, `flock` + `SIGUSR1` single-instance guard, `Check for Updates`, `XdndSelection` file-drag carrying, and static `musl` binary.
 - **Zero-Asset DSP Synth:** Synthesizes meows/purrs, barks, squeaks, thumps, paw pats, and sleep breathing in real time across CoreAudio, Win32 waveOut, and PipeWire/PulseAudio/ALSA.
-- **Web Playground & Download Site ([petcursor.vercel.app](https://petcursor.vercel.app)):** Live download landing page, interactive browser `Play` & `Sprite sheet` preview, and direct downloads for macOS (`Pet-cursor-mac.dmg`), Windows (`Pet-cursor-windows-x64.zip`), and Linux (`Pet-cursor-linux-x64.tar.gz`) in `web/`.
+- **Web Playground, Updater & Downloads ([petcursor.vercel.app](https://petcursor.vercel.app)):** Live download landing page, interactive browser `Play` & `Sprite sheet` preview, live update manifest (`/version.json`), and direct v0.2.0 downloads for macOS (`Pet-cursor-mac.dmg`), Windows (`Pet-cursor-windows-x64.zip`), and Linux (`Pet-cursor-linux-x64.tar.gz`) in `web/`.
 - **Repository:** [github.com/yoursexybhavya/petcursor](https://github.com/yoursexybhavya/petcursor)
 
 ## Project Structure
@@ -22,11 +22,12 @@ Native desktop companion & Studio playground built in **pure Rust** (zero extern
 - `shaders/pet.metal` — GPU metaball/SDF pet, dual-contrast ripple, `#dot`, and yarn shader
 - `src/main.rs` — cross-platform entrypoint, `--bench`, `--render-sheet`, `--render-icon`, `--demo`
 - `src/math.rs`, `src/pose.rs`, `src/clips.rs`, `src/rig.rs`, `src/controller.rs`, `src/yarn.rs`, `src/audio.rs`
+- `src/updater.rs` — cross-platform built-in update checker polling `https://petcursor.vercel.app/version.json`
 - `src/raster.rs`, `src/studio_ui.rs` — pure-Rust SDF software rasterizer & Studio UI for Windows/Linux
 - `src/macos/` (`app.rs`, `metal.rs`, `objc.rs`, `studio.rs`, `mod.rs`)
 - `src/windows/mod.rs` — native Win32 app & low-level hooks
 - `src/linux/` (`x11.rs`, `mod.rs`) — pure-Rust X11 wire client & desktop app
-- `web/` (`index.html`, `playground.html`, `app.js`, `playground_app.js`, `favicon.svg`, `vercel.json`, `downloads/`)
+- `web/` (`index.html`, `playground.html`, `app.js`, `playground_app.js`, `favicon.svg`, `version.json`, `vercel.json`, `downloads/`)
 
 ## Build & Run
 

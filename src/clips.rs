@@ -1933,23 +1933,24 @@ fn hamster_clip(clip: ClipId, t: f32, yaw: f32, base: Pose) -> Pose {
             d
         }
         ClipId::Roll => {
-            let mut p = cat_roll(0.0);
+            let mut p = cat_roll(t);
+            let g = (0.5 + 0.5 * (TAU * t - 130.0 * DEG).cos()).powf(1.5);
             p.root.pivot_y = 20.5;
-            p.root.y = 0.0;
-            p.pelvis.y = 26.0;
-            p.pelvis.z = -2.0;
-            p.chest.y = 26.0;
-            p.chest.z = 2.0;
-            p.head.y = 20.0;
-            p.head.z = 3.0;
-            p.head.pitch = 20.0 * DEG;
-            p.ear_l = crate::pose::EarPose { pitch: 1.5, splay: 0.0 };
+            p.root.y = 1.6 * g;
+            p.pelvis.y = 20.5;
+            p.pelvis.z = -9.0;
+            p.chest.y = 25.5;
+            p.chest.z = 1.0;
+            p.head.y = 21.5;
+            p.head.z = 11.5;
+            p.head.pitch = 18.0 * DEG;
+            p.ear_l = crate::pose::EarPose { pitch: (-12.0 + 24.0 * g) * DEG, splay: 0.24 };
             p.ear_r = p.ear_l;
-            p.shadow_scale = 1.0;
-            p.leg_fl = crate::pose::LegPose { x: 7.5, y: 10.0, z: 11.0, curl: 1.0 };
-            p.leg_fr = crate::pose::LegPose { x: -7.5, y: 10.0, z: 11.0, curl: 1.0 };
-            p.leg_bl = crate::pose::LegPose { x: 10.0, y: 8.0, z: -3.0, curl: 1.0 };
-            p.leg_br = crate::pose::LegPose { x: -10.0, y: 8.0, z: -3.0, curl: 1.0 };
+            p.shadow_scale = 1.0 - 0.05 * g;
+            p.leg_fl = crate::pose::LegPose { x: 7.5, y: 6.5, z: 11.0, curl: 0.52 };
+            p.leg_fr = crate::pose::LegPose { x: -7.5, y: 6.5, z: 11.0, curl: 0.52 };
+            p.leg_bl = crate::pose::LegPose { x: 10.0, y: 5.5, z: -5.0, curl: 0.52 };
+            p.leg_br = crate::pose::LegPose { x: -10.0, y: 5.5, z: -5.0, curl: 0.52 };
             p.root.pitch = TAU * t;
             p
         }
@@ -2294,26 +2295,27 @@ fn rabbit_clip(clip: ClipId, t: f32, _yaw: f32, base: Pose) -> Pose {
             p
         }
         ClipId::Roll => {
-            let mut p = cat_roll(0.0);
+            let mut p = cat_roll(t);
+            let g = (0.5 + 0.5 * (TAU * t - 130.0 * DEG).cos()).powf(1.5);
             p.root.pivot_y = 21.0;
-            p.root.y = 0.0;
-            p.pelvis.y = 23.5;
-            p.pelvis.z = -4.0;
+            p.root.y = 2.0 * g;
+            p.pelvis.y = 19.5;
+            p.pelvis.z = -10.5;
             p.chest.y = 25.5;
-            p.chest.z = 3.0;
-            p.head.y = 24.0;
-            p.head.z = 5.0;
-            p.head.pitch = 22.0 * DEG;
-            p.ear_l = crate::pose::EarPose { pitch: 1.95, splay: -0.05 };
+            p.chest.z = 0.5;
+            p.head.y = 22.0;
+            p.head.z = 12.5;
+            p.head.pitch = 20.0 * DEG;
+            p.ear_l = crate::pose::EarPose { pitch: (-24.0 + 28.0 * g) * DEG, splay: 0.28 };
             p.ear_r = p.ear_l;
-            p.shadow_scale = 1.0;
-            p.tail.wave = 1.3;
+            p.shadow_scale = 1.0 - 0.06 * g;
+            p.tail.wave = 0.65;
             p.tail.phase = 0.0;
             p.tail.ground = 0.0;
-            p.leg_fl = crate::pose::LegPose { x: 7.0, y: 9.0, z: 10.0, curl: 1.0 };
-            p.leg_fr = crate::pose::LegPose { x: -7.0, y: 9.0, z: 10.0, curl: 1.0 };
-            p.leg_bl = crate::pose::LegPose { x: 9.0, y: 8.0, z: 0.0, curl: 1.0 };
-            p.leg_br = crate::pose::LegPose { x: -9.0, y: 8.0, z: 0.0, curl: 1.0 };
+            p.leg_fl = crate::pose::LegPose { x: 7.0, y: 6.0, z: 11.5, curl: 0.55 };
+            p.leg_fr = crate::pose::LegPose { x: -7.0, y: 6.0, z: 11.5, curl: 0.55 };
+            p.leg_bl = crate::pose::LegPose { x: 9.0, y: 5.0, z: -4.5, curl: 0.45 };
+            p.leg_br = crate::pose::LegPose { x: -9.0, y: 5.0, z: -4.5, curl: 0.45 };
             p.root.pitch = TAU * t;
             p
         }

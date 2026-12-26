@@ -7,6 +7,7 @@ fn main() {
     let target_os = std::env::var("CARGO_CFG_TARGET_OS");
     if target_os.as_deref() == Ok("windows") {
         println!("cargo:rustc-link-lib=winmm");
+        println!("cargo:rustc-link-lib=wininet");
         return;
     }
     if target_os.as_deref() != Ok("macos") {
