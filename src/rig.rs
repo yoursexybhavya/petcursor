@@ -1497,7 +1497,6 @@ pub fn pack_appearance_frame_opts(
             let ear_start = count;
             let ear_color_flag = match species {
                 SpeciesId::Panda | SpeciesId::Siamese | SpeciesId::Ragdoll | SpeciesId::BorderCollie => FLAG_MARK_COLOR,
-                SpeciesId::Sphynx if ear_idx == 0 => FLAG_MARK_COLOR,
                 SpeciesId::JapaneseBobtail if ear_idx == 1 => FLAG_MARK_COLOR,
                 SpeciesId::JapaneseBobtail if ear_idx == 0 => FLAG_EAR_COLOR,
                 SpeciesId::Fox | SpeciesId::RedPanda | SpeciesId::Capybara => FLAG_EAR_COLOR,
@@ -1506,24 +1505,53 @@ pub fn pack_appearance_frame_opts(
             if pointed_ear_species {
                 let is_sphynx = species == SpeciesId::Sphynx;
                 let is_fold = species == SpeciesId::ScottishFold;
-                let e_scl = if is_sphynx { 1.18 } else if matches!(kind, AnimalKind::Wolf | AnimalKind::Fox) { 1.05 } else { 1.0 };
+                let is_maine = species == SpeciesId::MaineCoon;
+                let e_scl = if is_sphynx {
+                    1.15
+                } else if is_maine {
+                    1.10
+                } else if kind == AnimalKind::Wolf {
+                    0.90
+                } else if kind == AnimalKind::Fox {
+                    0.96
+                } else {
+                    1.0
+                };
                 let e_adj = EarPose {
-                    pitch: ear.pitch + if is_fold { 0.35 } else { 0.0 },
-                    splay: ear.splay + if is_sphynx { 0.16 } else if is_fold { 0.25 } else { 0.0 },
+                    pitch: ear.pitch + if is_fold { 0.15 } else { 0.0 },
+                    splay: ear.splay + if is_sphynx { 0.14 } else if is_fold { 0.12 } else { 0.0 },
                 };
                 for step in 0..8 {
                     let g = step as f32 / 7.0;
-                    let ty = (if is_fold { 14.5 } else { 25.0 }) * (0.4 * g + 0.6 * g * g);
-                    let (mut ex, mut ey, mut ez, hw, th, a_ang, b_ang) = cat_ear_sample(side, e_adj, ty);
+                    let ty = 25.0 * (0.4 * g + 0.6 * g * g);
+                    let (mut ex, mut ey, mut ez, mut hw, mut th, mut a_ang, b_ang) = cat_ear_sample(side, e_adj, ty);
                     if is_fold {
-                        let fold = (6 - step.min(6)) as f32 / 6.0;
-                        ey -= 12.8 * fold * fold;
-                        ez += 11.2 * fold;
-                        ex += side * 2.8 * fold;
+                        let u = 1.0 - g;
+                        let u2 = u * u;
+                        ex = side * mix(14.5, 19.2, u);
+                        ey = mix(17.5, 12.2, u2) - 2.0 * u;
+                        ez = mix(-2.0, 7.2, u2);
+                        a_ang -= 0.72 * u;
+                        hw = mix(5.8, 2.2, u);
+                        th = mix(3.4, 1.9, u);
+                    } else if is_maine {
+                        ey *= 1.06;
+                        if step == 0 {
+                            hw = 1.45;
+                            th = 1.25;
+                        } else if step == 1 {
+                            hw *= 0.86;
+                        }
                     }
                     ex *= e_scl;
                     ey *= e_scl;
-                    let tip_dark = if species == SpeciesId::Fox && step <= 2 { FLAG_MARK_COLOR } else { ear_color_flag };
+                    let tip_dark = if species == SpeciesId::Fox && step <= 2 {
+                        FLAG_MARK_COLOR
+                    } else if is_sphynx && ear_idx == 0 && step <= 5 {
+                        FLAG_MARK_COLOR
+                    } else {
+                        ear_color_flag
+                    };
                     let (ca, sa) = (a_ang.cos(), a_ang.sin());
                     let (cb, sb) = (b_ang.cos(), b_ang.sin());
                     let rot_e = |kx: f32, ky: f32, kz: f32| {

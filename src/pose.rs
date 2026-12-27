@@ -617,7 +617,6 @@ impl SpeciesId {
             SpeciesId::RedPanda
             | SpeciesId::Panda
             | SpeciesId::Fox
-            | SpeciesId::BorderCollie
             | SpeciesId::JumpingSpider
             | SpeciesId::Tarantula
             | SpeciesId::BlackWidowSpider => 0xF3F2EE,
@@ -945,8 +944,10 @@ impl PetAppearance {
         let lum = 0.299 * fur[0] + 0.587 * fur[1] + 0.114 * fur[2];
         let rim = if lum < 0.14 {
             srgb_rgba(0x414141, 1.0)
+        } else if lum > 0.72 {
+            mix_rgba(fur, srgb_rgba(0xB4AEC0, 1.0), 0.44)
         } else {
-            mix_rgba(fur, [1.0, 1.0, 1.0, 1.0], 0.24)
+            mix_rgba(fur, [1.0, 1.0, 1.0, 1.0], 0.28)
         };
         let eye = rgb_u8_to_f4(self.eye_rgb(), 1.0);
         let is_black_cat = self.species == SpeciesId::Shorthair && self.custom_coat_rgb.is_none() && idx == 0;
@@ -1016,12 +1017,12 @@ impl PetAppearance {
                 }
                 SpeciesId::Persian => {
                     accent = srgb_rgba(0xFAF8F4, 1.0);
-                    ear = srgb_rgba(0xE9D7D4, 1.0);
+                    ear = srgb_rgba(0xE8D9DB, 1.0);
                 }
                 SpeciesId::Sphynx => {
                     accent = srgb_rgba(0x8E8B95, 1.0);
-                    mark = srgb_rgba(0x8E8B95, 1.0);
-                    ear = srgb_rgba(0xEAA49A, 1.0);
+                    mark = srgb_rgba(0x888591, 1.0);
+                    ear = srgb_rgba(0xE8A89E, 1.0);
                 }
                 SpeciesId::Bengal => {
                     accent = srgb_rgba(0xF3E6CF, 1.0);
@@ -1124,10 +1125,10 @@ impl PetAppearance {
                 }
                 SpeciesId::JumpingSpider => {
                     accent = srgb_rgba(0x28C4B6, 1.0); // Iridescent teal chelicerae
-                    mark = srgb_rgba(0x7B7F88, 1.0);   // Joint rings
+                    mark = srgb_rgba(0x3F434D, 1.0);   // Subtle velvety slate stripes
                 }
                 SpeciesId::Tarantula => {
-                    accent = srgb_rgba(0xEE7D25, 1.0); // Mexican Redknee orange joints
+                    accent = srgb_rgba(0xD97224, 1.0); // Warm Redknee amber leg stripes
                     mark = srgb_rgba(0x523E32, 1.0);
                 }
                 SpeciesId::BlackWidowSpider => {

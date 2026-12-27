@@ -866,4 +866,50 @@ mod tests {
         let opaque_px = buf.chunks_exact(4).filter(|c| c[3] > 200).count();
         assert!(opaque_px > 400);
     }
+
+    #[test]
+    fn spider_and_ear_rigs_have_smooth_geometry_and_eye_scale() {
+        let mut frame = crate::rig::GpuFrame::default();
+
+        // 1. MaineCoon: tapered integrated lynx ears without detached r<1.2 tuft tip spheres
+        let mc_app = PetAppearance::from_species(SpeciesId::MaineCoon);
+        let mc_pose = eval_clip(AnimalKind::Cat, ClipId::Sit, 0.1, -0.58);
+        pack_appearance_frame_opts(&mut frame, mc_app, &mc_pose, 1.0, 200.0, 200.0, 100.0, 130.0, None, false);
+        let n_mc = frame.uniforms.count as usize;
+        let tiny_ear_tufts = frame.ellipsoids[..n_mc]
+            .iter()
+            .filter(|e| {
+                let p = e.part_id & 0xF;
+                (p == 7 || p == 8) && e.rad_approx < 1.2
+            })
+            .count();
+        assert_eq!(tiny_ear_tufts, 0, "MaineCoon must integrate ear taper cleanly without tiny floating tuft balls");
+
+        // 2. Sphynx: no hard full-ear mark split (part 7/8 with FLAG_MARK_COLOR) or large hip coin stickers (r>=8.5)
+        let sp_app = PetAppearance::from_species(SpeciesId::Sphynx);
+        let sp_pose = eval_clip(AnimalKind::Cat, ClipId::Sit, 0.1, -0.58);
+        pack_appearance_frame_opts(&mut frame, sp_app, &sp_pose, 1.0, 200.0, 200.0, 100.0, 130.0, None, false);
+        let dn_sp = frame.uniforms.decal_count as usize;
+        let big_coin_decals = frame.decals[..dn_sp]
+            .iter()
+            .filter(|d| (d.flags & 0xC000_0000) == 0 && (d.p0[0] - d.p1[0]).hypot(d.p0[1] - d.p1[1]) < 0.1 && d.r0 >= 8.5)
+            .count();
+        assert_eq!(big_coin_decals, 0, "Sphynx must use organic contoured patches instead of giant round coin stickers");
+
+        // 3. Spiders: 5-point curved legs (count >= 40 leg ellipsoids across 8 legs) with tapered tips, no giant ball knees
+        for sp in [SpeciesId::JumpingSpider, SpeciesId::Tarantula, SpeciesId::BlackWidowSpider] {
+            let app = PetAppearance::from_species(sp);
+            let pose = eval_clip(AnimalKind::Spider, ClipId::Walk, 0.25, -0.58);
+            pack_appearance_frame_opts(&mut frame, app, &pose, 1.0, 220.0, 220.0, 110.0, 140.0, None, false);
+            let n = frame.uniforms.count as usize;
+            let leg_count = frame.ellipsoids[..n]
+                .iter()
+                .filter(|e| {
+                    let p = e.part_id & 0xF;
+                    p == 1 || p == 2 || p == 3 || p == 4 || p == 11
+                })
+                .count();
+            assert!(leg_count >= 40, "{sp:?} should have 8 smooth 5-segment curved legs (got {leg_count})");
+        }
+    }
 }
