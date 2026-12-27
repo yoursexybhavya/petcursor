@@ -74,13 +74,13 @@ struct PlayDemo {
 
 const DOCK_SPECS: [(&str, ClipId, f32); 11] = [
     ("Move", ClipId::Walk, 0.25),
-    ("Click", ClipId::PawLeft, 0.36),
+    ("Left click", ClipId::PawLeft, 0.36),
     ("Right click", ClipId::PawRight, 0.36),
     ("Middle click", ClipId::PawBoth, 0.38),
     ("Drag yarn", ClipId::Stretch, 0.45),
     ("Load", ClipId::Loading, 0.25),
     ("Scroll", ClipId::Roll, 0.35),
-    ("Volume keys", ClipId::Meow, 0.48),
+    ("Volume", ClipId::Meow, 0.48),
     ("Shake gently", ClipId::Purr360, 0.36),
     ("Shake hard", ClipId::SpinFall, 0.56),
     ("Rest", ClipId::Sleep, 0.30),
@@ -135,6 +135,7 @@ pub struct StudioWindow {
     drawer_scroll: Id,
     drawer_doc: Id,
     drawer_card_views: Vec<Id>,
+    drawer_card_halos: Vec<Id>,
     drawer_card_imgs: Vec<Id>,
     drawer_card_badges: Vec<Id>,
     drawer_card_btns: Vec<Id>,
@@ -168,7 +169,6 @@ pub struct StudioWindow {
     play_surface: MetalSurface,
     vol_view: Id,
     vol_fill_layer: Id,
-    vol_knob_layer: Id,
     vol_icon_iv: Id,
     vol_dragging: bool,
     vol_hover: bool,
@@ -226,6 +226,7 @@ pub struct StudioWindow {
     turntable_dir_dots: Vec<Id>,
 
     inspector_card: Id,
+    strip_div_layer: Id,
     clip_btns: Vec<Id>,
     play_pause_btn: Id,
     prev_btn: Id,
@@ -357,36 +358,43 @@ unsafe fn make_pill_btn(
 
 unsafe fn paint_amber_pill(btn: Id, title: &str, size: f64, semibold: bool, active: bool, radius: f64) {
     let bg = if active { [0.914, 0.710, 0.227, 1.0] } else { [0.965, 0.965, 0.953, 1.0] };
-    let fg = if active { [0.09, 0.09, 0.09] } else { [0.22, 0.22, 0.22] };
-    let bd = if active { [0.85, 0.64, 0.16, 1.0] } else { [0.85, 0.85, 0.83, 1.0] };
-    style_view(btn, bg, radius, 1.0, bd);
+    let fg = if active { [0.02, 0.02, 0.02] } else { [0.18, 0.18, 0.18] };
+    style_view(btn, bg, radius, 0.0, [0.0; 4]);
     let astr = make_attributed(title, size, semibold, fg, 1);
     let _: () = msg1(btn, c"setAttributedTitle:", astr);
     let _: () = msg0(astr, c"release");
 }
 
 unsafe fn paint_coffee_pill(btn: Id, title: &str, size: f64, radius: f64) {
-    style_view(btn, [1.0, 0.867, 0.0, 1.0], radius, 1.0, [0.85, 0.71, 0.0, 1.0]);
-    let astr = make_attributed(title, size, true, [0.05, 0.05, 0.05], 1);
+    style_view(btn, [1.0, 0.867, 0.0, 1.0], radius, 0.0, [0.0; 4]);
+    let astr = make_attributed(title, size, true, [0.02, 0.02, 0.02], 1);
     let _: () = msg1(btn, c"setAttributedTitle:", astr);
     let _: () = msg0(astr, c"release");
 }
 
 unsafe fn paint_pill(btn: Id, title: &str, size: f64, semibold: bool, active: bool, radius: f64) {
-    let bg = if active { [0.985, 0.985, 0.975, 1.0] } else { [0.918, 0.918, 0.910, 0.85] };
-    let fg = if active { [0.08, 0.08, 0.08] } else { [0.35, 0.35, 0.35] };
-    let bd = if active { [0.80, 0.80, 0.78, 1.0] } else { [0.84, 0.84, 0.82, 0.75] };
-    style_view(btn, bg, radius, 1.0, bd);
+    let bg = if active { [0.965, 0.965, 0.953, 1.0] } else { [0.918, 0.918, 0.918, 0.0] };
+    let fg = if active { [0.02, 0.02, 0.02] } else { [0.30, 0.30, 0.29] };
+    style_view(btn, bg, radius, 0.0, [0.0; 4]);
+    let astr = make_attributed(title, size, semibold, fg, 1);
+    let _: () = msg1(btn, c"setAttributedTitle:", astr);
+    let _: () = msg0(astr, c"release");
+}
+
+unsafe fn paint_paper_pill(btn: Id, title: &str, size: f64, semibold: bool, active: bool, radius: f64) {
+    let bg = if active { [0.965, 0.965, 0.953, 1.0] } else { [0.863, 0.863, 0.851, 0.85] };
+    let fg = if active { [0.02, 0.02, 0.02] } else { [0.30, 0.30, 0.29] };
+    style_view(btn, bg, radius, 0.0, [0.0; 4]);
     let astr = make_attributed(title, size, semibold, fg, 1);
     let _: () = msg1(btn, c"setAttributedTitle:", astr);
     let _: () = msg0(astr, c"release");
 }
 
 unsafe fn paint_avatar_circle(btn: Id, open: bool) {
-    let bg = if open { [0.996, 0.985, 0.935, 1.0] } else { [0.980, 0.980, 0.974, 1.0] };
-    let bd = if open { [0.914, 0.710, 0.227, 1.0] } else { [0.76, 0.76, 0.74, 1.0] };
-    let bw = if open { 2.4 } else { 1.4 };
-    style_view(btn, bg, 19.0, bw, bd);
+    let bg = if open { [0.965, 0.965, 0.953, 1.0] } else { [0.918, 0.918, 0.918, 0.0] };
+    let bd = if open { [0.914, 0.710, 0.227, 1.0] } else { [0.0, 0.0, 0.0, 0.0] };
+    let bw = if open { 2.5 } else { 0.0 };
+    style_view(btn, bg, 20.0, bw, bd);
 }
 
 unsafe fn make_label(text: &str, size: f64, semibold: bool, rgb: [f64; 3], align: usize) -> Id {
@@ -621,10 +629,8 @@ extern "C" fn arena_scroll(this: Id, _sel: *mut c_void, ev: Id) {
 }
 
 unsafe fn set_volume_from_y(st: &mut StudioWindow, y_local: f32) {
-    // Bottom 40px is speaker icon zone; upper [14..186] maps 1.0 -> 0.0
-    let track_top = 14.0f32;
-    let track_bot = 186.0f32;
-    let v = ((track_bot - y_local) / (track_bot - track_top)).clamp(0.0, 1.0);
+    // Bottom 40px is speaker icon click zone; capsule maps top..bottom [0..216] -> 1.0..0.0
+    let v = ((216.0 - y_local) / 216.0).clamp(0.0, 1.0);
     st.volume = v;
     st.sound_on = v > 0.01;
     st.refresh_vol_ui();
@@ -654,7 +660,7 @@ extern "C" fn vol_mouse_down(this: Id, _sel: *mut c_void, ev: Id) {
         if let Some(st) = studio_instance() {
             st.dismiss_drawer();
             st.vol_hover = true;
-            if y >= 188.0 {
+            if y >= 176.0 {
                 let next_on = !st.sound_on;
                 st.sound_on = next_on;
                 if next_on && st.volume < 0.1 {
@@ -1554,29 +1560,17 @@ impl StudioWindow {
             style_view(play_arena_view, [0.918, 0.918, 0.918, 1.0], 0.0, 0.0, [0.0; 4]);
             let _: () = msg1(play_container, c"addSubview:", play_arena_view);
 
-            // #vol Vertical Volume Pill Slider on left (40 x 230 matching site)
-            let vol_view: Id = msg1(msg0::<Id>(vol_cls, c"alloc"), c"initWithFrame:", CGRect::new(26.0, 140.0, 40.0, 230.0));
-            style_view(vol_view, [0.965, 0.965, 0.953, 0.96], 20.0, 1.0, [0.83, 0.83, 0.80, 1.0]);
+            // #vol Vertical Volume Pill Slider on left (40 x 216 borderless amber-fill capsule matching playground.html)
+            let vol_view: Id = msg1(msg0::<Id>(vol_cls, c"alloc"), c"initWithFrame:", CGRect::new(26.0, 140.0, 40.0, 216.0));
+            style_view(vol_view, [0.965, 0.965, 0.953, 1.0], 20.0, 0.0, [0.0; 4]);
             let v_root: Id = msg0(vol_view, c"layer");
-            let vol_track: Id = msg0(cls(c"CALayer"), c"layer");
-            let _: () = msg1(vol_track, c"setFrame:", CGRect::new(17.5, 16.0, 5.0, 170.0));
-            let _: () = msg1(vol_track, c"setCornerRadius:", 2.5f64);
-            let _: () = msg1(vol_track, c"setBackgroundColor:", cg_color(0.84, 0.84, 0.81, 1.0));
-            let _: () = msg1(v_root, c"addSublayer:", vol_track);
+            let _: () = msg1(v_root, c"setMasksToBounds:", YES);
 
             let vol_fill_layer: Id = msg0(cls(c"CALayer"), c"layer");
-            let _: () = msg1(vol_fill_layer, c"setCornerRadius:", 2.5f64);
-            let _: () = msg1(vol_fill_layer, c"setBackgroundColor:", cg_color(0.10, 0.10, 0.10, 1.0));
+            let _: () = msg1(vol_fill_layer, c"setBackgroundColor:", cg_color(0.914, 0.710, 0.227, 1.0));
             let _: () = msg1(v_root, c"addSublayer:", vol_fill_layer);
 
-            let vol_knob_layer: Id = msg0(cls(c"CALayer"), c"layer");
-            let _: () = msg1(vol_knob_layer, c"setCornerRadius:", 7.0f64);
-            let _: () = msg1(vol_knob_layer, c"setBackgroundColor:", cg_color(0.10, 0.10, 0.10, 1.0));
-            let _: () = msg1(vol_knob_layer, c"setBorderColor:", cg_color(0.97, 0.97, 0.96, 1.0));
-            let _: () = msg1(vol_knob_layer, c"setBorderWidth:", 2.0f64);
-            let _: () = msg1(v_root, c"addSublayer:", vol_knob_layer);
-
-            let vol_icon_iv: Id = msg1(msg0::<Id>(cls(c"NSImageView"), c"alloc"), c"initWithFrame:", CGRect::new(10.0, 198.0, 20.0, 20.0));
+            let vol_icon_iv: Id = msg1(msg0::<Id>(cls(c"NSImageView"), c"alloc"), c"initWithFrame:", CGRect::new(10.0, 184.0, 20.0, 20.0));
             let _: () = msg1(vol_view, c"addSubview:", vol_icon_iv);
             let _: () = msg1(play_arena_view, c"addSubview:", vol_view);
 
@@ -1669,27 +1663,27 @@ impl StudioWindow {
             play_surface.set_opaque(false);
             let _: () = msg1(play_container, c"addSubview:", play_metal_view);
 
-            // -------- Tab 2: Sprite Sheet Container --------
+            // -------- Tab 2: Sprite Sheet Container (open #EAEAEA ground matching playground.html) --------
             let sheet_container: Id = msg1(msg0::<Id>(flipped_cls, c"alloc"), c"initWithFrame:", CGRect::new(0.0, 66.0, win_w, win_h - 66.0));
             let _: () = msg1(sheet_container, c"setHidden:", YES);
             let _: () = msg1(root_view, c"addSubview:", sheet_container);
 
             let turntable_stage: Id = msg1(msg0::<Id>(stage_cls, c"alloc"), c"initWithFrame:", CGRect::new(18.0, 12.0, 700.0, 520.0));
-            style_view(turntable_stage, [0.955, 0.955, 0.945, 1.0], 18.0, 1.0, [0.84, 0.84, 0.82, 1.0]);
+            style_view(turntable_stage, [0.918, 0.918, 0.918, 0.0], 0.0, 0.0, [0.0; 4]);
             let _: () = msg1(sheet_container, c"addSubview:", turntable_stage);
 
             let st_layer: Id = msg0(turntable_stage, c"layer");
             let turntable_disc_layer: Id = msg0(cls(c"CAShapeLayer"), c"layer");
-            let _: () = msg1(turntable_disc_layer, c"setFillColor:", cg_color(0.895, 0.895, 0.875, 0.65));
-            let _: () = msg1(turntable_disc_layer, c"setStrokeColor:", cg_color(0.81, 0.81, 0.78, 0.85));
-            let _: () = msg1(turntable_disc_layer, c"setLineWidth:", 1.0f64);
+            let _: () = msg1(turntable_disc_layer, c"setFillColor:", cg_color(0.863, 0.863, 0.851, 0.72));
+            let _: () = msg1(turntable_disc_layer, c"setStrokeColor:", cg_color(0.0, 0.0, 0.0, 0.0));
+            let _: () = msg1(turntable_disc_layer, c"setLineWidth:", 0.0f64);
             let _: () = msg1(st_layer, c"addSublayer:", turntable_disc_layer);
 
             let mut turntable_dir_dots = Vec::with_capacity(8);
             for _ in 0..8 {
                 let d: Id = msg0(cls(c"CALayer"), c"layer");
                 let _: () = msg1(d, c"setCornerRadius:", 4.0f64);
-                let _: () = msg1(d, c"setBackgroundColor:", cg_color(0.75, 0.75, 0.72, 1.0));
+                let _: () = msg1(d, c"setBackgroundColor:", cg_color(0.725, 0.725, 0.714, 1.0));
                 let _: () = msg1(st_layer, c"addSublayer:", d);
                 turntable_dir_dots.push(d);
             }
@@ -1702,7 +1696,7 @@ impl StudioWindow {
             let _: () = msg1(turntable_stage, c"addSubview:", turntable_hint_lbl);
 
             let inspector_card: Id = msg1(msg0::<Id>(flipped_cls, c"alloc"), c"initWithFrame:", CGRect::new(734.0, 12.0, 344.0, 520.0));
-            style_view(inspector_card, [0.965, 0.965, 0.953, 1.0], 18.0, 1.0, [0.84, 0.84, 0.82, 1.0]);
+            style_view(inspector_card, [0.918, 0.918, 0.918, 0.0], 0.0, 0.0, [0.0; 4]);
             let _: () = msg1(sheet_container, c"addSubview:", inspector_card);
 
             let mut clip_btns = Vec::with_capacity(ClipId::ALL.len());
@@ -1745,7 +1739,11 @@ impl StudioWindow {
             let _: () = msg1(inspector_card, c"addSubview:", bones_btn);
 
             let strip_card: Id = msg1(msg0::<Id>(flipped_cls, c"alloc"), c"initWithFrame:", CGRect::new(18.0, 544.0, win_w - 36.0, 108.0));
-            style_view(strip_card, [0.965, 0.965, 0.953, 1.0], 16.0, 1.0, [0.84, 0.84, 0.82, 1.0]);
+            style_view(strip_card, [0.918, 0.918, 0.918, 0.0], 0.0, 0.0, [0.0; 4]);
+            let sc_layer: Id = msg0(strip_card, c"layer");
+            let strip_div_layer: Id = msg0(cls(c"CALayer"), c"layer");
+            let _: () = msg1(strip_div_layer, c"setBackgroundColor:", cg_color(0.831, 0.831, 0.820, 1.0));
+            let _: () = msg1(sc_layer, c"addSublayer:", strip_div_layer);
             let _: () = msg1(sheet_container, c"addSubview:", strip_card);
 
             let strip_view: Id = msg1(msg0::<Id>(strip_cls, c"alloc"), c"initWithFrame:", CGRect::new(8.0, 6.0, win_w - 52.0, 96.0));
@@ -1756,10 +1754,10 @@ impl StudioWindow {
             let _: () = msg1(strip_view, c"addSubview:", strip_metal_view);
 
             let strip_cursor_layer: Id = msg0(cls(c"CALayer"), c"layer");
-            let _: () = msg1(strip_cursor_layer, c"setBackgroundColor:", cg_color(0.914, 0.710, 0.227, 0.14));
-            let _: () = msg1(strip_cursor_layer, c"setBorderColor:", cg_color(0.914, 0.710, 0.227, 0.95));
-            let _: () = msg1(strip_cursor_layer, c"setBorderWidth:", 2.0f64);
-            let _: () = msg1(strip_cursor_layer, c"setCornerRadius:", 10.0f64);
+            let _: () = msg1(strip_cursor_layer, c"setBackgroundColor:", cg_color(0.914, 0.710, 0.227, 0.24));
+            let _: () = msg1(strip_cursor_layer, c"setBorderColor:", cg_color(0.914, 0.710, 0.227, 0.92));
+            let _: () = msg1(strip_cursor_layer, c"setBorderWidth:", 1.8f64);
+            let _: () = msg1(strip_cursor_layer, c"setCornerRadius:", 12.0f64);
             let sm_root: Id = msg0(strip_metal_view, c"layer");
             let _: () = msg1(sm_root, c"addSublayer:", strip_cursor_layer);
 
@@ -1774,21 +1772,21 @@ impl StudioWindow {
 
             // -------- Floating Top-Right "Choose your animal" Popover --------
             let drawer_view: Id = msg1(msg0::<Id>(flipped_cls, c"alloc"), c"initWithFrame:", CGRect::new(win_w - 384.0, 68.0, 368.0, 540.0));
-            style_view(drawer_view, [0.988, 0.988, 0.982, 0.995], 18.0, 1.0, [0.80, 0.80, 0.78, 1.0]);
+            style_view(drawer_view, [0.965, 0.965, 0.953, 0.995], 20.0, 1.0, [0.0, 0.0, 0.0, 0.07]);
             let d_layer: Id = msg0(drawer_view, c"layer");
             if !d_layer.is_null() {
                 let _: () = msg1(d_layer, c"setShadowColor:", cg_color(0.0, 0.0, 0.0, 1.0));
-                let _: () = msg1(d_layer, c"setShadowOpacity:", 0.16f32);
-                let _: () = msg1(d_layer, c"setShadowOffset:", CGSize { width: 0.0, height: -4.0 });
-                let _: () = msg1(d_layer, c"setShadowRadius:", 14.0f64);
+                let _: () = msg1(d_layer, c"setShadowOpacity:", 0.18f32);
+                let _: () = msg1(d_layer, c"setShadowOffset:", CGSize { width: 0.0, height: -6.0 });
+                let _: () = msg1(d_layer, c"setShadowRadius:", 16.0f64);
             }
             let _: () = msg1(drawer_view, c"setHidden:", YES);
             let _: () = msg1(root_view, c"addSubview:", drawer_view);
 
-            let drawer_title_lbl = make_label("Choose your animal", 15.0, true, [0.10, 0.10, 0.10], 0);
+            let drawer_title_lbl = make_label("Choose your animal", 15.0, true, [0.05, 0.05, 0.05], 0);
             let _: () = msg1(drawer_view, c"addSubview:", drawer_title_lbl);
             let drawer_close_btn = make_pill_btn(ctrl, c"onDrawerClose:", 0, "✕", 12.0, true);
-            paint_pill(drawer_close_btn, "✕", 12.0, true, true, 13.0);
+            paint_paper_pill(drawer_close_btn, "✕", 12.0, true, false, 13.0);
             let _: () = msg1(drawer_view, c"addSubview:", drawer_close_btn);
 
             let mut drawer_cat_btns = Vec::with_capacity(PetCategory::ALL.len());
@@ -1807,16 +1805,21 @@ impl StudioWindow {
             let _: () = msg1(drawer_view, c"addSubview:", drawer_scroll);
 
             let mut drawer_card_views = Vec::with_capacity(13);
+            let mut drawer_card_halos = Vec::with_capacity(13);
             let mut drawer_card_imgs = Vec::with_capacity(13);
             let mut drawer_card_badges = Vec::with_capacity(13);
             let mut drawer_card_btns = Vec::with_capacity(13);
             for slot in 0..13 {
                 let cv: Id = msg1(msg0::<Id>(flipped_cls, c"alloc"), c"initWithFrame:", CGRect::new(0.0, 0.0, 108.0, 82.0));
-                style_view(cv, [0.992, 0.992, 0.986, 1.0], 14.0, 1.0, [0.87, 0.87, 0.85, 1.0]);
-                let iv: Id = msg1(msg0::<Id>(cls(c"NSImageView"), c"alloc"), c"initWithFrame:", CGRect::new(22.0, 4.0, 64.0, 50.0));
+                style_view(cv, [0.0; 4], 12.0, 0.0, [0.0; 4]);
+                let halo: Id = msg1(msg0::<Id>(flipped_cls, c"alloc"), c"initWithFrame:", CGRect::new(22.0, 38.0, 64.0, 22.0));
+                style_view(halo, [0.86, 0.86, 0.84, 0.85], 11.0, 0.0, [0.0; 4]);
+                let _: () = msg1(cv, c"addSubview:", halo);
+                let iv: Id = msg1(msg0::<Id>(cls(c"NSImageView"), c"alloc"), c"initWithFrame:", CGRect::new(22.0, 2.0, 64.0, 54.0));
                 let _: () = msg1(iv, c"setImageScaling:", 3usize);
                 let _: () = msg1(cv, c"addSubview:", iv);
-                let badge = make_pill_btn(ctrl, c"onDrawerCard:", slot as isize, "", 10.0, true);
+                let badge = make_pill_btn(ctrl, c"onDrawerCard:", slot as isize, "", 10.5, false);
+                style_view(badge, [0.0; 4], 0.0, 0.0, [0.0; 4]);
                 let _: () = msg1(cv, c"addSubview:", badge);
                 let hit: Id = msg1(msg0::<Id>(cls(c"NSButton"), c"alloc"), c"initWithFrame:", CGRect::new(0.0, 0.0, 108.0, 82.0));
                 let _: () = msg1(hit, c"setBordered:", NO);
@@ -1827,6 +1830,7 @@ impl StudioWindow {
                 let _: () = msg1(cv, c"addSubview:", hit);
                 let _: () = msg1(drawer_doc, c"addSubview:", cv);
                 drawer_card_views.push(cv);
+                drawer_card_halos.push(halo);
                 drawer_card_imgs.push(iv);
                 drawer_card_badges.push(badge);
                 drawer_card_btns.push(hit);
@@ -1945,6 +1949,7 @@ impl StudioWindow {
                 drawer_scroll,
                 drawer_doc,
                 drawer_card_views,
+                drawer_card_halos,
                 drawer_card_imgs,
                 drawer_card_badges,
                 drawer_card_btns,
@@ -1974,7 +1979,6 @@ impl StudioWindow {
                 play_surface,
                 vol_view,
                 vol_fill_layer,
-                vol_knob_layer,
                 vol_icon_iv,
                 vol_dragging: false,
                 vol_hover: false,
@@ -2048,6 +2052,7 @@ impl StudioWindow {
                 turntable_disc_layer,
                 turntable_dir_dots,
                 inspector_card,
+                strip_div_layer,
                 clip_btns,
                 play_pause_btn,
                 prev_btn,
@@ -2515,11 +2520,14 @@ impl StudioWindow {
         unsafe {
             ca_transaction_begin_no_actions();
             let v = if self.sound_on { self.volume.clamp(0.0, 1.0) } else { 0.0 };
-            let track_h = 170.0;
-            let fill_h = (track_h * v as f64).max(3.0);
-            let knob_y = 16.0 + track_h * (1.0 - v as f64) - 7.0;
-            let _: () = msg1(self.vol_fill_layer, c"setFrame:", CGRect::new(17.5, 186.0 - fill_h, 5.0, fill_h));
-            let _: () = msg1(self.vol_knob_layer, c"setFrame:", CGRect::new(13.0, knob_y, 14.0, 14.0));
+            let fill_h = 216.0 * v as f64;
+            let fill_col = if self.sound_on && v > 0.01 {
+                cg_color(0.914, 0.710, 0.227, 1.0)
+            } else {
+                cg_color(0.863, 0.863, 0.851, 1.0)
+            };
+            let _: () = msg1(self.vol_fill_layer, c"setBackgroundColor:", fill_col);
+            let _: () = msg1(self.vol_fill_layer, c"setFrame:", CGRect::new(0.0, 216.0 - fill_h, 40.0, fill_h));
             let sym_name = if !self.sound_on || v <= 0.01 {
                 "speaker.slash.fill"
             } else if v < 0.45 {
@@ -2585,18 +2593,18 @@ impl StudioWindow {
         unsafe {
             paint_avatar_circle(self.animals_btn, self.drawer_open);
             let d_txt = if paused { "Desktop: Off" } else { "Desktop: On" };
-            paint_amber_pill(self.desktop_mode_btn, d_txt, 11.5, true, !paused, 16.0);
+            paint_paper_pill(self.desktop_mode_btn, d_txt, 11.5, true, !paused, 16.0);
             let _: () = msg1(self.scroll_unlock_btn, c"setHidden:", if listen_ok { YES } else { NO });
             if !listen_ok {
                 paint_amber_pill(self.scroll_unlock_btn, "Unlock Scroll", 11.0, true, true, 16.0);
             }
-            paint_coffee_pill(self.coffee_btn, " Buy me a coffee", 11.0, 16.0);
+            paint_coffee_pill(self.coffee_btn, " Buy me a coffee", 11.5, 18.0);
             match current_state() {
                 UpdateState::Available { version, .. } => {
                     paint_amber_pill(self.update_btn, &format!("v{version}!"), 11.0, true, true, 16.0);
                 }
                 UpdateState::Checking => {
-                    paint_amber_pill(self.update_btn, "Check...", 11.0, false, false, 16.0);
+                    paint_paper_pill(self.update_btn, "Check...", 11.0, false, true, 16.0);
                 }
                 UpdateState::Downloading { .. } => {
                     paint_amber_pill(self.update_btn, "Getting...", 11.0, true, true, 16.0);
@@ -2605,10 +2613,10 @@ impl StudioWindow {
                     paint_amber_pill(self.update_btn, "Restart...", 11.0, true, true, 16.0);
                 }
                 UpdateState::UpToDate(_) => {
-                    paint_amber_pill(self.update_btn, &format!("v{APP_VERSION}"), 11.0, false, false, 16.0);
+                    paint_paper_pill(self.update_btn, &format!("v{APP_VERSION}"), 11.0, false, true, 16.0);
                 }
                 UpdateState::Idle | UpdateState::Failed(_) => {
-                    paint_amber_pill(self.update_btn, "Update", 11.0, false, false, 16.0);
+                    paint_paper_pill(self.update_btn, "Update", 11.0, false, true, 16.0);
                 }
             }
             let sound_sym = if sound { "speaker.wave.2.fill" } else { "speaker.slash.fill" };
@@ -2622,9 +2630,9 @@ impl StudioWindow {
                 let _: () = msg1(sym, c"setTemplate:", YES);
                 let _: () = msg1(self.sound_btn, c"setImage:", sym);
                 let _: () = msg1(self.sound_btn, c"setImagePosition:", 1usize);
-                paint_pill(self.sound_btn, "", 12.0, false, false, 16.0);
+                paint_pill(self.sound_btn, "", 12.0, false, false, 18.0);
             } else {
-                paint_pill(self.sound_btn, if sound { "On" } else { "Mute" }, 11.5, false, false, 16.0);
+                paint_pill(self.sound_btn, if sound { "On" } else { "Mute" }, 11.5, false, false, 18.0);
             }
         }
         self.refresh_lock_overlay();
@@ -2673,10 +2681,9 @@ impl StudioWindow {
             paint_avatar_circle(self.animals_btn, self.drawer_open);
             for (ci, &cat) in PetCategory::ALL.iter().enumerate() {
                 let active = cat == self.drawer_cat;
-                let bg = if active { [0.12, 0.12, 0.13, 1.0] } else { [0.93, 0.93, 0.915, 1.0] };
-                let fg = if active { [0.99, 0.99, 0.98] } else { [0.24, 0.24, 0.24] };
-                let bd = if active { [0.10, 0.10, 0.11, 1.0] } else { [0.85, 0.85, 0.83, 1.0] };
-                style_view(self.drawer_cat_btns[ci], bg, 13.0, 1.0, bd);
+                let bg = if active { [0.05, 0.05, 0.05, 1.0] } else { [0.89, 0.89, 0.875, 1.0] };
+                let fg = if active { [0.99, 0.99, 0.98] } else { [0.30, 0.30, 0.29] };
+                style_view(self.drawer_cat_btns[ci], bg, 13.0, 0.0, [0.0; 4]);
                 let astr = make_attributed(cat.label(), 10.5, true, fg, 1);
                 let _: () = msg1(self.drawer_cat_btns[ci], c"setAttributedTitle:", astr);
                 let _: () = msg0(astr, c"release");
@@ -2684,10 +2691,13 @@ impl StudioWindow {
             let list = self.drawer_cat.species();
             for (slot, &sp) in list.iter().enumerate() {
                 let selected = sp == self.appearance.species;
-                let card_bg = if selected { [0.995, 0.988, 0.955, 1.0] } else { [0.992, 0.992, 0.986, 1.0] };
-                let card_bd = if selected { [0.914, 0.710, 0.227, 1.0] } else { [0.86, 0.86, 0.84, 1.0] };
-                style_view(self.drawer_card_views[slot], card_bg, 14.0, if selected { 2.0 } else { 1.0 }, card_bd);
-                paint_amber_pill(self.drawer_card_badges[slot], sp.short_label(), 9.5, true, selected, 9.0);
+                style_view(self.drawer_card_views[slot], [0.0; 4], 12.0, 0.0, [0.0; 4]);
+                let halo_bg = if selected { [0.914, 0.710, 0.227, 0.94] } else { [0.86, 0.86, 0.84, 0.75] };
+                style_view(self.drawer_card_halos[slot], halo_bg, 11.0, 0.0, [0.0; 4]);
+                let fg = if selected { [0.02, 0.02, 0.02] } else { [0.30, 0.30, 0.29] };
+                let astr = make_attributed(sp.short_label(), 10.5, selected, fg, 1);
+                let _: () = msg1(self.drawer_card_badges[slot], c"setAttributedTitle:", astr);
+                let _: () = msg0(astr, c"release");
                 if let Some(&img) = self.species_imgs.get(sp as usize) {
                     if !img.is_null() {
                         let _: () = msg1(self.drawer_card_imgs[slot], c"setImage:", img);
@@ -2793,8 +2803,9 @@ impl StudioWindow {
                     let cy = 4.0 + row * 88.0;
                     let _: () = msg1(cv, c"setHidden:", NO);
                     let _: () = msg1(cv, c"setFrame:", CGRect::new(cx, cy, cw, 82.0));
-                    let _: () = msg1(self.drawer_card_imgs[slot], c"setFrame:", CGRect::new((cw - 62.0) * 0.5, 4.0, 62.0, 52.0));
-                    let _: () = msg1(self.drawer_card_badges[slot], c"setFrame:", CGRect::new(6.0, 58.0, cw - 12.0, 18.0));
+                    let _: () = msg1(self.drawer_card_halos[slot], c"setFrame:", CGRect::new((cw - 62.0) * 0.5, 38.0, 62.0, 21.0));
+                    let _: () = msg1(self.drawer_card_imgs[slot], c"setFrame:", CGRect::new((cw - 64.0) * 0.5, 2.0, 64.0, 54.0));
+                    let _: () = msg1(self.drawer_card_badges[slot], c"setFrame:", CGRect::new(2.0, 59.0, cw - 4.0, 18.0));
                     let _: () = msg1(self.drawer_card_btns[slot], c"setFrame:", CGRect::new(0.0, 0.0, cw, 82.0));
                 } else {
                     let _: () = msg1(cv, c"setHidden:", YES);
@@ -2826,8 +2837,8 @@ impl StudioWindow {
 
     fn refresh_tab_buttons(&mut self) {
         unsafe {
-            paint_pill(self.tab_play_btn, "Play", 13.0, true, self.tab == StudioTab::Play, 16.0);
-            paint_pill(self.tab_sheet_btn, "Sprite sheet", 13.0, true, self.tab == StudioTab::SpriteSheet, 16.0);
+            paint_pill(self.tab_play_btn, "Play", 13.0, self.tab == StudioTab::Play, self.tab == StudioTab::Play, 18.0);
+            paint_pill(self.tab_sheet_btn, "Sprite sheet", 13.0, self.tab == StudioTab::SpriteSheet, self.tab == StudioTab::SpriteSheet, 18.0);
         }
     }
 
@@ -2838,7 +2849,7 @@ impl StudioWindow {
         unsafe {
             for (i, &clip) in ClipId::ALL.iter().enumerate() {
                 let name = clip.sheet_label(animal);
-                paint_amber_pill(self.clip_btns[i], name, 11.0, clip == self.sheet_clip, clip == self.sheet_clip, 9.0);
+                paint_amber_pill(self.clip_btns[i], name, 11.0, clip == self.sheet_clip, clip == self.sheet_clip, 14.0);
             }
             paint_amber_pill(
                 self.play_pause_btn,
@@ -2846,17 +2857,17 @@ impl StudioWindow {
                 11.5,
                 true,
                 self.sheet_playing,
-                10.0,
+                15.0,
             );
-            paint_pill(self.prev_btn, "‹", 13.0, true, false, 9.0);
-            paint_pill(self.next_btn, "›", 13.0, true, false, 9.0);
-            paint_amber_pill(self.bones_btn, "Show bones", 11.5, self.sheet_show_bones, self.sheet_show_bones, 10.0);
+            paint_paper_pill(self.prev_btn, "‹", 13.0, true, true, 15.0);
+            paint_paper_pill(self.next_btn, "›", 13.0, true, true, 15.0);
+            paint_amber_pill(self.bones_btn, "Show bones", 11.5, self.sheet_show_bones, self.sheet_show_bones, 15.0);
             for (i, &spd) in SPEEDS.iter().enumerate() {
                 let txt = if (spd - 1.0).abs() < 0.01 { "1x".to_string() } else { format!("{spd}x") };
-                paint_amber_pill(self.speed_btns[i], &txt, 11.0, true, (self.sheet_speed - spd).abs() < 0.05, 9.0);
+                paint_amber_pill(self.speed_btns[i], &txt, 11.0, (self.sheet_speed - spd).abs() < 0.05, (self.sheet_speed - spd).abs() < 0.05, 13.0);
             }
             for (i, &(_, sym, _)) in COMPASS_DIRS.iter().enumerate() {
-                paint_amber_pill(self.compass_btns[i], sym, 12.0, true, self.sheet_dir_idx == i, 8.0);
+                paint_amber_pill(self.compass_btns[i], sym, 12.0, true, self.sheet_dir_idx == i, 14.0);
             }
             let frame_num = ((self.sheet_phase * n_frames as f32).floor() as usize).min(n_frames - 1) + 1;
             set_label_text(self.frame_lbl, &format!("Frame {frame_num} of {n_frames}"), 11.5, true, [0.22, 0.22, 0.22], 2);
@@ -2921,14 +2932,14 @@ impl StudioWindow {
                 let active = self.play_demo.active_btn == Some(i);
                 let hover = self.dock_hover_idx == Some(i);
                 let halo_bg = if active {
-                    [0.914, 0.710, 0.227, 0.92]
+                    [0.914, 0.710, 0.227, 0.96]
                 } else if hover {
-                    [0.84, 0.84, 0.81, 0.88]
+                    [0.863, 0.863, 0.851, 0.92]
                 } else {
                     [0.85, 0.85, 0.83, 0.0]
                 };
-                style_view(self.dock_halos[i], halo_bg, 9.0, 0.0, [0.0; 4]);
-                let astr = make_attributed(lbl, 11.0, active || hover, [0.16, 0.16, 0.16], 1);
+                style_view(self.dock_halos[i], halo_bg, 11.5, 0.0, [0.0; 4]);
+                let astr = make_attributed(lbl, 11.5, active, if active || hover { [0.02, 0.02, 0.02] } else { [0.30, 0.30, 0.29] }, 1);
                 let _: () = msg1(self.dock_btns[i], c"setAttributedTitle:", astr);
                 let _: () = msg0(astr, c"release");
             }
@@ -3060,12 +3071,12 @@ impl StudioWindow {
             let _: () = msg1(self.tab_sheet_btn, c"setFrame:", CGRect::new(222.0, 17.0, 98.0, 32.0));
 
             let right = w - 16.0;
-            let _: () = msg1(self.animals_btn, c"setFrame:", CGRect::new(right - 38.0, 14.0, 38.0, 38.0));
-            let _: () = msg1(self.sound_btn, c"setFrame:", CGRect::new(right - 82.0, 17.0, 36.0, 32.0));
-            let _: () = msg1(self.update_btn, c"setFrame:", CGRect::new(right - 154.0, 17.0, 64.0, 32.0));
-            let _: () = msg1(self.coffee_btn, c"setFrame:", CGRect::new(right - 304.0, 17.0, 142.0, 32.0));
-            let _: () = msg1(self.desktop_mode_btn, c"setFrame:", CGRect::new(right - 408.0, 17.0, 96.0, 32.0));
-            let _: () = msg1(self.scroll_unlock_btn, c"setFrame:", CGRect::new(right - 504.0, 17.0, 88.0, 32.0));
+            let _: () = msg1(self.animals_btn, c"setFrame:", CGRect::new(right - 40.0, 13.0, 40.0, 40.0));
+            let _: () = msg1(self.sound_btn, c"setFrame:", CGRect::new(right - 84.0, 15.0, 36.0, 36.0));
+            let _: () = msg1(self.update_btn, c"setFrame:", CGRect::new(right - 156.0, 15.0, 64.0, 36.0));
+            let _: () = msg1(self.coffee_btn, c"setFrame:", CGRect::new(right - 308.0, 15.0, 144.0, 36.0));
+            let _: () = msg1(self.desktop_mode_btn, c"setFrame:", CGRect::new(right - 412.0, 15.0, 96.0, 36.0));
+            let _: () = msg1(self.scroll_unlock_btn, c"setFrame:", CGRect::new(right - 508.0, 15.0, 88.0, 36.0));
 
             // Floating top-right popover (no permanent stage squeeze)
             let lw = w;
@@ -3139,8 +3150,8 @@ impl StudioWindow {
             self.play_ctrl.set_bounds(lw as f32, arena_h as f32);
             self.play_yarn.set_bounds(76.0, (lw as f32 - 26.0).max(120.0), 26.0, (arena_h as f32 - 24.0).max(80.0), 1.25, false);
 
-            let vy = ((arena_h - 230.0) * 0.45).max(18.0);
-            let _: () = msg1(self.vol_view, c"setFrame:", CGRect::new(22.0, vy, 40.0, 230.0));
+            let vy = ((arena_h - 216.0) * 0.45).max(18.0);
+            let _: () = msg1(self.vol_view, c"setFrame:", CGRect::new(22.0, vy, 40.0, 216.0));
 
             self.meow_card.x = self.meow_card.x.clamp(74.0, (lw as f32 - 84.0).max(74.0));
             self.meow_card.y = self.meow_card.y.clamp(16.0, (arena_h as f32 - 96.0).max(16.0));
@@ -3159,7 +3170,7 @@ impl StudioWindow {
             for (i, &b) in self.dock_btns.iter().enumerate() {
                 let bx = i as f64 * cell_w;
                 let _: () = msg1(b, c"setFrame:", CGRect::new(bx, 2.0, cell_w - 2.0, 90.0));
-                let _: () = msg1(self.dock_halos[i], c"setFrame:", CGRect::new(bx + (cell_w - 48.0) * 0.5, 32.0, 46.0, 16.0));
+                let _: () = msg1(self.dock_halos[i], c"setFrame:", CGRect::new(bx + (cell_w - 64.0) * 0.5, 31.0, 64.0, 23.0));
             }
 
             // Sprite Sheet Tab (always full width)
@@ -3227,6 +3238,7 @@ impl StudioWindow {
 
             let strip_y = ch - 114.0;
             let _: () = msg1(self.strip_card, c"setFrame:", CGRect::new(16.0, strip_y, lw - 32.0, 102.0));
+            let _: () = msg1(self.strip_div_layer, c"setFrame:", CGRect::new(0.0, 0.0, lw - 32.0, 1.0));
             let _: () = msg1(self.strip_view, c"setFrame:", CGRect::new(8.0, 6.0, lw - 48.0, 90.0));
             let _: () = msg1(self.strip_metal_view, c"setFrame:", CGRect::new(0.0, 0.0, lw - 48.0, 90.0));
             self.strip_surface.resize(lw - 48.0, 90.0, self.backing);
