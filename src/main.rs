@@ -385,6 +385,37 @@ mod tests {
     }
 
     #[test]
+    fn frog_and_spider_gaits_have_no_single_frame_pose_snaps() {
+        // Walk/Run are sampled over one full cycle; every animated channel must step by less
+        // than a paw radius between neighbouring frames. The frog crouch -> launch -> land
+        // handoff and the spider/crab scuttle used to snap by 2.0 - 10.5 units (plus a 26 deg
+        // pitch kick) on a single frame at the phase boundaries.
+        let steps: usize = 512;
+        for &kind in &[
+            AnimalKind::Frog,
+            AnimalKind::Spider,
+            AnimalKind::Crab,
+            AnimalKind::HermitCrab,
+        ] {
+            for &clip in &[ClipId::Walk, ClipId::Run] {
+                let mut prev = eval_clip(kind, clip, 0.0, 0.0).channels();
+                for i in 1..=steps {
+                    let t = i as f32 / steps as f32;
+                    let cur = eval_clip(kind, clip, t, 0.0).channels();
+                    for (a, b) in prev.iter().zip(cur.iter()) {
+                        let d = (b - a).abs();
+                        assert!(
+                            d.is_finite() && d < 1.5,
+                            "{kind:?} {clip:?} snaps {d:.3} at t={t:.4}"
+                        );
+                    }
+                    prev = cur;
+                }
+            }
+        }
+    }
+
+    #[test]
     fn shake_classifier_distinguishes_gentle_and_hard_shakes() {
         // Gentle shake -> Purr360
         let mut ctrl = PetController::new(CoatId::BlackCat, 500.0, 500.0, 1.0, false);

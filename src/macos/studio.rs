@@ -374,7 +374,7 @@ unsafe fn paint_coffee_pill(btn: Id, title: &str, size: f64, radius: f64) {
 
 unsafe fn paint_pill(btn: Id, title: &str, size: f64, semibold: bool, active: bool, radius: f64) {
     let bg = if active { [0.965, 0.965, 0.953, 1.0] } else { [0.918, 0.918, 0.918, 0.0] };
-    let fg = if active { [0.02, 0.02, 0.02] } else { [0.30, 0.30, 0.29] };
+    let fg = if active { [0.02, 0.02, 0.02] } else { [0.298, 0.298, 0.290] };
     style_view(btn, bg, radius, 0.0, [0.0; 4]);
     let astr = make_attributed(title, size, semibold, fg, 1);
     let _: () = msg1(btn, c"setAttributedTitle:", astr);
@@ -383,7 +383,7 @@ unsafe fn paint_pill(btn: Id, title: &str, size: f64, semibold: bool, active: bo
 
 unsafe fn paint_paper_pill(btn: Id, title: &str, size: f64, semibold: bool, active: bool, radius: f64) {
     let bg = if active { [0.965, 0.965, 0.953, 1.0] } else { [0.863, 0.863, 0.851, 0.85] };
-    let fg = if active { [0.02, 0.02, 0.02] } else { [0.30, 0.30, 0.29] };
+    let fg = if active { [0.02, 0.02, 0.02] } else { [0.298, 0.298, 0.290] };
     style_view(btn, bg, radius, 0.0, [0.0; 4]);
     let astr = make_attributed(title, size, semibold, fg, 1);
     let _: () = msg1(btn, c"setAttributedTitle:", astr);
@@ -1522,7 +1522,7 @@ impl StudioWindow {
             let _: () = msg1(logo_iv, c"setImageScaling:", 3usize);
             let _: () = msg1(header_view, c"addSubview:", logo_iv);
 
-            let title_lbl = make_label("Pet cursor", 17.0, true, [0.09, 0.09, 0.09], 0);
+            let title_lbl = make_label("Pet cursor", 17.0, true, [0.02, 0.02, 0.02], 0);
             let _: () = msg1(header_view, c"addSubview:", title_lbl);
 
             let tab_play_btn = make_pill_btn(ctrl, c"onStudioTab:", 0, "Play", 13.0, true);
@@ -1561,7 +1561,7 @@ impl StudioWindow {
             let _: () = msg1(play_container, c"addSubview:", play_arena_view);
 
             // #vol Vertical Volume Pill Slider on left (40 x 216 borderless amber-fill capsule matching playground.html)
-            let vol_view: Id = msg1(msg0::<Id>(vol_cls, c"alloc"), c"initWithFrame:", CGRect::new(26.0, 140.0, 40.0, 216.0));
+            let vol_view: Id = msg1(msg0::<Id>(vol_cls, c"alloc"), c"initWithFrame:", CGRect::new(20.0, 140.0, 40.0, 216.0));
             style_view(vol_view, [0.965, 0.965, 0.953, 1.0], 20.0, 0.0, [0.0; 4]);
             let v_root: Id = msg0(vol_view, c"layer");
             let _: () = msg1(v_root, c"setMasksToBounds:", YES);
@@ -1607,11 +1607,11 @@ impl StudioWindow {
 
             // Floating meow.txt Open / Get Info modal
             let meow_modal_view: Id = msg1(msg0::<Id>(flipped_cls, c"alloc"), c"initWithFrame:", CGRect::new(0.0, 0.0, 320.0, 190.0));
-            style_view(meow_modal_view, [0.98, 0.98, 0.97, 1.0], 14.0, 1.0, [0.78, 0.78, 0.76, 1.0]);
+            style_view(meow_modal_view, [0.965, 0.965, 0.953, 1.0], 14.0, 1.0, [0.83, 0.83, 0.81, 1.0]);
             let _: () = msg1(meow_modal_view, c"setHidden:", YES);
-            let meow_modal_title = make_label("meow.txt", 13.0, true, [0.1, 0.1, 0.1], 0);
+            let meow_modal_title = make_label("meow.txt", 13.0, true, [0.02, 0.02, 0.02], 0);
             let _: () = msg1(meow_modal_title, c"setFrame:", CGRect::new(16.0, 12.0, 220.0, 20.0));
-            let meow_modal_body = make_label("meow meow meow", 12.5, false, [0.22, 0.22, 0.22], 0);
+            let meow_modal_body = make_label("meow meow meow", 12.5, false, [0.298, 0.298, 0.290], 0);
             let _: () = msg1(meow_modal_body, c"setFrame:", CGRect::new(16.0, 44.0, 288.0, 128.0));
             let meow_modal_close = make_pill_btn(ctrl, c"onMeowModalClose:", 0, "✕", 11.5, true);
             paint_pill(meow_modal_close, "✕", 11.5, true, true, 11.0);
@@ -1644,7 +1644,7 @@ impl StudioWindow {
                 let _: () = msg1(b, c"setImagePosition:", 5usize);
                 let _: () = msg1(b, c"setImageScaling:", 0usize);
                 style_view(b, [1.0, 1.0, 1.0, 0.0], 12.0, 0.0, [0.0; 4]);
-                let astr = make_attributed(lbl, 11.0, false, [0.22, 0.22, 0.22], 1);
+                let astr = make_attributed(lbl, 11.0, false, [0.298, 0.298, 0.290], 1);
                 let _: () = msg1(b, c"setAttributedTitle:", astr);
                 let _: () = msg0(astr, c"release");
                 let _: () = msg1(dock_bg, c"addSubview:", b);
@@ -1710,7 +1710,7 @@ impl StudioWindow {
             let play_pause_btn = make_pill_btn(ctrl, c"onSheetPlayPause:", 0, "⏸ Pause", 12.0, true);
             let prev_btn = make_pill_btn(ctrl, c"onSheetStep:", -1, "‹", 13.0, true);
             let next_btn = make_pill_btn(ctrl, c"onSheetStep:", 1, "›", 13.0, true);
-            let frame_lbl = make_label("Frame 1 of 32", 11.5, true, [0.22, 0.22, 0.22], 2);
+            let frame_lbl = make_label("Frame 1 of 32", 11.5, true, [0.298, 0.298, 0.290], 2);
             let scrubber: Id = msg1(msg0::<Id>(cls(c"NSSlider"), c"alloc"), c"initWithFrame:", CGRect::new(14.0, 240.0, 296.0, 22.0));
             let _: () = msg1(scrubber, c"setMinValue:", 0.0f64);
             let _: () = msg1(scrubber, c"setMaxValue:", 0.999f64);
@@ -2491,7 +2491,7 @@ impl StudioWindow {
             let ch = (self.win_h - 360.0) * 0.5;
             let _: () = msg1(self.meow_modal_view, c"setFrame:", CGRect::new(cw, ch, 320.0, 190.0));
             if kind == 1 {
-                set_label_text(self.meow_modal_title, name, 13.0, true, [0.09, 0.09, 0.09], 0);
+                set_label_text(self.meow_modal_title, name, 13.0, true, [0.02, 0.02, 0.02], 0);
                 set_label_text(
                     self.meow_modal_body,
                     "meow.\nmeow meow meow...\npurr ~ (pet cursor note)",
@@ -2501,7 +2501,7 @@ impl StudioWindow {
                     0,
                 );
             } else {
-                set_label_text(self.meow_modal_title, &format!("{name} Info"), 13.0, true, [0.09, 0.09, 0.09], 0);
+                set_label_text(self.meow_modal_title, &format!("{name} Info"), 13.0, true, [0.02, 0.02, 0.02], 0);
                 set_label_text(
                     self.meow_modal_body,
                     "Kind: Plain Text Document\nSize: 34 bytes on disk\nWhere: ~/Play/Desktop\nCreated: Today",
@@ -2598,19 +2598,19 @@ impl StudioWindow {
             if !listen_ok {
                 paint_amber_pill(self.scroll_unlock_btn, "Unlock Scroll", 11.0, true, true, 16.0);
             }
-            paint_coffee_pill(self.coffee_btn, " Buy me a coffee", 11.5, 18.0);
+            paint_coffee_pill(self.coffee_btn, " Buy me a coffee", 11.5, 16.0);
             match current_state() {
                 UpdateState::Available { version, .. } => {
                     paint_amber_pill(self.update_btn, &format!("v{version}!"), 11.0, true, true, 16.0);
                 }
                 UpdateState::Checking => {
-                    paint_paper_pill(self.update_btn, "Check...", 11.0, false, true, 16.0);
+                    paint_paper_pill(self.update_btn, "Check", 11.0, false, true, 16.0);
                 }
                 UpdateState::Downloading { .. } => {
-                    paint_amber_pill(self.update_btn, "Getting...", 11.0, true, true, 16.0);
+                    paint_amber_pill(self.update_btn, "Getting", 11.0, true, true, 16.0);
                 }
                 UpdateState::Installing { .. } => {
-                    paint_amber_pill(self.update_btn, "Restart...", 11.0, true, true, 16.0);
+                    paint_amber_pill(self.update_btn, "Restart", 11.0, true, true, 16.0);
                 }
                 UpdateState::UpToDate(_) => {
                     paint_paper_pill(self.update_btn, &format!("v{APP_VERSION}"), 11.0, false, true, 16.0);
@@ -2681,8 +2681,8 @@ impl StudioWindow {
             paint_avatar_circle(self.animals_btn, self.drawer_open);
             for (ci, &cat) in PetCategory::ALL.iter().enumerate() {
                 let active = cat == self.drawer_cat;
-                let bg = if active { [0.05, 0.05, 0.05, 1.0] } else { [0.89, 0.89, 0.875, 1.0] };
-                let fg = if active { [0.99, 0.99, 0.98] } else { [0.30, 0.30, 0.29] };
+                let bg = if active { [0.965, 0.965, 0.953, 1.0] } else { [0.863, 0.863, 0.851, 1.0] };
+                let fg = if active { [0.02, 0.02, 0.02] } else { [0.298, 0.298, 0.290] };
                 style_view(self.drawer_cat_btns[ci], bg, 13.0, 0.0, [0.0; 4]);
                 let astr = make_attributed(cat.label(), 10.5, true, fg, 1);
                 let _: () = msg1(self.drawer_cat_btns[ci], c"setAttributedTitle:", astr);
@@ -2694,7 +2694,7 @@ impl StudioWindow {
                 style_view(self.drawer_card_views[slot], [0.0; 4], 12.0, 0.0, [0.0; 4]);
                 let halo_bg = if selected { [0.914, 0.710, 0.227, 0.94] } else { [0.86, 0.86, 0.84, 0.75] };
                 style_view(self.drawer_card_halos[slot], halo_bg, 11.0, 0.0, [0.0; 4]);
-                let fg = if selected { [0.02, 0.02, 0.02] } else { [0.30, 0.30, 0.29] };
+                let fg = if selected { [0.02, 0.02, 0.02] } else { [0.298, 0.298, 0.290] };
                 let astr = make_attributed(sp.short_label(), 10.5, selected, fg, 1);
                 let _: () = msg1(self.drawer_card_badges[slot], c"setAttributedTitle:", astr);
                 let _: () = msg0(astr, c"release");
@@ -2721,7 +2721,7 @@ impl StudioWindow {
             let c_cust = self.appearance.custom_coat_rgb.is_some() || self.coat_custom_open;
             style_view(
                 self.coat_custom_btn,
-                [0.97, 0.97, 0.96, 1.0],
+                [0.965, 0.965, 0.953, 1.0],
                 11.0,
                 if c_cust { 2.4 } else { 1.0 },
                 if c_cust { [0.12, 0.12, 0.12, 1.0] } else { [0.78, 0.78, 0.76, 1.0] },
@@ -2739,7 +2739,7 @@ impl StudioWindow {
             let e_cust = self.appearance.custom_eye_rgb.is_some() || self.eye_custom_open;
             style_view(
                 self.eye_custom_btn,
-                [0.97, 0.97, 0.96, 1.0],
+                [0.965, 0.965, 0.953, 1.0],
                 11.0,
                 if e_cust { 2.4 } else { 1.0 },
                 if e_cust { [0.12, 0.12, 0.12, 1.0] } else { [0.78, 0.78, 0.76, 1.0] },
@@ -2870,7 +2870,7 @@ impl StudioWindow {
                 paint_amber_pill(self.compass_btns[i], sym, 12.0, true, self.sheet_dir_idx == i, 14.0);
             }
             let frame_num = ((self.sheet_phase * n_frames as f32).floor() as usize).min(n_frames - 1) + 1;
-            set_label_text(self.frame_lbl, &format!("Frame {frame_num} of {n_frames}"), 11.5, true, [0.22, 0.22, 0.22], 2);
+            set_label_text(self.frame_lbl, &format!("Frame {frame_num} of {n_frames}"), 11.5, true, [0.298, 0.298, 0.290], 2);
             let _: () = msg1(self.scrubber, c"setDoubleValue:", self.sheet_phase as f64);
 
             // Highlight active azimuth dot on turntable disc
@@ -2938,8 +2938,8 @@ impl StudioWindow {
                 } else {
                     [0.85, 0.85, 0.83, 0.0]
                 };
-                style_view(self.dock_halos[i], halo_bg, 11.5, 0.0, [0.0; 4]);
-                let astr = make_attributed(lbl, 11.5, active, if active || hover { [0.02, 0.02, 0.02] } else { [0.30, 0.30, 0.29] }, 1);
+                style_view(self.dock_halos[i], halo_bg, 13.5, 0.0, [0.0; 4]);
+                let astr = make_attributed(lbl, 11.5, active, if active || hover { [0.02, 0.02, 0.02] } else { [0.298, 0.298, 0.290] }, 1);
                 let _: () = msg1(self.dock_btns[i], c"setAttributedTitle:", astr);
                 let _: () = msg0(astr, c"release");
             }
@@ -3067,16 +3067,16 @@ impl StudioWindow {
         unsafe {
             let _: () = msg1(self.header_view, c"setFrame:", CGRect::new(0.0, 0.0, w, 66.0));
             let _: () = msg1(self.title_lbl, c"setFrame:", CGRect::new(54.0, 21.0, 98.0, 24.0));
-            let _: () = msg1(self.tab_play_btn, c"setFrame:", CGRect::new(156.0, 17.0, 60.0, 32.0));
-            let _: () = msg1(self.tab_sheet_btn, c"setFrame:", CGRect::new(222.0, 17.0, 98.0, 32.0));
+            let _: () = msg1(self.tab_play_btn, c"setFrame:", CGRect::new(158.0, 17.0, 60.0, 32.0));
+            let _: () = msg1(self.tab_sheet_btn, c"setFrame:", CGRect::new(224.0, 17.0, 98.0, 32.0));
 
             let right = w - 16.0;
             let _: () = msg1(self.animals_btn, c"setFrame:", CGRect::new(right - 40.0, 13.0, 40.0, 40.0));
             let _: () = msg1(self.sound_btn, c"setFrame:", CGRect::new(right - 84.0, 15.0, 36.0, 36.0));
-            let _: () = msg1(self.update_btn, c"setFrame:", CGRect::new(right - 156.0, 15.0, 64.0, 36.0));
-            let _: () = msg1(self.coffee_btn, c"setFrame:", CGRect::new(right - 308.0, 15.0, 144.0, 36.0));
-            let _: () = msg1(self.desktop_mode_btn, c"setFrame:", CGRect::new(right - 412.0, 15.0, 96.0, 36.0));
-            let _: () = msg1(self.scroll_unlock_btn, c"setFrame:", CGRect::new(right - 508.0, 15.0, 88.0, 36.0));
+            let _: () = msg1(self.update_btn, c"setFrame:", CGRect::new(right - 156.0, 17.0, 64.0, 32.0));
+            let _: () = msg1(self.coffee_btn, c"setFrame:", CGRect::new(right - 312.0, 17.0, 148.0, 32.0));
+            let _: () = msg1(self.desktop_mode_btn, c"setFrame:", CGRect::new(right - 416.0, 17.0, 96.0, 32.0));
+            let _: () = msg1(self.scroll_unlock_btn, c"setFrame:", CGRect::new(right - 512.0, 17.0, 88.0, 32.0));
 
             // Floating top-right popover (no permanent stage squeeze)
             let lw = w;
@@ -3151,7 +3151,7 @@ impl StudioWindow {
             self.play_yarn.set_bounds(76.0, (lw as f32 - 26.0).max(120.0), 26.0, (arena_h as f32 - 24.0).max(80.0), 1.25, false);
 
             let vy = ((arena_h - 216.0) * 0.45).max(18.0);
-            let _: () = msg1(self.vol_view, c"setFrame:", CGRect::new(22.0, vy, 40.0, 216.0));
+            let _: () = msg1(self.vol_view, c"setFrame:", CGRect::new(20.0, vy, 40.0, 216.0));
 
             self.meow_card.x = self.meow_card.x.clamp(74.0, (lw as f32 - 84.0).max(74.0));
             self.meow_card.y = self.meow_card.y.clamp(16.0, (arena_h as f32 - 96.0).max(16.0));
@@ -3170,7 +3170,7 @@ impl StudioWindow {
             for (i, &b) in self.dock_btns.iter().enumerate() {
                 let bx = i as f64 * cell_w;
                 let _: () = msg1(b, c"setFrame:", CGRect::new(bx, 2.0, cell_w - 2.0, 90.0));
-                let _: () = msg1(self.dock_halos[i], c"setFrame:", CGRect::new(bx + (cell_w - 64.0) * 0.5, 31.0, 64.0, 23.0));
+                let _: () = msg1(self.dock_halos[i], c"setFrame:", CGRect::new(bx + (cell_w - 68.0) * 0.5, 38.5, 68.0, 27.0));
             }
 
             // Sprite Sheet Tab (always full width)
@@ -3501,7 +3501,7 @@ impl StudioWindow {
                         self.last_scrub_frame = cur_f;
                         unsafe {
                             let fnum = cur_f + 1;
-                            set_label_text(self.frame_lbl, &format!("Frame {fnum} of {n_frames}"), 11.5, true, [0.22, 0.22, 0.22], 2);
+                            set_label_text(self.frame_lbl, &format!("Frame {fnum} of {n_frames}"), 11.5, true, [0.298, 0.298, 0.290], 2);
                             let _: () = msg1(self.scrubber, c"setDoubleValue:", self.sheet_phase as f64);
                         }
                     }

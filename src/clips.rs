@@ -2686,12 +2686,22 @@ fn frog_clip(clip: ClipId, t: f32, base: Pose) -> Pose {
                 let h = if is_run { 27.0 } else { 19.0 } * arc;
                 let kick = smoothstep(0.0, 0.28, u) * (1.0 - smoothstep(0.55, 0.92, u));
                 let reach = smoothstep(0.32, 0.85, u);
+                // Hand the crouch compression into the launch instead of snapping the
+                // spine, pitch and hind feet back to their standing values on this frame.
+                let hand = smoothstep(0.0, 0.26, u);
                 p.root.y = h;
-                p.root.pitch = mix(-24.0 * DEG, 15.0 * DEG, reach) * (1.0 - 0.15 * (1.0 - arc));
-                p.root.squash = mix(1.12, 0.90, arc);
+                p.pelvis.y = mix(8.8, 12.0, hand);
+                p.chest.y = mix(11.4, 15.0, hand);
+                p.head.y = mix(15.8, 20.0, hand);
+                p.root.pitch = mix(
+                    6.0 * DEG,
+                    mix(-24.0 * DEG, 15.0 * DEG, reach) * (1.0 - 0.15 * (1.0 - arc)),
+                    hand,
+                );
+                p.root.squash = mix(1.14, mix(1.12, 0.90, arc), hand);
                 p.pelvis.z = -10.0 - 3.5 * kick;
                 p.chest.z = 6.0 + 2.5 * reach;
-                p.leg_bl.z = -9.0 - 15.5 * kick;
+                p.leg_bl.z = mix(-7.0, -9.0 - 15.5 * kick, hand);
                 p.leg_br.z = p.leg_bl.z;
                 p.leg_bl.y = 5.5 * kick;
                 p.leg_br.y = 5.5 * kick;
@@ -2702,13 +2712,18 @@ fn frog_clip(clip: ClipId, t: f32, base: Pose) -> Pose {
                 p.shadow_scale = 1.0 - 0.32 * arc;
                 p.shadow_alpha = 1.0 - 0.42 * arc;
             } else {
+                // Landing absorb eases every channel the flight left behind back to the
+                // standing pose, so the cycle stays C0 continuous across cyc = 0.68 and 1.0.
                 let u = (cyc - 0.68) / 0.32;
                 let absorb = (PI * u).sin();
                 p.pelvis.y = 12.0 - 2.6 * absorb;
                 p.chest.y = 15.0 - 2.4 * absorb;
                 p.head.y = 20.0 - 2.0 * absorb;
-                p.root.squash = 1.0 + 0.16 * absorb;
-                p.root.pitch = 6.0 * DEG * (1.0 - u);
+                p.chest.z = mix(8.5, 6.0, u);
+                p.root.squash = mix(1.12, 1.0 + 0.16 * absorb, u);
+                p.root.pitch = mix(15.0 * DEG * 0.85, 0.0, u);
+                p.leg_fl.z = mix(24.5, 14.0, u);
+                p.leg_fr.z = p.leg_fl.z;
             }
         }
         ClipId::Sit => {
@@ -2948,8 +2963,11 @@ fn spider_clip(clip: ClipId, t: f32, base: Pose) -> Pose {
             let cyc = if clip == ClipId::Run { 5.0 } else { 3.0 };
             p.tail.phase = TAU * t * cyc;
             p.tail.wave = 1.0;
-            p.chest.y += 1.6 * sin_turn(t * cyc * 2.0).abs();
-            p.pelvis.y += 1.4 * cos_turn(t * cyc * 2.0).abs();
+            // sin^2 bobbing (instead of |sin|) keeps the carapace rise/fall C1 smooth,
+            // so the scuttle no longer ticks at the bottom of every bounce.
+            let bob = sin_turn(t * cyc * 2.0);
+            p.chest.y += 1.6 * bob * bob;
+            p.pelvis.y += 1.4 * (1.0 - bob * bob);
             p.root.roll = 4.5 * DEG * sin_turn(t * cyc);
         }
         ClipId::Sit => {

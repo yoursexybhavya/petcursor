@@ -367,18 +367,22 @@ impl StudioUi {
         let play_r = RectF { x: 158.0, y: 17.0, w: 60.0, h: 32.0 };
         let sheet_r = RectF { x: 224.0, y: 17.0, w: 98.0, h: 32.0 };
         let right = self.w - 16.0;
-        let avatar_r = RectF { x: right - 38.0, y: 14.0, w: 38.0, h: 38.0 };
-        let sound_r = RectF { x: right - 82.0, y: 17.0, w: 36.0, h: 32.0 };
-        let upd_r = RectF { x: right - 154.0, y: 17.0, w: 64.0, h: 32.0 };
-        let coffee_r = RectF { x: right - 310.0, y: 17.0, w: 148.0, h: 32.0 };
-        let desk_r = RectF { x: right - 414.0, y: 17.0, w: 96.0, h: 32.0 };
+        // 40px avatar circle + 36px sound circle + 32px borderless pills, 8px apart,
+        // matching src/macos/studio.rs::layout() frame-for-frame.
+        let avatar_r = RectF { x: right - 40.0, y: 13.0, w: 40.0, h: 40.0 };
+        let sound_r = RectF { x: right - 84.0, y: 15.0, w: 36.0, h: 36.0 };
+        let upd_r = RectF { x: right - 156.0, y: 17.0, w: 64.0, h: 32.0 };
+        let coffee_r = RectF { x: right - 312.0, y: 17.0, w: 148.0, h: 32.0 };
+        let desk_r = RectF { x: right - 416.0, y: 17.0, w: 96.0, h: 32.0 };
         (play_r, sheet_r, avatar_r, desk_r, coffee_r, upd_r, sound_r)
     }
 
     fn drawer_rect(&self) -> RectF {
         let dw = 368.0f32.min((self.w - 32.0).max(320.0));
         let extra = if self.coat_custom_open { 42.0 } else { 0.0 } + if self.eye_custom_open { 42.0 } else { 0.0 };
-        let dh = (self.h - self.header_h() - 22.0).min(510.0 + extra).max(390.0);
+        // Same resting height as the macOS popover (558) so the sheet does not jump 48px
+        // between platforms; the custom HSV bars grow it further instead of scrolling.
+        let dh = (self.h - self.header_h() - 22.0).min(558.0 + extra).max(390.0);
         RectF {
             x: (self.w - dw - 16.0).max(16.0),
             y: self.header_h() + 2.0,
@@ -459,7 +463,7 @@ impl StudioUi {
     }
 
     fn vol_rect(&self) -> RectF {
-        let vy = self.header_h() + ((self.arena_h() - 216.0) * 0.45).max(16.0);
+        let vy = self.header_h() + ((self.arena_h() - 216.0) * 0.45).max(18.0);
         RectF { x: 20.0, y: vy, w: 40.0, h: 216.0 }
     }
 
@@ -1325,14 +1329,33 @@ impl StudioUi {
     }
 
     fn render_drawer(&self, buf: &mut [u8], stride_px: usize) {
-        let track = [0.918f32, 0.918, 0.902, 1.0];
+        let track = [0.863f32, 0.863, 0.851, 1.0];
         let amber = [0.914f32, 0.710, 0.227, 1.0];
         let border = [0.83f32, 0.83, 0.81, 1.0];
-        let ink = [0.09f32, 0.09, 0.09];
-        let muted = [0.40f32, 0.40, 0.39];
+        let ink = [0.02f32, 0.02, 0.02];
+        let muted = [0.298f32, 0.298, 0.290];
         let (dr, close_r, cat_tabs, grid_r, coat_btns, coat_pick, eye_btns, eye_pick, max_scroll) = self.drawer_layout();
 
-        draw_rrect_bgra(buf, stride_px, dr.x, dr.y, dr.w, dr.h, 18.0, [0.988, 0.988, 0.982, 1.0], 1.2, [0.79, 0.79, 0.77, 1.0]);
+        // Soft drop shadow under the floating paper sheet (macOS paints the same CALayer
+        // shadow: black, radius 16, opacity 0.18, nudged down). Rings, largest first, so the
+        // falloff stays smooth without a blur pass.
+        for i in (1..=8).rev() {
+            let grow = i as f32 * 2.0;
+            let a = 0.060 - 0.006 * i as f32;
+            draw_rrect_bgra(
+                buf,
+                stride_px,
+                dr.x - grow,
+                dr.y - grow + 5.0,
+                dr.w + grow * 2.0,
+                dr.h + grow * 2.0,
+                20.0 + grow,
+                [0.0, 0.0, 0.0, a],
+                0.0,
+                [0.0; 4],
+            );
+        }
+        draw_rrect_bgra(buf, stride_px, dr.x, dr.y, dr.w, dr.h, 20.0, [0.965, 0.965, 0.953, 0.995], 1.0, [0.0, 0.0, 0.0, 0.07]);
         draw_text_bgra(buf, stride_px, "Choose your animal", dr.x + 16.0, dr.y + 16.0, 1.65, ink, 0, 240.0);
         draw_rrect_bgra(buf, stride_px, close_r.x, close_r.y, close_r.w, close_r.h, 13.0, track, 1.0, border);
         draw_text_bgra(buf, stride_px, "✕", close_r.x, close_r.y + 8.0, 1.35, ink, 1, close_r.w);
@@ -1344,10 +1367,10 @@ impl StudioUi {
             let cat = PetCategory::ALL[i];
             let active = cat == self.drawer_cat;
             if active {
-                draw_rrect_bgra(buf, stride_px, r.x + 2.0, r.y, r.w - 4.0, r.h, 14.0, [1.0, 1.0, 1.0, 1.0], 0.0, [0.0; 4]);
+                draw_rrect_bgra(buf, stride_px, r.x + 2.0, r.y, r.w - 4.0, r.h, 14.0, [0.965, 0.965, 0.953, 1.0], 0.0, [0.0; 4]);
             }
-            let lbl = if cat == PetCategory::SmallPets { "Small" } else { cat.label() };
-            draw_text_bgra(buf, stride_px, lbl, r.x, r.y + 9.0, 1.15, if active { ink } else { muted }, 1, r.w);
+            // Full category names ("Small pets") on the same 5-segment control as macOS.
+            draw_text_bgra(buf, stride_px, cat.label(), r.x, r.y + 9.0, 1.08, if active { ink } else { muted }, 1, r.w);
         }
 
         // Scrollable 3-column animal cards grid
@@ -1358,7 +1381,7 @@ impl StudioUi {
                 continue;
             }
             let selected = sp == self.appearance.species;
-            let oval_col = if selected { amber } else { [0.87, 0.87, 0.85, 0.85] };
+            let oval_col = if selected { [0.914, 0.710, 0.227, 0.94] } else { [0.86, 0.86, 0.84, 0.75] };
             draw_ellipse_bgra(buf, stride_px, card.x + card.w * 0.5, card.y + 46.0, 32.0, 11.0, oval_col, 0.0, [0.0; 4]);
             if let Some(thumb) = self.species_thumbs.get(sp as usize) {
                 let tx = (card.x + (card.w - 76.0) * 0.5).round() as isize;
@@ -1386,7 +1409,7 @@ impl StudioUi {
             } else {
                 self.appearance.custom_coat_rgb.is_none() && self.appearance.coat_preset == tag
             };
-            let bg_p = if active { amber } else { [0.955, 0.955, 0.945, 1.0] };
+            let bg_p = if active { amber } else { [0.965, 0.965, 0.953, 1.0] };
             draw_rrect_bgra(buf, stride_px, r.x, r.y, r.w, r.h, 13.5, bg_p, 0.0, [0.0; 4]);
             if is_custom {
                 blit_bgra(buf, stride_px, (r.x + 8.0) as isize, (r.y + 5.5) as isize, &self.rainbow_dot_img, 16, 16);
@@ -1413,7 +1436,7 @@ impl StudioUi {
             } else {
                 self.appearance.custom_eye_rgb.is_none() && self.appearance.eye_preset == tag
             };
-            let bg_p = if active { amber } else { [0.955, 0.955, 0.945, 1.0] };
+            let bg_p = if active { amber } else { [0.965, 0.965, 0.953, 1.0] };
             draw_rrect_bgra(buf, stride_px, r.x, r.y, r.w, r.h, 13.5, bg_p, 0.0, [0.0; 4]);
             if is_custom {
                 blit_bgra(buf, stride_px, (r.x + 8.0) as isize, (r.y + 5.5) as isize, &self.rainbow_dot_img, 16, 16);
@@ -1440,8 +1463,8 @@ impl StudioUi {
         let paper = [0.965, 0.965, 0.953, 1.0];
         let amber = [0.914, 0.710, 0.227, 1.0];
         let border = [0.83, 0.83, 0.81, 1.0];
-        let ink = [0.09, 0.09, 0.09];
-        let muted = [0.35, 0.35, 0.35];
+        let ink = [0.02, 0.02, 0.02];
+        let muted = [0.298, 0.298, 0.290];
 
         let w_u = stride_px;
         let h_u = (buf.len() / (w_u.max(1) * 4)).min(h.round() as usize);
@@ -1452,13 +1475,13 @@ impl StudioUi {
 
             // Header
             blit_bgra(buf, stride_px, 18, 17, &self.logo_img, 32, 32);
-            draw_text_bgra(buf, stride_px, "Pet cursor", 54.0, 26.0, 1.85, ink, 0, 102.0);
+            draw_text_bgra(buf, stride_px, "Pet cursor", 54.0, 26.0, 1.70, ink, 0, 102.0);
             let (play_r, sheet_r, avatar_r, desk_r, coffee_r, upd_r, sound_r) = self.header_rects();
 
             let paint_tab = |buf: &mut [u8], r: RectF, label: &str, active: bool| {
                 let c = if active { paper } else { [0.918, 0.918, 0.918, 0.0] };
                 draw_rrect_bgra(buf, stride_px, r.x, r.y, r.w, r.h, 16.0, c, 0.0, [0.0; 4]);
-                draw_text_bgra(buf, stride_px, label, r.x, r.y + 11.0, 1.45, if active { ink } else { muted }, 1, r.w);
+                draw_text_bgra(buf, stride_px, label, r.x, r.y + 11.0, 1.35, if active { ink } else { muted }, 1, r.w);
             };
             paint_tab(buf, play_r, "Play", self.tab == StudioTab::Play);
             paint_tab(buf, sheet_r, "Sprite sheet", self.tab == StudioTab::SpriteSheet);
@@ -1482,28 +1505,28 @@ impl StudioUi {
 
             match current_state() {
                 UpdateState::Available { .. } => paint_amber(buf, upd_r, "Update!", true),
-                UpdateState::Checking => paint_paper(buf, upd_r, "Check..."),
-                UpdateState::Downloading { .. } => paint_amber(buf, upd_r, "Getting...", true),
-                UpdateState::Installing { .. } => paint_amber(buf, upd_r, "Restart...", true),
+                UpdateState::Checking => paint_paper(buf, upd_r, "Check"),
+                UpdateState::Downloading { .. } => paint_amber(buf, upd_r, "Getting", true),
+                UpdateState::Installing { .. } => paint_amber(buf, upd_r, "Restart", true),
                 UpdateState::UpToDate(_) => paint_paper(buf, upd_r, &format!("v{APP_VERSION}")),
                 UpdateState::Idle | UpdateState::Failed(_) => paint_paper(buf, upd_r, "Update"),
             }
-            draw_rrect_bgra(buf, stride_px, sound_r.x, sound_r.y, sound_r.w, sound_r.h, 16.0, [0.0; 4], 0.0, [0.0; 4]);
-            draw_text_bgra(buf, stride_px, if self.sound_on { "On" } else { "Off" }, sound_r.x, sound_r.y + 11.0, 1.25, ink, 1, sound_r.w);
+            draw_rrect_bgra(buf, stride_px, sound_r.x, sound_r.y, sound_r.w, sound_r.h, 18.0, [0.0; 4], 0.0, [0.0; 4]);
+            draw_text_bgra(buf, stride_px, if self.sound_on { "On" } else { "Off" }, sound_r.x, sound_r.y + 13.0, 1.25, ink, 1, sound_r.w);
 
             // Far-right circular active-pet avatar toggle matching Web Playground
             draw_ellipse_bgra(
                 buf,
                 stride_px,
-                avatar_r.x + 19.0,
-                avatar_r.y + 19.0,
-                19.0,
-                19.0,
+                avatar_r.x + 20.0,
+                avatar_r.y + 20.0,
+                20.0,
+                20.0,
                 if self.drawer_open { paper } else { [0.918, 0.918, 0.918, 0.0] },
                 if self.drawer_open { 2.5 } else { 0.0 },
                 if self.drawer_open { amber } else { [0.0; 4] },
             );
-            blit_bgra(buf, stride_px, (avatar_r.x + 3.0) as isize, (avatar_r.y + 3.0) as isize, &self.logo_img, 32, 32);
+            blit_bgra(buf, stride_px, (avatar_r.x + 4.0) as isize, (avatar_r.y + 4.0) as isize, &self.logo_img, 32, 32);
 
             if self.tab == StudioTab::Play {
                 let vr = self.vol_rect();
@@ -1538,7 +1561,7 @@ impl StudioUi {
                     let active = self.play_demo_idx == Some(i);
                     let hover = self.dock_hover_idx == Some(i);
                     if active || hover {
-                        let hc = if active { amber } else { [0.863, 0.863, 0.851, 0.92] };
+                        let hc = if active { [0.914, 0.710, 0.227, 0.96] } else { [0.863, 0.863, 0.851, 0.92] };
                         draw_ellipse_bgra(buf, stride_px, r.x + r.w * 0.5, r.y + 50.0, 34.0, 13.5, hc, 0.0, [0.0; 4]);
                     }
                     blit_bgra(buf, stride_px, (r.x + (r.w - 68.0) * 0.5) as isize, r.y as isize, &self.dock_thumbs[i], 68, 56);
@@ -1551,14 +1574,14 @@ impl StudioUi {
                     let nm = if self.meow_renamed_purr { "purr.txt" } else { "meow.txt" };
                     let title = if self.meow_modal == 1 { nm.to_string() } else { format!("{nm} Info") };
                     draw_text_bgra(buf, stride_px, &title, mr.x + 16.0, mr.y + 16.0, 1.7, ink, 0, 240.0);
-                    draw_rrect_bgra(buf, stride_px, cr.x, cr.y, cr.w, cr.h, 12.0, [0.91, 0.91, 0.89, 1.0], 1.0, border);
+                    draw_rrect_bgra(buf, stride_px, cr.x, cr.y, cr.w, cr.h, 12.0, paper, 1.0, border);
                     draw_text_bgra(buf, stride_px, "✕", cr.x, cr.y + 7.0, 1.4, ink, 1, cr.w);
                     if self.meow_modal == 1 {
-                        draw_text_bgra(buf, stride_px, "meow.", mr.x + 16.0, mr.y + 54.0, 1.5, [0.22, 0.22, 0.22], 0, 280.0);
-                        draw_text_bgra(buf, stride_px, "meow meow meow...", mr.x + 16.0, mr.y + 76.0, 1.5, [0.22, 0.22, 0.22], 0, 280.0);
+                        draw_text_bgra(buf, stride_px, "meow.", mr.x + 16.0, mr.y + 54.0, 1.5, muted, 0, 280.0);
+                        draw_text_bgra(buf, stride_px, "meow meow meow...", mr.x + 16.0, mr.y + 76.0, 1.5, muted, 0, 280.0);
                     } else {
-                        draw_text_bgra(buf, stride_px, "Kind: Plain Text Document", mr.x + 16.0, mr.y + 54.0, 1.4, [0.22, 0.22, 0.22], 0, 280.0);
-                        draw_text_bgra(buf, stride_px, "Size: 34 bytes on disk", mr.x + 16.0, mr.y + 76.0, 1.4, [0.22, 0.22, 0.22], 0, 280.0);
+                        draw_text_bgra(buf, stride_px, "Kind: Plain Text Document", mr.x + 16.0, mr.y + 54.0, 1.4, muted, 0, 280.0);
+                        draw_text_bgra(buf, stride_px, "Size: 34 bytes on disk", mr.x + 16.0, mr.y + 76.0, 1.4, muted, 0, 280.0);
                     }
                 }
                 if let Some((mx, my)) = self.meow_menu_open {
@@ -1584,7 +1607,7 @@ impl StudioUi {
                     let dy = disc_cy + ang.cos() * (disc_ry + 10.0);
                     draw_ellipse_bgra(buf, stride_px, dx, dy, 4.0, 4.0, if i == nearest_dot { amber } else { [0.725, 0.725, 0.714, 1.0] }, 0.0, [0.0; 4]);
                 }
-                draw_text_bgra(buf, stride_px, "Drag to turn - Double-click to reset", stage.x, stage.y + stage.h - 24.0, 1.2, [0.55, 0.55, 0.53], 1, stage.w);
+                draw_text_bgra(buf, stride_px, "Drag to turn · Double-click to reset", stage.x, stage.y + stage.h - 24.0, 1.2, [0.55, 0.55, 0.53], 1, stage.w);
 
                 let animal = self.appearance.species.animal();
                 for (i, r) in clips.iter().enumerate() {
@@ -1720,7 +1743,7 @@ impl StudioUi {
 
             let n_frames = self.sheet_clip.meta().frames.max(1);
             let frame_num = ((self.sheet_phase * n_frames as f32).floor() as usize).min(n_frames - 1) + 1;
-            draw_text_bgra(buf, stride_px, &format!("Frame {frame_num} of {n_frames}"), insp.x + 162.0, play_pause.y + 8.0, 1.15, ink, 0, 145.0);
+            draw_text_bgra(buf, stride_px, &format!("Frame {frame_num} of {n_frames}"), insp.x + 162.0, play_pause.y + 8.0, 1.15, muted, 0, 145.0);
             draw_rrect_bgra(buf, stride_px, scrub.x, scrub.y + 6.0, scrub.w, 6.0, 3.0, [0.81, 0.81, 0.79, 1.0], 0.0, [0.0; 4]);
             let kx = scrub.x + scrub.w * self.sheet_phase;
             draw_ellipse_bgra(buf, stride_px, kx, scrub.y + 9.0, 8.0, 8.0, [0.05, 0.05, 0.05, 1.0], 2.0, paper);
