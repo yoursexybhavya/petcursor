@@ -23,8 +23,8 @@ use crate::macos::objc::{
     CGPoint, CGPreflightListenEventAccess, CGRect, CGRectMakeWithDictionaryRepresentation,
     CGRequestListenEventAccess, CGSMainConnectionID, CGSSetConnectionProperty,
     CGWindowLevelForKey, CGWindowListCopyWindowInfo, Class, GlobalBlock, GlobalMonitorBlock,
-    IOPMCopyAssertionsByProcess, Id, Sel, kCFBooleanTrue, kCFRunLoopCommonModes, kCGWindowAlpha,
-    kCGWindowBounds, kCGWindowLayer, kCGWindowOwnerName, kCGWindowOwnerPID,
+    HardwareDotCursor, IOPMCopyAssertionsByProcess, Id, Sel, kCFBooleanTrue, kCFRunLoopCommonModes,
+    kCGWindowAlpha, kCGWindowBounds, kCGWindowLayer, kCGWindowOwnerName, kCGWindowOwnerPID,
     _NSConcreteGlobalBlock, NIL, NO, YES,
 };
 use crate::macos::studio::{StudioCommand, StudioTab, StudioWindow};
@@ -242,10 +242,14 @@ struct CursorGuard {
     last_pid_poll_ms: f64,
     last_zone: u8,
     last_refresh_ms: f64,
+    hw: HardwareDotCursor,
+    self_seed_until_ms: f64,
 }
 
 impl CursorGuard {
     fn new() -> Self {
+        let mut hw = HardwareDotCursor::new();
+        hw.restore_stale_if_needed();
         Self {
             hidden: false,
             hide_count: 0,
@@ -254,7 +258,13 @@ impl CursorGuard {
             last_pid_poll_ms: -1e9,
             last_zone: 0,
             last_refresh_ms: -1e9,
+            hw,
+            self_seed_until_ms: -1e9,
         }
+    }
+
+    fn hw_active(&self) -> bool {
+        self.hw.is_active()
     }
 
     unsafe fn current_front_pid() -> i32 {
@@ -267,17 +277,18 @@ impl CursorGuard {
         }
     }
 
-    fn maintain_hidden(&mut self, hide: bool, zone: u8, now_ms: f64) {
+    fn maintain_hidden(&mut self, hide_to_dot: bool, hide_blank_retreat: bool, zone: u8, now_ms: f64) {
         unsafe {
             let did = CGMainDisplayID();
-            if hide {
-                if !self.bg_set {
-                    let key = cf_str("SetsCursorInBackground");
-                    let cid = CGSMainConnectionID();
-                    CGSSetConnectionProperty(cid, cid, key, kCFBooleanTrue);
-                    CFRelease(key);
-                    self.bg_set = true;
-                }
+            if !self.bg_set && (hide_to_dot || hide_blank_retreat) {
+                let key = cf_str("SetsCursorInBackground");
+                let cid = CGSMainConnectionID();
+                CGSSetConnectionProperty(cid, cid, key, kCFBooleanTrue);
+                CFRelease(key);
+                self.bg_set = true;
+            }
+
+            if hide_blank_retreat {
                 if (now_ms - self.last_pid_poll_ms) >= 350.0 || !self.hidden {
                     self.last_pid_poll_ms = now_ms;
                     let cur_front = Self::current_front_pid();
@@ -307,7 +318,10 @@ impl CursorGuard {
                     self.last_refresh_ms = now_ms;
                 }
                 self.last_zone = zone;
-            } else if self.hidden || self.hide_count > 0 {
+                return;
+            }
+
+            if self.hidden || self.hide_count > 0 {
                 while self.hide_count > 0 {
                     CGDisplayShowCursor(did);
                     self.hide_count -= 1;
@@ -316,13 +330,24 @@ impl CursorGuard {
                 self.front_pid = -1;
                 self.last_zone = 0;
             }
+
+            if hide_to_dot {
+                if !self.hw.is_active() {
+                    if self.hw.apply() {
+                        self.self_seed_until_ms = now_ms + 300.0;
+                    }
+                }
+            } else if self.hw.is_active() {
+                self.hw.restore();
+                self.self_seed_until_ms = now_ms + 300.0;
+            }
         }
     }
 }
 
 impl Drop for CursorGuard {
     fn drop(&mut self) {
-        self.maintain_hidden(false, 0, 0.0);
+        self.maintain_hidden(false, false, 0, 0.0);
     }
 }
 
@@ -739,7 +764,9 @@ impl AppState {
 
         let (player_cursor_hidden, media_active) = if external_desktop {
             let seed = unsafe { cgs_current_cursor_seed() };
-            if seed != self.last_cursor_seed || self.last_cursor_seed == 0 || (now_ms - self.last_cursor_check_ms) >= 350.0 {
+            if now_ms < self.cursor.self_seed_until_ms {
+                self.last_cursor_seed = seed;
+            } else if seed != self.last_cursor_seed || self.last_cursor_seed == 0 || (now_ms - self.last_cursor_check_ms) >= 350.0 {
                 self.last_cursor_seed = seed;
                 self.last_cursor_check_ms = now_ms;
                 self.cached_cursor_blank = unsafe { is_system_cursor_blank() };
@@ -781,12 +808,22 @@ impl AppState {
         let should_hide_overlay =
             self.paused || self.inside_studio || self.screenshot_ui_active || retreat_offscreen;
         let studio_play_dot = self.inside_studio && self.studio.wants_play_dot();
-        let hide_desktop_arrow =
-            (self.prefs.cursor_replace || retreat_active) && !self.paused && !self.inside_studio && !self.screenshot_ui_active;
-        let hide_cursor = (hide_desktop_arrow || studio_play_dot) && !self.menu_open;
+        let hide_to_dot = self.prefs.cursor_replace
+            && !self.paused
+            && !self.screenshot_ui_active
+            && !self.menu_open
+            && !retreat_active
+            && (!self.inside_studio || self.studio.tab() == StudioTab::Play);
+        let hide_blank_retreat = retreat_active
+            && !self.cached_cursor_blank
+            && !self.paused
+            && !self.inside_studio
+            && !self.screenshot_ui_active
+            && !self.menu_open;
         let zone = self.cursor_zone();
-        self.cursor.maintain_hidden(hide_cursor, zone, now_ms);
-        self.studio.set_play_cursor_hidden(studio_play_dot && !self.menu_open);
+        self.cursor.maintain_hidden(hide_to_dot, hide_blank_retreat, zone, now_ms);
+        let soft_play_dot = studio_play_dot && !self.menu_open && !self.cursor.hw_active();
+        self.studio.set_play_cursor_hidden(soft_play_dot, soft_play_dot);
 
         unsafe {
             if should_hide_overlay {
@@ -1112,7 +1149,7 @@ impl AppState {
     fn tick(&mut self) {
         let _pool = AutoreleasePool::new();
         if SIGNAL_EXIT.load(Ordering::SeqCst) {
-            self.cursor.maintain_hidden(false, 0, 0.0);
+            self.cursor.maintain_hidden(false, false, 0, 0.0);
             unsafe {
                 let app: Id = msg0(cls(c"NSApplication"), c"sharedApplication");
                 let _: () = msg1(app, c"terminate:", NIL);
@@ -1540,7 +1577,10 @@ impl AppState {
             );
             let dot_local_x = out.hotspot_x - ov_cg_x as f32;
             let dot_local_y = out.hotspot_y - ov_cg_y as f32;
-            let want_dot = self.prefs.cursor_replace && !self.menu_open && !self.retreat_tracker.active;
+            let want_dot = self.prefs.cursor_replace
+                && !self.menu_open
+                && !self.retreat_tracker.active
+                && !self.cursor.hw_active();
             let dot_in_ov = want_dot
                 && dot_local_x >= 12.0
                 && dot_local_x <= vp_sz - 12.0
@@ -2081,6 +2121,14 @@ extern "C" fn app_reopen(_self: Id, _sel: *mut c_void, _app: Id, _has_visible: i
     YES
 }
 
+extern "C" fn app_will_terminate(_self: Id, _sel: *mut c_void, _notif: Id) {
+    unsafe {
+        with_state(|st| {
+            st.cursor.maintain_hidden(false, false, 0, 0.0);
+        });
+    }
+}
+
 extern "C" fn menu_will_open(_self: Id, _sel: *mut c_void, _menu: Id) {
     unsafe {
         with_state(|st| {
@@ -2214,7 +2262,7 @@ extern "C" fn on_select_volume(_self: Id, _sel: *mut c_void, sender: Id) {
 extern "C" fn on_quit(_self: Id, _sel: *mut c_void, _sender: Id) {
     unsafe {
         with_state(|st| {
-            st.cursor.maintain_hidden(false, 0, 0.0);
+            st.cursor.maintain_hidden(false, false, 0, 0.0);
             st._instance_lock_file.take();
             if !st.timer.is_null() {
                 CFRunLoopTimerInvalidate(st.timer);
@@ -2305,6 +2353,7 @@ unsafe fn register_classes() -> (Class, Class, Class) {
     let h_cls = objc_allocateClassPair(cls(c"NSObject"), c"CatMenuHandler".as_ptr(), 0);
     for (name, imp, sig) in [
         (c"applicationShouldHandleReopen:hasVisibleWindows:", app_reopen as *const c_void, c"c@:@c"),
+        (c"applicationWillTerminate:", app_will_terminate as *const c_void, c"v@:@"),
         (c"menuWillOpen:", menu_will_open as *const c_void, c"v@:@"),
         (c"menuDidClose:", menu_did_close as *const c_void, c"v@:@"),
         (c"onOpenStudio:", on_open_studio as *const c_void, c"v@:@"),

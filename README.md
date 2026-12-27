@@ -6,7 +6,7 @@
 
 [![Website](https://img.shields.io/badge/Website-petcursor.vercel.app-e9b53a?style=for-the-badge&logo=vercel&logoColor=000)](https://petcursor.vercel.app/)
 [![Playground](https://img.shields.io/badge/Try_Online-Web_Playground-050505?style=for-the-badge)](https://petcursor.vercel.app/playground.html)
-[![Download v0.3.2](https://img.shields.io/badge/Download-v0.3.2-2ea44f?style=for-the-badge)](https://github.com/yoursexybhavya/petcursor/releases/latest)
+[![Download v0.3.3](https://img.shields.io/badge/Download-v0.3.3-2ea44f?style=for-the-badge)](https://github.com/yoursexybhavya/petcursor/releases/latest)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=050505)](https://buymeacoffee.com/yoursexybhavya)
 
 [**Download from Website**](https://petcursor.vercel.app/) · [**Try in Browser**](https://petcursor.vercel.app/playground.html) · [**Buy Me a Coffee**](https://buymeacoffee.com/yoursexybhavya) · [**Watch HD Demo Video & Releases**](https://github.com/yoursexybhavya/petcursor/releases/latest)

@@ -736,11 +736,19 @@ impl DisplayConn {
     }
 
     pub fn set_input_passthrough(&mut self, win: Xid, passthrough: bool, w: u16, h: u16) -> io::Result<()> {
+        if passthrough {
+            self.set_input_rect(win, 0, 0, 0, 0)
+        } else {
+            self.set_input_rect(win, 0, 0, w, h)
+        }
+    }
+
+    pub fn set_input_rect(&mut self, win: Xid, rx: i16, ry: i16, rw: u16, rh: u16) -> io::Result<()> {
         let Some(op) = self.shape_opcode else {
             return Ok(());
         };
-        let n_rects = usize::from(!passthrough);
-        let len_words = 4 + n_rects * 2;
+        let has_rect = rw > 0 && rh > 0;
+        let len_words = 4 + usize::from(has_rect) * 2;
         let mut b = Vec::with_capacity(len_words * 4);
         b.push(op);
         b.push(1); // X_ShapeRectangles
@@ -752,11 +760,11 @@ impl DisplayConn {
         push_u32(&mut b, win);
         push_i16(&mut b, 0);
         push_i16(&mut b, 0);
-        if !passthrough {
-            push_i16(&mut b, 0);
-            push_i16(&mut b, 0);
-            push_u16(&mut b, w);
-            push_u16(&mut b, h);
+        if has_rect {
+            push_i16(&mut b, rx);
+            push_i16(&mut b, ry);
+            push_u16(&mut b, rw);
+            push_u16(&mut b, rh);
         }
         self.send(&b)?;
         Ok(())

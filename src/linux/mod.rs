@@ -222,7 +222,7 @@ pub fn run_app() {
     let mut prev_cat_pos: Option<(f32, f32)> = None;
     let mut ripples: Option<(f32, f32, f32, f32)> = None;
     let mut yarn_held = false;
-    let mut yarn_hover = false;
+    let mut prev_yarn_hit: (i16, i16, u16, u16) = (0, 0, 0, 0);
     let mut ov_mapped = false;
     let mut yarn_mapped = false;
     let mut dot_mapped = false;
@@ -539,11 +539,7 @@ pub fn run_app() {
             if prefs.yarn {
                 yarn.interact_with_pet(&out, &mut prev_cat_pos, yarn_held, dt);
                 let (ycx, ycy) = yarn.center_2d();
-                let hover = yarn_held || (out.hotspot_x - ycx).hypot(out.hotspot_y - ycy) <= yarn.r + 18.0;
-                if hover != yarn_hover {
-                    yarn_hover = hover;
-                    let _ = dpy.set_input_passthrough(yarn_win, !hover, YARN_SZ as u16, YARN_SZ as u16);
-                }
+                let hover = yarn_held || (out.hotspot_x - ycx).hypot(out.hotspot_y - ycy) <= yarn.r + 10.0;
                 let yx = (ycx - YARN_SZ as f32 * 0.5).floor() as i32;
                 let yy = (ycy - YARN_SZ as f32 * 0.5).floor() as i32;
                 let yu = yarn.pack_uniforms(YARN_SZ as f32, YARN_SZ as f32, yx as f32, yy as f32);
@@ -552,6 +548,20 @@ pub fn run_app() {
                 let yy0 = (yrect[1].floor() as isize).clamp(0, YARN_SZ as isize) as usize;
                 let yx1 = (yrect[2].ceil() as isize).clamp(0, YARN_SZ as isize) as usize;
                 let yy1 = (yrect[3].ceil() as isize).clamp(0, YARN_SZ as isize) as usize;
+                let next_hit = if hover {
+                    let hr = yarn.r + 10.0;
+                    let hx0 = ((ycx - yx as f32 - hr).floor() as isize).clamp(0, YARN_SZ as isize) as i16;
+                    let hy0 = ((ycy - yy as f32 - hr).floor() as isize).clamp(0, YARN_SZ as isize) as i16;
+                    let hx1 = ((ycx - yx as f32 + hr).ceil() as isize).clamp(0, YARN_SZ as isize) as i16;
+                    let hy1 = ((ycy - yy as f32 + hr).ceil() as isize).clamp(0, YARN_SZ as isize) as i16;
+                    (hx0, hy0, (hx1 - hx0).max(0) as u16, (hy1 - hy0).max(0) as u16)
+                } else {
+                    (0, 0, 0, 0)
+                };
+                if next_hit != prev_yarn_hit {
+                    prev_yarn_hit = next_hit;
+                    let _ = dpy.set_input_rect(yarn_win, next_hit.0, next_hit.1, next_hit.2, next_hit.3);
+                }
                 render_scene_bgra(&mut yarn_buf, YARN_SZ, YARN_SZ as f32, YARN_SZ as f32, 1.0, Some([0.0; 4]), &[(&yu, yrect)], &[], None);
                 if !yarn_mapped {
                     let _ = dpy.map_window(yarn_win);
@@ -566,6 +576,10 @@ pub fn run_app() {
                 let _ = dpy.configure_pos_above(yarn_win, yx, yy, true);
                 let _ = dpy.put_image_subrect_bgra(yarn_win, yarn_gc, yarn_depth, YARN_SZ, YARN_SZ, ux0, uy0, ux1.saturating_sub(ux0), uy1.saturating_sub(uy0), &yarn_buf);
             } else if yarn_mapped {
+                if prev_yarn_hit != (0, 0, 0, 0) {
+                    prev_yarn_hit = (0, 0, 0, 0);
+                    let _ = dpy.set_input_rect(yarn_win, 0, 0, 0, 0);
+                }
                 let _ = dpy.unmap_window(yarn_win);
                 yarn_mapped = false;
             }

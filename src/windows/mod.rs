@@ -338,6 +338,7 @@ const WM_SIZE: u32 = 0x0005;
 const WM_PAINT: u32 = 0x000F;
 const WM_CLOSE: u32 = 0x0010;
 const WM_SETCURSOR: u32 = 0x0020;
+const WM_NCHITTEST: u32 = 0x0084;
 const WM_TIMER: u32 = 0x0113;
 const WM_COMMAND: u32 = 0x0111;
 const WM_HOTKEY: u32 = 0x0312;
@@ -563,52 +564,117 @@ fn spawn_mouse_hook_thread() -> (Arc<AtomicBool>, Arc<AtomicU32>, Option<JoinHan
     (stop, tid, handle)
 }
 
+unsafe fn build_dot_cursor(dpi_scale: f32) -> Hcursor {
+    let sz = (((24.0 * dpi_scale).round() as usize).clamp(24, 64) + 15) & !15;
+    let half = sz as f32 * 0.5;
+    let mut bgra = vec![0u8; sz * sz * 4];
+    let dot_u = GpuDotUniforms {
+        geom: [half, half, 4.4 * dpi_scale, 2.5 * dpi_scale],
+        opts: [1.0, 1.0, 0.18, 0.0],
+    };
+    render_scene_bgra(&mut bgra, sz, sz as f32, sz as f32, 1.0, Some([0.0; 4]), &[], &[], Some(&dot_u));
+
+    let bi = BitmapInfo {
+        bmi_header: BitmapInfoHeader {
+            bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+            bi_width: sz as i32,
+            bi_height: -(sz as i32),
+            bi_planes: 1,
+            bi_bit_count: 32,
+            bi_compression: 0,
+            bi_size_image: 0,
+            bi_x_pels_per_meter: 0,
+            bi_y_pels_per_meter: 0,
+            bi_clr_used: 0,
+            bi_clr_important: 0,
+        },
+        bmi_colors: [0; 3],
+    };
+    let sdc = GetDC(null_mut());
+    let hdc = CreateCompatibleDC(sdc);
+    let mut bits: *mut c_void = null_mut();
+    let color_bmp = CreateDIBSection(hdc, &bi, 0, &mut bits, null_mut(), 0);
+    if !bits.is_null() {
+        std::ptr::copy_nonoverlapping(bgra.as_ptr(), bits as *mut u8, bgra.len());
+    }
+    let mask = vec![0u8; (sz / 8) * sz];
+    let mask_bmp = CreateBitmap(sz as i32, sz as i32, 1, 1, mask.as_ptr() as *const c_void);
+    let ii = IconInfo {
+        f_icon: 0,
+        x_hotspot: (sz / 2) as u32,
+        y_hotspot: (sz / 2) as u32,
+        hbm_mask: mask_bmp,
+        hbm_color: color_bmp,
+    };
+    let hcur = CreateIconIndirect(&ii) as Hcursor;
+    DeleteObject(mask_bmp);
+    DeleteObject(color_bmp);
+    DeleteDC(hdc);
+    ReleaseDC(null_mut(), sdc);
+    hcur
+}
+
 struct CursorGuard {
-    hidden: bool,
+    mode: u8, // 0 = system, 1 = hardware #dot, 2 = blank (fullscreen video retreat)
     blank: Hcursor,
+    dot: Hcursor,
     last_fg: Hwnd,
     last_apply_ms: f64,
 }
 
 impl CursorGuard {
-    unsafe fn new() -> Self {
+    unsafe fn new(dpi_scale: f32) -> Self {
         let and_bits = [0xFFu8; 128];
         let xor_bits = [0x00u8; 128];
         let hinst = GetModuleHandleW(null());
         let blank = CreateCursor(hinst, 0, 0, 32, 32, and_bits.as_ptr(), xor_bits.as_ptr());
+        let dot = build_dot_cursor(dpi_scale);
         Self {
-            hidden: false,
+            mode: 0,
             blank,
+            dot,
             last_fg: null_mut(),
             last_apply_ms: -1e9,
         }
     }
 
-    fn maintain(&mut self, hide: bool, now_ms: f64) {
-        const OCR_IDS: [u32; 14] = [
-            32512, 32513, 32514, 32515, 32516, 32642, 32643, 32644, 32645, 32646, 32648, 32649,
-            32650, 32651,
+    fn hw_dot_active(&self) -> bool {
+        self.mode == 1 && !self.dot.is_null()
+    }
+
+    fn maintain(&mut self, hide_to_dot: bool, hide_blank_retreat: bool, now_ms: f64) {
+        const OCR_IDS: [u32; 15] = [
+            32512, 32513, 32514, 32515, 32516, 32631, 32642, 32643, 32644, 32645, 32646, 32648,
+            32649, 32650, 32651,
         ];
+        let want_mode = if hide_blank_retreat && !self.blank.is_null() {
+            2
+        } else if hide_to_dot {
+            if !self.dot.is_null() { 1 } else if !self.blank.is_null() { 2 } else { 0 }
+        } else {
+            0
+        };
         unsafe {
-            if hide && !self.blank.is_null() {
+            if want_mode != 0 {
+                let src = if want_mode == 1 { self.dot } else { self.blank };
                 let fg = GetForegroundWindow();
-                if !self.hidden || fg != self.last_fg || (now_ms - self.last_apply_ms) >= 3000.0 {
+                if self.mode != want_mode || fg != self.last_fg || (now_ms - self.last_apply_ms) >= 3000.0 {
                     for id in OCR_IDS {
-                        let mut c = CopyImage(self.blank, 2, 0, 0, 0);
+                        let mut c = CopyImage(src, 2, 0, 0, 0);
                         if c.is_null() {
-                            c = CopyIcon(self.blank);
+                            c = CopyIcon(src);
                         }
                         if !c.is_null() {
                             SetSystemCursor(c, id);
                         }
                     }
-                    self.hidden = true;
+                    self.mode = want_mode;
                     self.last_fg = fg;
                     self.last_apply_ms = now_ms;
                 }
-            } else if !hide && self.hidden {
+            } else if self.mode != 0 {
                 SystemParametersInfoW(0x0057, 0, null_mut(), 0); // SPI_SETCURSORS
-                self.hidden = false;
+                self.mode = 0;
                 self.last_fg = null_mut();
             }
         }
@@ -617,10 +683,13 @@ impl CursorGuard {
 
 impl Drop for CursorGuard {
     fn drop(&mut self) {
-        self.maintain(false, 0.0);
+        self.maintain(false, false, 0.0);
         unsafe {
             if !self.blank.is_null() {
                 DestroyCursor(self.blank);
+            }
+            if !self.dot.is_null() {
+                DestroyIcon(self.dot as Hicon);
             }
         }
     }
@@ -716,9 +785,9 @@ unsafe fn monitor_bounds_at(pt: Point) -> (f32, f32, f32, f32) {
 }
 
 unsafe fn is_stock_cursor(hcur: Hcursor) -> bool {
-    const OCR_IDS: [usize; 14] = [
-        32512, 32513, 32514, 32515, 32516, 32642, 32643, 32644, 32645, 32646, 32648, 32649,
-        32650, 32651,
+    const OCR_IDS: [usize; 15] = [
+        32512, 32513, 32514, 32515, 32516, 32631, 32642, 32643, 32644, 32645, 32646, 32648,
+        32649, 32650, 32651,
     ];
     OCR_IDS.iter().any(|&id| LoadCursorW(null_mut(), id) == hcur)
 }
@@ -910,7 +979,7 @@ unsafe fn update_layered(hwnd: Hwnd, dib: &DibSurface, x: i32, y: i32) {
 
 unsafe fn tray_popup(st: &mut WinState) {
     st.menu_open = true;
-    st.cursor.maintain(false, 0.0);
+    st.cursor.maintain(false, false, 0.0);
     let menu = CreatePopupMenu();
     let add = |id: usize, txt: &str, checked: bool| {
         let flags = if checked { 0x0008u32 } else { 0u32 };
@@ -1189,7 +1258,12 @@ impl WinState {
             let ci_ok = unsafe { GetCursorInfo(&mut ci) } != 0;
             let sys_hidden = ci_ok && ((ci.flags & 1) == 0 || ci.h_cursor.is_null());
             let mut custom_blank = false;
-            if ci_ok && !sys_hidden && (!self.cursor.hidden || !unsafe { is_stock_cursor(ci.h_cursor) }) && ci.h_cursor != self.cursor.blank {
+            if ci_ok
+                && !sys_hidden
+                && (self.cursor.mode == 0 || !unsafe { is_stock_cursor(ci.h_cursor) })
+                && ci.h_cursor != self.cursor.blank
+                && ci.h_cursor != self.cursor.dot
+            {
                 if ci.h_cursor != self.last_checked_hcur {
                     self.last_checked_hcur = ci.h_cursor;
                     self.cached_hcur_blank = unsafe { win_cursor_is_blank(ci.h_cursor) };
@@ -1223,8 +1297,9 @@ impl WinState {
         self.ctrl.set_media_retreat(want_retreat, sx, sy, sw, sh);
 
         let show_desktop = !self.paused && !inside_studio && !snip;
-        let hide_arrow = show_desktop && (self.prefs.cursor_replace || self.retreat_tracker.active) && !self.menu_open;
-        self.cursor.maintain(hide_arrow, now_ms);
+        let hide_to_dot = show_desktop && self.prefs.cursor_replace && !self.retreat_tracker.active && !self.menu_open;
+        let hide_blank_retreat = show_desktop && self.retreat_tracker.active && !self.menu_open;
+        self.cursor.maintain(hide_to_dot, hide_blank_retreat, now_ms);
 
         let mut desktop_state = PetState::Sleep;
         let mut desktop_away = 0.0f32;
@@ -1321,6 +1396,7 @@ impl WinState {
             let dot_local_y = out.hotspot_y - oy as f32;
             let dot_inside = self.prefs.cursor_replace
                 && !self.retreat_tracker.active
+                && !self.cursor.hw_dot_active()
                 && dot_local_x >= 12.0 * self.dpi_scale
                 && dot_local_x <= OVERLAY_SZ as f32 - 12.0 * self.dpi_scale
                 && dot_local_y >= 12.0 * self.dpi_scale
@@ -1376,7 +1452,7 @@ impl WinState {
                     update_layered(self.overlay_hwnd, &self.overlay_dib, ox, oy);
                 }
             }
-            if self.prefs.cursor_replace && !self.retreat_tracker.active && !dot_inside {
+            if self.prefs.cursor_replace && !self.retreat_tracker.active && !self.cursor.hw_dot_active() && !dot_inside {
                 let d_out = GpuDotUniforms {
                     geom: [DOT_SZ as f32 * 0.5, DOT_SZ as f32 * 0.5, 4.4 * self.dpi_scale, 2.5 * self.dpi_scale],
                     opts: [1.0, if lbtn_now { 0.84 } else { 1.0 }, 0.18, 0.0],
@@ -1466,6 +1542,16 @@ impl WinState {
 }
 
 unsafe extern "system" fn overlay_wnd_proc(hwnd: Hwnd, msg: u32, wp: usize, lp: isize) -> isize {
+    if msg == WM_NCHITTEST && !WIN_STATE.is_null() {
+        let s = &*WIN_STATE;
+        if hwnd == s.yarn_hwnd {
+            let x = ((lp & 0xFFFF) as i16) as f32;
+            let y = (((lp >> 16) & 0xFFFF) as i16) as f32;
+            let (ycx, ycy) = s.yarn.center_2d();
+            let hit = s.yarn_held || (x - ycx).hypot(y - ycy) <= s.yarn.r + 10.0 * s.dpi_scale;
+            return if hit { 1 } else { -1 }; // HTCLIENT : HTTRANSPARENT
+        }
+    }
     DefWindowProcW(hwnd, msg, wp, lp)
 }
 
@@ -1797,7 +1883,7 @@ pub fn run_app() {
             hook_stop,
             hook_tid,
             hook_thread,
-            cursor: CursorGuard::new(),
+            cursor: CursorGuard::new(dpi_scale),
             ctrl,
             yarn,
             yarn_held: false,
@@ -1855,7 +1941,7 @@ pub fn run_app() {
         Shell_NotifyIconW(2, &nid);
         if !WIN_STATE.is_null() {
             let mut boxed = Box::from_raw(WIN_STATE);
-            boxed.cursor.maintain(false, 0.0);
+            boxed.cursor.maintain(false, false, 0.0);
             boxed.hook_stop.store(true, Ordering::SeqCst);
             let tid = boxed.hook_tid.load(Ordering::SeqCst);
             if tid != 0 {

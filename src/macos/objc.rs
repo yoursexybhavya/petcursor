@@ -171,6 +171,16 @@ extern "C" {
     ) -> *mut c_void;
     pub fn CGContextDrawImage(c: *mut c_void, rect: CGRect, image: *const c_void);
     pub fn CGContextRelease(c: *mut c_void);
+    pub fn CGBitmapContextCreateImage(c: *mut c_void) -> *const c_void;
+    pub fn CGImageRelease(image: *const c_void);
+    pub fn CFArrayCreate(
+        allocator: CFTypeRef,
+        values: *const *const c_void,
+        num_values: isize,
+        callbacks: *const c_void,
+    ) -> CFTypeRef;
+    pub static kCFTypeArrayCallBacks: [u8; 40];
+    pub fn CFRetain(cf: CFTypeRef) -> CFTypeRef;
 
     pub fn IOPMCopyAssertionsByProcess(assertions_by_process: *mut CFTypeRef) -> i32;
     pub fn AudioObjectGetPropertyData(
@@ -491,8 +501,8 @@ pub unsafe fn msg4<A, B, C, D, R>(obj: Id, s: &CStr, a: A, b: B, c: C, d: D) -> 
     f(obj, sel(s), a, b, c, d)
 }
 
-/// 1x1 fully transparent NSCursor used on Play views so the OS arrow never flickers
-/// or fights `#dot` inside the Studio window.
+/// 1x1 fully transparent NSCursor used on Play views when Pointer: Arrow is chosen
+/// so the OS arrow never flickers over the Studio `#dot` without hiding the global cursor.
 pub unsafe fn make_empty_cursor() -> Id {
     let img: Id = nsimage_from_bgra(1, 1, &[0, 0, 0, 0], 1.0, 1.0);
     if img.is_null() {
@@ -506,4 +516,568 @@ pub unsafe fn make_empty_cursor() -> Id {
     );
     let _: () = msg0(img, c"release");
     cur
+}
+
+type RegCursorFn = unsafe extern "C" fn(
+    u32,
+    *const c_char,
+    bool,
+    bool,
+    CGSize,
+    CGPoint,
+    usize,
+    f64,
+    CFTypeRef,
+    *mut i32,
+) -> i32;
+type CopyCursorFn = unsafe extern "C" fn(
+    u32,
+    *const c_char,
+    *mut CGSize,
+    *mut CGPoint,
+    *mut usize,
+    *mut f64,
+    *mut CFTypeRef,
+) -> i32;
+type UnregAllFn = unsafe extern "C" fn(u32) -> i32;
+type CoreCursorSetFn = unsafe extern "C" fn(u32, i32) -> i32;
+type GetScaleFn = unsafe extern "C" fn(u32, *mut f32) -> i32;
+
+struct CgsCursorApi {
+    reg: RegCursorFn,
+    copy: CopyCursorFn,
+    unreg: Option<UnregAllFn>,
+    core_set: Option<CoreCursorSetFn>,
+    get_scale: Option<GetScaleFn>,
+}
+
+fn cgs_cursor_api() -> Option<&'static CgsCursorApi> {
+    static API: std::sync::OnceLock<Option<CgsCursorApi>> = std::sync::OnceLock::new();
+    API.get_or_init(|| unsafe {
+        let reg = dlsym((-2isize) as *mut c_void, c"CGSRegisterCursorWithImages".as_ptr());
+        let copy = dlsym((-2isize) as *mut c_void, c"CGSCopyRegisteredCursorImages".as_ptr());
+        if reg.is_null() || copy.is_null() {
+            return None;
+        }
+        let unreg = dlsym((-2isize) as *mut c_void, c"CoreCursorUnregisterAll".as_ptr());
+        let core_set = dlsym((-2isize) as *mut c_void, c"CoreCursorSet".as_ptr());
+        let get_scale = dlsym((-2isize) as *mut c_void, c"CGSGetCursorScale".as_ptr());
+        Some(CgsCursorApi {
+            reg: std::mem::transmute(reg),
+            copy: std::mem::transmute(copy),
+            unreg: (!unreg.is_null()).then(|| std::mem::transmute(unreg)),
+            core_set: (!core_set.is_null()).then(|| std::mem::transmute(core_set)),
+            get_scale: (!get_scale.is_null()).then(|| std::mem::transmute(get_scale)),
+        })
+    })
+    .as_ref()
+}
+
+struct SavedCursorEntry {
+    name: String,
+    size: CGSize,
+    hotspot: CGPoint,
+    frame_count: usize,
+    frame_duration: f64,
+    images: CFTypeRef,
+    reps_rgba: Vec<(usize, usize, Vec<u8>)>,
+}
+
+impl Drop for SavedCursorEntry {
+    fn drop(&mut self) {
+        if !self.images.is_null() {
+            unsafe { CFRelease(self.images) };
+            self.images = std::ptr::null();
+        }
+    }
+}
+
+const CORE_CURSOR_NAMES: [&str; 9] = [
+    "com.apple.coregraphics.Arrow",
+    "com.apple.coregraphics.ArrowS",
+    "com.apple.coregraphics.IBeam",
+    "com.apple.coregraphics.IBeamS",
+    "com.apple.coregraphics.IBeamXOR",
+    "com.apple.coregraphics.Alias",
+    "com.apple.coregraphics.Copy",
+    "com.apple.coregraphics.Move",
+    "com.apple.coregraphics.ArrowCtx",
+];
+
+fn cursor_backup_path() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    Some(
+        std::path::PathBuf::from(home)
+            .join("Library/Application Support/PetCursor/cursor_backup_v1.bin"),
+    )
+}
+
+unsafe fn cgimage_from_rgba(w: usize, h: usize, rgba: &[u8]) -> *const c_void {
+    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
+        return std::ptr::null();
+    }
+    let cs = CGColorSpaceCreateDeviceRGB();
+    if cs.is_null() {
+        return std::ptr::null();
+    }
+    // kCGImageAlphaPremultipliedLast (1) | kCGBitmapByteOrder32Big (4 << 12)
+    let ctx = CGBitmapContextCreate(
+        std::ptr::null_mut(),
+        w,
+        h,
+        8,
+        w * 4,
+        cs,
+        1 | (4 << 12),
+    );
+    CGColorSpaceRelease(cs);
+    if ctx.is_null() {
+        return std::ptr::null();
+    }
+    // CGBitmapContextCreate with null data allocates an internal buffer via CGBitmapContextGetData;
+    // draw/copy is avoided cleanly by passing a writable copy directly.
+    CGContextRelease(ctx);
+    let mut buf = rgba[..w * h * 4].to_vec();
+    let cs2 = CGColorSpaceCreateDeviceRGB();
+    let ctx2 = CGBitmapContextCreate(
+        buf.as_mut_ptr().cast(),
+        w,
+        h,
+        8,
+        w * 4,
+        cs2,
+        1 | (4 << 12),
+    );
+    CGColorSpaceRelease(cs2);
+    if ctx2.is_null() {
+        return std::ptr::null();
+    }
+    let im = CGBitmapContextCreateImage(ctx2);
+    CGContextRelease(ctx2);
+    im
+}
+
+unsafe fn rgba_from_cgimage(cg_img: *const c_void) -> Option<(usize, usize, Vec<u8>)> {
+    if cg_img.is_null() {
+        return None;
+    }
+    let w = CGImageGetWidth(cg_img);
+    let h = CGImageGetHeight(cg_img);
+    if w == 0 || h == 0 || w > 1024 || h > 1024 {
+        return None;
+    }
+    let cs = CGColorSpaceCreateDeviceRGB();
+    if cs.is_null() {
+        return None;
+    }
+    let mut rgba = vec![0u8; w * h * 4];
+    let ctx = CGBitmapContextCreate(
+        rgba.as_mut_ptr().cast(),
+        w,
+        h,
+        8,
+        w * 4,
+        cs,
+        1 | (4 << 12),
+    );
+    CGColorSpaceRelease(cs);
+    if ctx.is_null() {
+        return None;
+    }
+    CGContextDrawImage(ctx, CGRect::new(0.0, 0.0, w as f64, h as f64), cg_img);
+    CGContextRelease(ctx);
+    Some((w, h, rgba))
+}
+
+unsafe fn make_cfarray_from_rgba(reps: &[(usize, usize, Vec<u8>)]) -> CFTypeRef {
+    let mut imgs: Vec<*const c_void> = Vec::with_capacity(reps.len());
+    for (w, h, rgba) in reps {
+        let im = cgimage_from_rgba(*w, *h, rgba);
+        if !im.is_null() {
+            imgs.push(im);
+        }
+    }
+    let arr = if imgs.is_empty() {
+        std::ptr::null()
+    } else {
+        CFArrayCreate(
+            std::ptr::null(),
+            imgs.as_ptr(),
+            imgs.len() as isize,
+            (&raw const kCFTypeArrayCallBacks).cast(),
+        )
+    };
+    for im in imgs {
+        CGImageRelease(im);
+    }
+    arr
+}
+
+fn render_dot_rgba(px: usize) -> Vec<u8> {
+    let mut out = vec![0u8; px * px * 4];
+    let c = px as f32 * 0.5;
+    let r_out = px as f32 * (6.9 / 24.0);
+    let r_in = px as f32 * (4.4 / 24.0);
+    for y in 0..px {
+        for x in 0..px {
+            let d = ((x as f32 + 0.5) - c).hypot((y as f32 + 0.5) - c);
+            let outer_a = (1.0 - (d - r_out + 0.6).clamp(0.0, 1.2) / 1.2).clamp(0.0, 1.0);
+            let inner_t = (1.0 - (d - r_in + 0.55).clamp(0.0, 1.1) / 1.1).clamp(0.0, 1.0);
+            let a = outer_a;
+            if a <= 0.001 {
+                continue;
+            }
+            // Interpolate premultiplied white halo -> dark dot core (#141414)
+            let rgb = 1.0 * (1.0 - inner_t) + 0.078 * inner_t;
+            let idx = (y * px + x) * 4;
+            let pm = (rgb * a * 255.0).round().clamp(0.0, 255.0) as u8;
+            out[idx] = pm;
+            out[idx + 1] = pm;
+            out[idx + 2] = pm;
+            out[idx + 3] = (a * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    out
+}
+
+fn looks_like_our_dot(name: &str, sz: CGSize, hs: CGPoint) -> bool {
+    let is_arrow = name == "com.apple.coregraphics.Arrow" || name == "com.apple.coregraphics.ArrowS";
+    if !is_arrow {
+        return false;
+    }
+    (sz.width - sz.height).abs() < 0.75
+        && sz.width >= 6.0
+        && sz.width <= 25.0
+        && (hs.x - sz.width * 0.5).abs() < 0.75
+        && (hs.y - sz.height * 0.5).abs() < 0.75
+}
+
+fn save_backup_disk(entries: &[SavedCursorEntry]) {
+    let Some(path) = cursor_backup_path() else { return };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let mut out = Vec::with_capacity(64 * 1024);
+    out.extend_from_slice(b"PCBK1");
+    out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    for e in entries {
+        let nb = e.name.as_bytes();
+        out.extend_from_slice(&(nb.len() as u32).to_le_bytes());
+        out.extend_from_slice(nb);
+        out.extend_from_slice(&e.size.width.to_le_bytes());
+        out.extend_from_slice(&e.size.height.to_le_bytes());
+        out.extend_from_slice(&e.hotspot.x.to_le_bytes());
+        out.extend_from_slice(&e.hotspot.y.to_le_bytes());
+        out.extend_from_slice(&(e.frame_count as u32).to_le_bytes());
+        out.extend_from_slice(&e.frame_duration.to_le_bytes());
+        out.extend_from_slice(&(e.reps_rgba.len() as u32).to_le_bytes());
+        for (w, h, px) in &e.reps_rgba {
+            out.extend_from_slice(&(*w as u32).to_le_bytes());
+            out.extend_from_slice(&(*h as u32).to_le_bytes());
+            out.extend_from_slice(&(px.len() as u32).to_le_bytes());
+            out.extend_from_slice(px);
+        }
+    }
+    let _ = std::fs::write(path, out);
+}
+
+unsafe fn load_backup_disk() -> Vec<SavedCursorEntry> {
+    let Some(path) = cursor_backup_path() else { return Vec::new() };
+    let Ok(buf) = std::fs::read(path) else { return Vec::new() };
+    if buf.len() < 9 || &buf[..5] != b"PCBK1" {
+        return Vec::new();
+    }
+    let mut pos = 5usize;
+    let take_u32 = |pos: &mut usize| -> Option<u32> {
+        let sl = buf.get(*pos..*pos + 4)?;
+        *pos += 4;
+        Some(u32::from_le_bytes([sl[0], sl[1], sl[2], sl[3]]))
+    };
+    let take_f64 = |pos: &mut usize| -> Option<f64> {
+        let sl = buf.get(*pos..*pos + 8)?;
+        *pos += 8;
+        Some(f64::from_le_bytes([sl[0], sl[1], sl[2], sl[3], sl[4], sl[5], sl[6], sl[7]]))
+    };
+    let Some(count) = take_u32(&mut pos) else { return Vec::new() };
+    let mut entries = Vec::new();
+    for _ in 0..count.min(32) {
+        let Some(nlen) = take_u32(&mut pos) else { break };
+        let Some(nbytes) = buf.get(pos..pos + nlen as usize) else { break };
+        pos += nlen as usize;
+        let Ok(name) = std::str::from_utf8(nbytes) else { break };
+        let (Some(w), Some(h), Some(hx), Some(hy)) = (
+            take_f64(&mut pos),
+            take_f64(&mut pos),
+            take_f64(&mut pos),
+            take_f64(&mut pos),
+        ) else {
+            break;
+        };
+        let (Some(fc), Some(fd), Some(nreps)) = (
+            take_u32(&mut pos),
+            take_f64(&mut pos),
+            take_u32(&mut pos),
+        ) else {
+            break;
+        };
+        let mut reps = Vec::new();
+        for _ in 0..nreps.min(16) {
+            let (Some(rw), Some(rh), Some(plen)) = (
+                take_u32(&mut pos),
+                take_u32(&mut pos),
+                take_u32(&mut pos),
+            ) else {
+                break;
+            };
+            let Some(pbytes) = buf.get(pos..pos + plen as usize) else { break };
+            pos += plen as usize;
+            reps.push((rw as usize, rh as usize, pbytes.to_vec()));
+        }
+        let images = make_cfarray_from_rgba(&reps);
+        if !images.is_null() {
+            entries.push(SavedCursorEntry {
+                name: name.to_string(),
+                size: CGSize { width: w, height: h },
+                hotspot: CGPoint { x: hx, y: hy },
+                frame_count: fc as usize,
+                frame_duration: fd,
+                images,
+                reps_rgba: reps,
+            });
+        }
+    }
+    entries
+}
+
+/// Replaces macOS system cursor tables with `#dot` via WindowServer without calling
+/// `CGDisplayHideCursor`, preserving native `NotificationCenter` (`✕`) and UI hover tracking.
+pub struct HardwareDotCursor {
+    backups: Vec<SavedCursorEntry>,
+    dot_images: CFTypeRef,
+    active: bool,
+}
+
+impl HardwareDotCursor {
+    pub fn new() -> Self {
+        Self {
+            backups: Vec::new(),
+            dot_images: std::ptr::null(),
+            active: false,
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    unsafe fn ensure_backups(&mut self, api: &CgsCursorApi, cid: u32) -> bool {
+        if !self.backups.is_empty() {
+            return true;
+        }
+        let mut live_arrow_is_dot = false;
+        let mut entries = Vec::new();
+        for &name in &CORE_CURSOR_NAMES {
+            let Ok(cstr) = CString::new(name) else { continue };
+            let mut sz = CGSize::default();
+            let mut hs = CGPoint::default();
+            let mut fc = 0usize;
+            let mut fd = 0.0f64;
+            let mut arr: CFTypeRef = std::ptr::null();
+            if (api.copy)(cid, cstr.as_ptr(), &mut sz, &mut hs, &mut fc, &mut fd, &mut arr) == 0 && !arr.is_null() {
+                if looks_like_our_dot(name, sz, hs) {
+                    live_arrow_is_dot = true;
+                }
+                let n = CFArrayGetCount(arr).clamp(0, 16);
+                let mut reps_rgba = Vec::new();
+                for i in 0..n {
+                    let im = CFArrayGetValueAtIndex(arr, i);
+                    if let Some(rep) = rgba_from_cgimage(im) {
+                        reps_rgba.push(rep);
+                    }
+                }
+                entries.push(SavedCursorEntry {
+                    name: name.to_string(),
+                    size: sz,
+                    hotspot: hs,
+                    frame_count: fc.max(1),
+                    frame_duration: fd,
+                    images: arr,
+                    reps_rgba,
+                });
+            }
+        }
+        if live_arrow_is_dot {
+            let disk = load_backup_disk();
+            if !disk.is_empty() {
+                self.backups = disk;
+                return true;
+            }
+        } else if !entries.is_empty() {
+            save_backup_disk(&entries);
+        }
+        self.backups = entries;
+        !self.backups.is_empty()
+    }
+
+    pub fn apply(&mut self) -> bool {
+        if self.active {
+            return true;
+        }
+        unsafe {
+            let Some(api) = cgs_cursor_api() else { return false };
+            let cid = CGSMainConnectionID();
+            if !self.ensure_backups(api, cid) {
+                return false;
+            }
+            if self.dot_images.is_null() {
+                let reps = [
+                    (24usize, 24usize, render_dot_rgba(24)),
+                    (48usize, 48usize, render_dot_rgba(48)),
+                    (120usize, 120usize, render_dot_rgba(120)),
+                ];
+                self.dot_images = make_cfarray_from_rgba(&reps);
+            }
+            if self.dot_images.is_null() {
+                return false;
+            }
+
+            let mut scale = 1.0f32;
+            if let Some(f) = api.get_scale {
+                let _ = f(cid, &mut scale);
+            }
+            let scaled_pt = (24.0 / scale.clamp(1.0, 4.0) as f64).clamp(8.0, 24.0);
+            let scaled_sz = CGSize { width: scaled_pt, height: scaled_pt };
+            let scaled_hs = CGPoint { x: scaled_pt * 0.5, y: scaled_pt * 0.5 };
+            let base_sz = CGSize { width: 24.0, height: 24.0 };
+            let base_hs = CGPoint { x: 12.0, y: 12.0 };
+
+            let mut seed = 0i32;
+            let mut ok_primary = false;
+            for &name in &CORE_CURSOR_NAMES {
+                let Ok(cstr) = CString::new(name) else { continue };
+                let (sz, hs) = if name.ends_with('S') { (scaled_sz, scaled_hs) } else { (base_sz, base_hs) };
+                let err = (api.reg)(cid, cstr.as_ptr(), true, true, sz, hs, 1, 0.0, self.dot_images, &mut seed);
+                if name == "com.apple.coregraphics.ArrowS" && err == 0 {
+                    ok_primary = true;
+                }
+            }
+            if !ok_primary {
+                return false;
+            }
+            // Replace standard interactive CoreCursor slots (pointing hand, link, resize, text, etc.)
+            // leaving com.apple.coregraphics.Empty (ID 8) and busy spinner (ID 4) intact.
+            for id in 2..=43 {
+                if id == 4 {
+                    continue;
+                }
+                let nm = format!("com.apple.cursor.{id}");
+                if let Ok(cstr) = CString::new(nm) {
+                    let _ = (api.reg)(cid, cstr.as_ptr(), true, true, scaled_sz, scaled_hs, 1, 0.0, self.dot_images, &mut seed);
+                }
+            }
+            self.active = true;
+            true
+        }
+    }
+
+    pub fn restore_stale_if_needed(&mut self) {
+        unsafe {
+            let Some(api) = cgs_cursor_api() else { return };
+            let cid = CGSMainConnectionID();
+            let mut sz = CGSize::default();
+            let mut hs = CGPoint::default();
+            let mut fc = 0usize;
+            let mut fd = 0.0f64;
+            let mut arr: CFTypeRef = std::ptr::null();
+            let Ok(cstr) = CString::new("com.apple.coregraphics.ArrowS") else { return };
+            if (api.copy)(cid, cstr.as_ptr(), &mut sz, &mut hs, &mut fc, &mut fd, &mut arr) == 0 {
+                if !arr.is_null() {
+                    CFRelease(arr);
+                }
+                if looks_like_our_dot("com.apple.coregraphics.ArrowS", sz, hs) {
+                    let disk = load_backup_disk();
+                    if !disk.is_empty() {
+                        self.backups = disk;
+                        self.active = true;
+                        self.restore();
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn restore(&mut self) {
+        if !self.active {
+            return;
+        }
+        unsafe {
+            let Some(api) = cgs_cursor_api() else {
+                self.active = false;
+                return;
+            };
+            let cid = CGSMainConnectionID();
+            if let Some(unreg) = api.unreg {
+                let _ = unreg(cid);
+            }
+            if let Some(core_set) = api.core_set {
+                for id in 0..44 {
+                    let _ = core_set(cid, id);
+                }
+            }
+            let mut seed = 0i32;
+            for b in &self.backups {
+                if let Ok(cstr) = CString::new(b.name.as_str()) {
+                    let _ = (api.reg)(
+                        cid,
+                        cstr.as_ptr(),
+                        true,
+                        true,
+                        b.size,
+                        b.hotspot,
+                        b.frame_count,
+                        b.frame_duration,
+                        b.images,
+                        &mut seed,
+                    );
+                }
+            }
+            self.active = false;
+        }
+    }
+}
+
+impl Drop for HardwareDotCursor {
+    fn drop(&mut self) {
+        self.restore();
+        if !self.dot_images.is_null() {
+            unsafe { CFRelease(self.dot_images) };
+            self.dot_images = std::ptr::null();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hardware_dot_renders_and_detects_dot_geometry() {
+        let px = render_dot_rgba(24);
+        assert_eq!(px.len(), 24 * 24 * 4);
+        let center_a = px[(12 * 24 + 12) * 4 + 3];
+        let corner_a = px[3];
+        assert!(center_a > 240);
+        assert_eq!(corner_a, 0);
+
+        assert!(looks_like_our_dot(
+            "com.apple.coregraphics.ArrowS",
+            CGSize { width: 15.55, height: 15.55 },
+            CGPoint { x: 7.77, y: 7.77 }
+        ));
+        assert!(!looks_like_our_dot(
+            "com.apple.coregraphics.ArrowS",
+            CGSize { width: 28.0, height: 40.0 },
+            CGPoint { x: 5.0, y: 5.0 }
+        ));
+    }
 }

@@ -161,6 +161,7 @@ pub struct StudioWindow {
     play_input_ms: f64,
     empty_cursor: Id,
     cocoa_cursor_hidden: bool,
+    draw_play_dot: bool,
     play_ripple: Option<(f32, f32, f32, f32)>,
     play_prev_pos: Option<(f32, f32)>,
     play_state: PetState,
@@ -422,7 +423,11 @@ unsafe fn arena_local_pt(view: Id, ev: Id) -> (f32, f32) {
 extern "C" fn play_reset_cursor_rects(this: Id, _sel: *mut c_void) {
     unsafe {
         if let Some(st) = studio_instance() {
-            if st.tab == StudioTab::Play && st.meow_card.open_modal == 0 && !st.empty_cursor.is_null() {
+            if st.tab == StudioTab::Play
+                && st.cocoa_cursor_hidden
+                && st.meow_card.open_modal == 0
+                && !st.empty_cursor.is_null()
+            {
                 let bounds: CGRect = msg0(this, c"bounds");
                 let _: () = msg2(this, c"addCursorRect:cursor:", bounds, st.empty_cursor);
             }
@@ -1577,6 +1582,7 @@ impl StudioWindow {
                 play_input_ms: 0.0,
                 empty_cursor,
                 cocoa_cursor_hidden: false,
+                draw_play_dot: false,
                 play_ripple: None,
                 play_prev_pos: None,
                 play_state: PetState::Idle,
@@ -1682,9 +1688,10 @@ impl StudioWindow {
             && self.meow_card.open_modal == 0
     }
 
-    pub fn set_play_cursor_hidden(&mut self, hide: bool) {
+    pub fn set_play_cursor_hidden(&mut self, hide_arrow: bool, draw_soft_dot: bool) {
+        self.draw_play_dot = draw_soft_dot;
         unsafe {
-            if hide {
+            if hide_arrow {
                 if !self.cocoa_cursor_hidden {
                     self.cocoa_cursor_hidden = true;
                     let _: () = msg1(self.window, c"invalidateCursorRectsForView:", self.play_container);
@@ -2629,7 +2636,7 @@ impl StudioWindow {
                 let yu = self.play_yarn.pack_uniforms(vw, vh, 0.0, 0.0);
                 let pressed_now = self.play_btn_pressed
                     || (self.play_inside && unsafe { crate::macos::objc::CGEventSourceButtonState(0, 0) != 0 });
-                let dot = if self.wants_play_dot() {
+                let dot = if self.draw_play_dot && self.wants_play_dot() {
                     Some(GpuDotUniforms {
                         geom: [self.play_dot.0, self.play_dot.1, 4.4, 2.5],
                         opts: [1.0, if pressed_now { 0.84 } else { 1.0 }, 0.18, 0.0],
