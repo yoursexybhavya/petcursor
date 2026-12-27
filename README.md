@@ -6,7 +6,7 @@
 
 [![Website](https://img.shields.io/badge/Website-petcursor.vercel.app-e9b53a?style=for-the-badge&logo=vercel&logoColor=000)](https://petcursor.vercel.app/)
 [![Playground](https://img.shields.io/badge/Try_Online-Web_Playground-050505?style=for-the-badge)](https://petcursor.vercel.app/playground.html)
-[![Download v2.0.0](https://img.shields.io/badge/Download-v2.0.0-2ea44f?style=for-the-badge)](https://github.com/yoursexybhavya/petcursor/releases/latest)
+[![Download v2.1.0](https://img.shields.io/badge/Download-v2.1.0-2ea44f?style=for-the-badge)](https://github.com/yoursexybhavya/petcursor/releases/latest)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=050505)](https://buymeacoffee.com/yoursexybhavya)
 
 [**Download from Website**](https://petcursor.vercel.app/) · [**Try in Browser**](https://petcursor.vercel.app/playground.html) · [**Buy Me a Coffee**](https://buymeacoffee.com/yoursexybhavya) · [**Watch HD Demo Video & Releases**](https://github.com/yoursexybhavya/petcursor/releases/latest)
@@ -41,8 +41,8 @@ Get the app for your computer directly from **[petcursor.vercel.app](https://pet
 
 ## What Your Pet Can Do
 
-- **37 Free Animals Across 5 Categories:** Switch anytime between **11 Cats**, **7 Dogs**, **3 Spiders**, **3 Small pets**, and **13 Wild animals** — all free in the `Choose your animal` drawer.
-- **Custom Colors & Soft 3D Shading:** Pick preset coats, custom rainbow Coat & Eye ring hue/tone sliders, and toggle `Shading: Soft light and shadow` on macOS Metal, Windows, and Linux.
+- **37 Free Animals Across 5 Categories:** Switch anytime from the top-right circular avatar picker between **11 Cats**, **7 Dogs**, **3 Spiders**, **3 Small pets**, and **13 Wild animals** — all free.
+- **Custom Colors & Smooth Volumetric Shading:** Pick preset coats, custom rainbow Coat & Eye ring hue/tone sliders, rendered with smooth seamless 3D volumetric shading across macOS Metal, Windows, and Linux.
 - **Follows Your Cursor Everywhere:** Walks, runs, and dashes behind your pointer over browsers, study PDFs, documents, and any app on your screen.
 - **Reacts to Clicks, Scrolling & Volume Keys:** Swats left, right, and middle clicks, rolls proportionally when you scroll, and vocalizes with comic speech bubbles (`MEOW!`, `ROAR!`, `AWOO!`, `RIBBIT!`) when you press hardware Volume keys.
 - **Carries Dragged Files:** Pick up a file on your desktop (or drag `meow.txt` inside the app) and your pet reaches out and carries it with both front paws.
@@ -109,12 +109,12 @@ Use the built-in Studio window (or the menu bar / system tray icon) to switch pe
 
 ## Meet All 37 Animals (All Free)
 
-Pick your favorite companion anytime from **5 categories** inside the `Choose your animal` drawer — **Cats** (`11`), **Dogs** (`7`), **Spiders** (`3`), **Small pets** (`3`), and **Wild** (`13`) — and customize coats, eye rings, and soft 3D shading live.
+Pick your favorite companion anytime from **5 categories** inside the top-right circular picker — **Cats** (`11`), **Dogs** (`7`), **Spiders** (`3`), **Small pets** (`3`), and **Wild** (`13`) — and customize coat and eye ring colors live.
 
 <div align="center">
-<img src="docs/media/pets-roster.png" alt="All 37 Pet cursor 2.0 animals across Cats, Dogs, Spiders, Small pets, and Wild" width="820">
+<img src="docs/media/pets-roster.png" alt="All 37 Pet cursor 2.1.0 animals across Cats, Dogs, Spiders, Small pets, and Wild" width="820">
 <br><br>
-<img src="docs/media/actions-roster.png" alt="Custom colors, speech bubbles, flat vs volumetric shading, and bones view" width="820">
+<img src="docs/media/actions-roster.png" alt="Custom colors, speech bubbles, volumetric shading, and bones view" width="820">
 </div>
 
 ---

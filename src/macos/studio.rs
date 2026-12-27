@@ -2687,7 +2687,7 @@ impl StudioWindow {
                 let card_bg = if selected { [0.995, 0.988, 0.955, 1.0] } else { [0.992, 0.992, 0.986, 1.0] };
                 let card_bd = if selected { [0.914, 0.710, 0.227, 1.0] } else { [0.86, 0.86, 0.84, 1.0] };
                 style_view(self.drawer_card_views[slot], card_bg, 14.0, if selected { 2.0 } else { 1.0 }, card_bd);
-                paint_amber_pill(self.drawer_card_badges[slot], sp.label(), 9.5, true, selected, 9.0);
+                paint_amber_pill(self.drawer_card_badges[slot], sp.short_label(), 9.5, true, selected, 9.0);
                 if let Some(&img) = self.species_imgs.get(sp as usize) {
                     if !img.is_null() {
                         let _: () = msg1(self.drawer_card_imgs[slot], c"setImage:", img);
@@ -3074,7 +3074,7 @@ impl StudioWindow {
                 let custom_h = 112.0
                     + if self.coat_custom_open { 48.0 } else { 0.0 }
                     + if self.eye_custom_open { 48.0 } else { 0.0 };
-                let dh = (h - 90.0).min(540.0 + if self.coat_custom_open || self.eye_custom_open { 40.0 } else { 0.0 }).max(390.0);
+                let dh = (h - 86.0).min(558.0).max(390.0);
                 let dx = (w - dw - 16.0).max(16.0);
                 let _: () = msg1(self.drawer_view, c"setFrame:", CGRect::new(dx, 68.0, dw, dh));
                 let _: () = msg1(self.drawer_title_lbl, c"setFrame:", CGRect::new(14.0, 14.0, dw - 54.0, 22.0));

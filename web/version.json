@@ -1,8 +1,8 @@
 {
-  "version": "2.0.0",
+  "version": "2.1.0",
   "mac_url": "https://petcursor.vercel.app/downloads/Pet-cursor-mac.dmg",
   "windows_url": "https://petcursor.vercel.app/downloads/Pet-cursor-windows-x64.zip",
   "linux_url": "https://petcursor.vercel.app/downloads/Pet-cursor-linux-x64.tar.gz",
   "release_url": "https://github.com/yoursexybhavya/petcursor/releases/latest",
-  "notes": "Pet cursor 2.0: All 37 animals free across 5 categories (Cats, Dogs, Spiders, Small pets, Wild), custom coat & eye color pickers, soft 3D shading, 79 real wildlife & foley sounds with global Volume keys triggers, and online-only automatic in-app updates."
+  "notes": "Pet cursor 2.1.0: Web-Playground floating picker & full-row dock across macOS/Windows/Linux, seamless volumetric 3D shading across all 37 animals, biomechanically accurate Frog leaps & tapered Spider legs, live coat/eye state sync, and foreground ghost-pet suppression."
 }

@@ -231,6 +231,18 @@ fn run_render_sheet(out_dir: &str) {
         blit_bgra_over_tile(&mut s_v2, tw * 6, (i % 6) * tw, (i / 6) * th, tw, th, &bgra, bg);
     }
     write_ppm(&std::path::Path::new(out_dir).join("pets_v2_actions.ppm"), tw * 6, th * 4, &s_v2);
+
+    // Sheet 6: Multi-frame Frog Hop sequence (5x1) verifying squat -> kick extension -> flight -> landing
+    let mut s_frog = vec![0xEAu8; (tw * 5) * th * 3];
+    let frog_app = PetAppearance::from_species(SpeciesId::Frog);
+    for (i, &ph) in [0.05f32, 0.25, 0.45, 0.65, 0.85].iter().enumerate() {
+        let mut pose = eval_clip(frog_app.animal(), ClipId::Walk, ph, -0.78);
+        pose.root.yaw += -0.78;
+        pack_appearance_frame_opts(&mut frame, frog_app, &pose, scale, vp_w, vp_h, anchor_x, vp_h * 0.74, None, false);
+        let bgra = metal.render_pet_offscreen_bgra(&frame, tw, th);
+        blit_bgra_over_tile(&mut s_frog, tw * 5, i * tw, 0, tw, th, &bgra, bg);
+    }
+    write_ppm(&std::path::Path::new(out_dir).join("frog_hop.ppm"), tw * 5, th, &s_frog);
     println!("Rendered verification sheets to {}", out_dir);
 }
 
