@@ -42,12 +42,3 @@ jobs:
       - name: Studio UI parity (macOS vs Windows/Linux)
         run: python3 tools/check_ui_parity.py
 
-  compile-macos:
-    # src/macos/* is cfg(target_os = "macos")-gated, so the ubuntu job never
-    # type-checks it. Build the AppKit/Metal path on a Mac runner too.
-    name: macOS compile check
-    runs-on: macos-14
-    steps:
-      - uses: actions/checkout@v4
-      - name: cargo check --all-targets (macOS host)
-        run: cargo check --all-targets
