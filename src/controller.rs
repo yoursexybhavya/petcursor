@@ -190,8 +190,8 @@ impl MediaRetreatTracker {
 
         if now_ms >= self.wake_grace_until_ms {
             let idle_ms = (now_ms - self.last_input_ms).max(0.0);
-            let hidden_ready = self.cursor_hidden_since_ms.is_some_and(|t| now_ms - t >= 300.0) && idle_ms >= 350.0;
-            let media_ready = self.media_idle_since_ms.is_some() && idle_ms >= 3000.0;
+            let hidden_ready = self.cursor_hidden_since_ms.is_some_and(|t| now_ms - t >= 250.0) && idle_ms >= 250.0;
+            let media_ready = self.media_idle_since_ms.is_some_and(|t| now_ms - t >= 1400.0) && idle_ms >= 1400.0;
             if hidden_ready || media_ready {
                 self.active = true;
                 self.anchor = (ptr_x, ptr_y);
@@ -201,9 +201,31 @@ impl MediaRetreatTracker {
     }
 }
 
+pub fn is_browser(lower: &str) -> bool {
+    const BROWSERS: &[&str] = &[
+        "chrome",
+        "brave",
+        "safari",
+        "firefox",
+        "edge",
+        "arc",
+        "opera",
+        "vivaldi",
+        "orion",
+        "zen",
+        "comet",
+        "chromium",
+        "librewolf",
+        "waterfox",
+        "browser",
+    ];
+    BROWSERS.iter().any(|k| lower.contains(k))
+}
+
 pub fn title_indicates_video(lower: &str) -> bool {
     const KEYS: &[&str] = &[
         "youtube",
+        "youtu.be",
         "netflix",
         "prime video",
         "hotstar",
@@ -225,12 +247,26 @@ pub fn title_indicates_video(lower: &str) -> bool {
         "smplayer",
         "kodi",
         "plex",
+        "jellyfin",
+        "emby",
         "stremio",
         "media player",
         "movies & tv",
         "films & tv",
         "vimeo",
         "bilibili",
+        "dailymotion",
+        "jiocinema",
+        "sonyliv",
+        "zee5",
+        "kick.com",
+        "rumble",
+        ".mp4",
+        ".mkv",
+        ".mov",
+        ".webm",
+        ".avi",
+        ".m4v",
         "video wake lock",
         "media playback",
         "playing movie",

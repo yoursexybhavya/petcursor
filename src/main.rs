@@ -680,6 +680,15 @@ mod tests {
         assert!(crate::controller::title_indicates_video("Rick Astley - YouTube - Google Chrome".to_ascii_lowercase().as_str()));
         assert!(!crate::controller::title_indicates_video("main.rs - Visual Studio Code"));
         assert!(crate::controller::app_is_excluded_fullscreen("antigravity"));
+        assert!(crate::controller::is_browser("com.brave.browser brave browser"));
+
+        // Windowed/inline YouTube & IINA media_idle retreats cleanly after 1400ms (before SLEEP_AFTER=2200ms)
+        let mut tr2 = crate::controller::MediaRetreatTracker::new();
+        assert!(!tr2.update(300.0, 300.0, false, true, false, true, 0.0));
+        assert!(!tr2.update(300.0, 300.0, false, true, false, true, 1200.0));
+        assert!(tr2.update(300.0, 300.0, false, true, false, true, 1500.0));
+        // Real mouse move immediately restores pet from offscreen
+        assert!(!tr2.update(312.0, 300.0, false, true, false, true, 1600.0));
     }
 
     #[test]

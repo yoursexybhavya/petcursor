@@ -135,6 +135,7 @@ extern "C" {
     pub fn CGWindowListCopyWindowInfo(option: u32, relative_to_window: u32) -> CFTypeRef;
     pub static kCGWindowOwnerPID: CFStringRef;
     pub static kCGWindowOwnerName: CFStringRef;
+    pub static kCGWindowName: CFStringRef;
     pub static kCGWindowNumber: CFStringRef;
     pub static kCGWindowLayer: CFStringRef;
     pub static kCGWindowBounds: CFStringRef;
@@ -243,8 +244,55 @@ pub unsafe fn sls_cursor_is_visible() -> bool {
     f.map_or(true, |func| func(CGSMainConnectionID()) != 0)
 }
 
-/// Returns `true` when `[NSCursor currentSystemCursor]` is empty or has all-zero alpha (e.g. CSS `cursor: none`).
+/// Returns `true` when the live SkyLight global cursor or `[NSCursor currentSystemCursor]`
+/// is blank / all-zero alpha (e.g. CSS `cursor: none` on YouTube or a media player hiding the pointer).
 pub unsafe fn is_system_cursor_blank() -> bool {
+    type SzFn = unsafe extern "C" fn(u32, *mut i32) -> i32;
+    type DataFn = unsafe extern "C" fn(
+        u32,
+        *mut u8,
+        *mut i32,
+        *mut i32,
+        *mut CGRect,
+        *mut CGPoint,
+        *mut i32,
+        *mut i32,
+        *mut i32,
+        *mut u8,
+    ) -> i32;
+    static SLS_SZ: std::sync::OnceLock<Option<SzFn>> = std::sync::OnceLock::new();
+    static SLS_DT: std::sync::OnceLock<Option<DataFn>> = std::sync::OnceLock::new();
+
+    let sz_fn = SLS_SZ.get_or_init(|| {
+        let p = dlsym((-2isize) as *mut c_void, c"SLSGetGlobalCursorDataSize".as_ptr());
+        (!p.is_null()).then(|| std::mem::transmute::<*mut c_void, SzFn>(p))
+    });
+    let dt_fn = SLS_DT.get_or_init(|| {
+        let p = dlsym((-2isize) as *mut c_void, c"SLSGetGlobalCursorData".as_ptr());
+        (!p.is_null()).then(|| std::mem::transmute::<*mut c_void, DataFn>(p))
+    });
+    if let (Some(get_sz), Some(get_dt)) = (*sz_fn, *dt_fn) {
+        let cid = CGSMainConnectionID();
+        let mut need = 0i32;
+        if get_sz(cid, &mut need) == 0 && need >= 4 && need <= 65536 {
+            let mut buf = vec![0u8; need.max(256) as usize];
+            let mut sz_out = buf.len() as i32;
+            let mut rb = 0i32;
+            let mut rect = CGRect::default();
+            let mut hs = CGPoint::default();
+            let mut comp = 0i32;
+            let mut depth = 0i32;
+            let mut bps = 0i32;
+            let mut color = 0u8;
+            if get_dt(cid, buf.as_mut_ptr(), &mut sz_out, &mut rb, &mut rect, &mut hs, &mut comp, &mut depth, &mut bps, &mut color) == 0
+                && sz_out >= 4
+            {
+                let len = (sz_out as usize).min(buf.len());
+                return !buf[..len].chunks_exact(4).any(|px| px[3] > 6 || px[0] > 6);
+            }
+        }
+    }
+
     let cur: Id = msg0(cls(c"NSCursor"), c"currentSystemCursor");
     if cur.is_null() {
         return false;

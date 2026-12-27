@@ -932,16 +932,16 @@ impl DisplayConn {
             .any(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]) >> 24 > 6)
     }
 
-    pub fn active_window_fullscreen_and_title(&mut self, studio_win: Xid) -> (bool, String) {
+    pub fn active_window_class_and_title(&mut self, studio_win: Xid) -> (bool, String, String) {
         let Ok((_, fmt, data)) = self.get_property(self.root, self.net_active_window, 1) else {
-            return (false, String::new());
+            return (false, String::new(), String::new());
         };
         if fmt != 32 || data.len() < 4 {
-            return (false, String::new());
+            return (false, String::new(), String::new());
         }
         let active = get_u32(&data, 0);
         if active == 0 || active == studio_win {
-            return (false, String::new());
+            return (false, String::new(), String::new());
         }
         let mut is_fs = false;
         if let Ok((_, sfmt, sdata)) = self.get_property(active, self.net_wm_state, 16) {
@@ -968,7 +968,17 @@ impl DisplayConn {
             .or_else(|| self.get_property(active, 39, 128).ok())
             .map(|(_, _, d)| String::from_utf8_lossy(&d).to_ascii_lowercase())
             .unwrap_or_default();
-        (is_fs, title)
+        // XA_WM_CLASS = 67 (predefined atom)
+        let wm_class = self
+            .get_property(active, 67, 64)
+            .ok()
+            .map(|(_, _, d)| {
+                String::from_utf8_lossy(&d)
+                    .replace('\0', " ")
+                    .to_ascii_lowercase()
+            })
+            .unwrap_or_default();
+        (is_fs, wm_class, title)
     }
 
     pub fn destroy_window(&mut self, win: Xid) {

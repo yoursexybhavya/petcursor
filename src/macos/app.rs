@@ -1,8 +1,8 @@
 use crate::audio::AudioEngine;
 use crate::clips::ClipId;
 use crate::controller::{
-    app_is_excluded_fullscreen, is_dedicated_video_player, MediaRetreatTracker, PetController,
-    PetState, SwatSide,
+    app_is_excluded_fullscreen, is_browser, is_dedicated_video_player, title_indicates_video,
+    MediaRetreatTracker, PetController, PetState, SwatSide,
 };
 use crate::macos::metal::{
     pet_tight_rect, yarn_tight_rect, GpuDotUniforms, MetalContext, MetalSurface,
@@ -23,9 +23,9 @@ use crate::macos::objc::{
     CGPoint, CGPreflightListenEventAccess, CGRect, CGRectMakeWithDictionaryRepresentation,
     CGRequestListenEventAccess, CGSMainConnectionID, CGSSetConnectionProperty,
     CGWindowLevelForKey, CGWindowListCopyWindowInfo, Class, GlobalBlock, GlobalMonitorBlock,
-    HardwareDotCursor, IOPMCopyAssertionsByProcess, Id, Sel, kCFBooleanTrue, kCFRunLoopCommonModes,
-    kCGWindowAlpha, kCGWindowBounds, kCGWindowLayer, kCGWindowOwnerName, kCGWindowOwnerPID,
-    _NSConcreteGlobalBlock, NIL, NO, YES,
+    HardwareDotCursor, IOPMCopyAssertionsByProcess, Id, Sel, sls_cursor_is_visible, kCFBooleanTrue,
+    kCFRunLoopCommonModes, kCGWindowAlpha, kCGWindowBounds, kCGWindowLayer, kCGWindowName,
+    kCGWindowOwnerName, kCGWindowOwnerPID, _NSConcreteGlobalBlock, NIL, NO, YES,
 };
 use crate::macos::studio::{StudioCommand, StudioTab, StudioWindow};
 use crate::math::SIN_E;
@@ -265,6 +265,10 @@ impl CursorGuard {
 
     fn hw_active(&self) -> bool {
         self.hw.is_active()
+    }
+
+    fn is_display_hidden(&self) -> bool {
+        self.hidden || self.hide_count > 0
     }
 
     unsafe fn current_front_pid() -> i32 {
@@ -631,7 +635,7 @@ impl AppState {
             let ws: Id = msg0(cls(c"NSWorkspace"), c"sharedWorkspace");
             let app: Id = if !ws.is_null() { msg0(ws, c"frontmostApplication") } else { NIL };
             let front_pid: i32 = if !app.is_null() { msg0(app, c"processIdentifier") } else { 0 };
-            if front_pid == std::process::id() as i32 {
+            if front_pid == std::process::id() as i32 || front_pid <= 0 {
                 return false;
             }
             let mut front_names = String::new();
@@ -646,56 +650,72 @@ impl AppState {
                     front_names.push_str(&s.to_ascii_lowercase());
                 }
             }
-            let is_excluded = app_is_excluded_fullscreen(&front_names);
-            if is_excluded || !is_dedicated_video_player(&front_names) {
+            if app_is_excluded_fullscreen(&front_names) {
+                return false;
+            }
+            let dedicated = is_dedicated_video_player(&front_names);
+            let browser = !dedicated && is_browser(&front_names);
+            if !dedicated && !browser {
                 return false;
             }
 
             let mut front_fullscreen = false;
-            if front_pid > 0 {
-                let arr = CGWindowListCopyWindowInfo(1 | 16, 0);
-                if !arr.is_null() {
-                    let count = CFArrayGetCount(arr);
-                    for i in 0..count {
-                        let dict = CFArrayGetValueAtIndex(arr, i);
-                        if dict.is_null() {
-                            continue;
-                        }
-                        let pid_ref = CFDictionaryGetValue(dict, kCGWindowOwnerPID);
-                        let mut pid = 0i64;
-                        if pid_ref.is_null()
-                            || CFNumberGetValue(pid_ref, 4, &mut pid as *mut i64 as *mut c_void) == 0
-                            || pid as i32 != front_pid
-                        {
-                            continue;
-                        }
-                        let layer_ref = CFDictionaryGetValue(dict, kCGWindowLayer);
-                        let mut layer = 0i64;
-                        if !layer_ref.is_null()
-                            && CFNumberGetValue(layer_ref, 4, &mut layer as *mut i64 as *mut c_void) != 0
-                            && layer != 0
-                        {
-                            continue;
-                        }
-                        let b_ref = CFDictionaryGetValue(dict, kCGWindowBounds);
-                        let mut r = CGRect::default();
-                        if !b_ref.is_null()
-                            && CGRectMakeWithDictionaryRepresentation(b_ref, &mut r) != 0
-                            && r.size.width >= sw as f64 - 4.0
-                            && r.size.height >= sh as f64 - 44.0
-                        {
-                            front_fullscreen = true;
-                            break;
+            let mut front_title = String::new();
+            let arr = CGWindowListCopyWindowInfo(1 | 16, 0);
+            if !arr.is_null() {
+                let count = CFArrayGetCount(arr);
+                for i in 0..count {
+                    let dict = CFArrayGetValueAtIndex(arr, i);
+                    if dict.is_null() {
+                        continue;
+                    }
+                    let pid_ref = CFDictionaryGetValue(dict, kCGWindowOwnerPID);
+                    let mut pid = 0i64;
+                    if pid_ref.is_null()
+                        || CFNumberGetValue(pid_ref, 4, &mut pid as *mut i64 as *mut c_void) == 0
+                        || pid as i32 != front_pid
+                    {
+                        continue;
+                    }
+                    let layer_ref = CFDictionaryGetValue(dict, kCGWindowLayer);
+                    let mut layer = 0i64;
+                    if !layer_ref.is_null()
+                        && CFNumberGetValue(layer_ref, 4, &mut layer as *mut i64 as *mut c_void) != 0
+                        && layer != 0
+                    {
+                        continue;
+                    }
+                    let b_ref = CFDictionaryGetValue(dict, kCGWindowBounds);
+                    let mut r = CGRect::default();
+                    if b_ref.is_null() || CGRectMakeWithDictionaryRepresentation(b_ref, &mut r) == 0 {
+                        continue;
+                    }
+                    if r.size.width < 120.0 || r.size.height < 90.0 {
+                        continue;
+                    }
+                    if front_title.is_empty() {
+                        let nm_ref = CFDictionaryGetValue(dict, kCGWindowName);
+                        if let Some(t) = cfstring_to_string(nm_ref) {
+                            front_title = t.to_ascii_lowercase();
                         }
                     }
-                    CFRelease(arr);
+                    if r.size.width >= sw as f64 - 4.0 && r.size.height >= sh as f64 - 44.0 {
+                        front_fullscreen = true;
+                        break;
+                    }
                 }
+                CFRelease(arr);
             }
-            if !front_fullscreen {
+
+            if app_is_excluded_fullscreen(&front_title) {
                 return false;
             }
 
-            let mut has_media_assertion = false;
+            let title_video = title_indicates_video(&front_title);
+            let mut has_video_disp_lock = false;
+            let mut has_front_sleep_lock = false;
+            let is_safari = front_names.contains("safari");
+
             let mut pwr_dict: *const c_void = std::ptr::null();
             if IOPMCopyAssertionsByProcess(&mut pwr_dict) == 0 && !pwr_dict.is_null() {
                 let k_true_type = cf_str("AssertionTrueType");
@@ -706,10 +726,20 @@ impl AppState {
                 let mut keys: Vec<*const c_void> = vec![std::ptr::null(); n];
                 let mut vals: Vec<*const c_void> = vec![std::ptr::null(); n];
                 CFDictionaryGetKeysAndValues(pwr_dict, keys.as_mut_ptr(), vals.as_mut_ptr());
-                'outer: for idx in 0..n {
+                for idx in 0..n {
                     let mut apid = 0i32;
                     if !keys[idx].is_null() {
                         let _ = CFNumberGetValue(keys[idx], 3, &mut apid as *mut i32 as *mut c_void);
+                    }
+                    let mut proc_nm = String::new();
+                    if is_safari && apid > 0 && apid != front_pid {
+                        let mut buf = [0u8; 40];
+                        let nl = proc_name(apid, buf.as_mut_ptr() as *mut c_void, buf.len() as u32);
+                        if nl > 0 {
+                            proc_nm = std::str::from_utf8(&buf[..(nl as usize).min(buf.len())])
+                                .unwrap_or("")
+                                .to_ascii_lowercase();
+                        }
                     }
                     let arr = vals[idx];
                     if arr.is_null() {
@@ -724,9 +754,6 @@ impl AppState {
                         let ty = cfstring_to_string(CFDictionaryGetValue(item, k_true_type))
                             .or_else(|| cfstring_to_string(CFDictionaryGetValue(item, k_type)))
                             .unwrap_or_default();
-                        if ty != "PreventUserIdleDisplaySleep" && ty != "NoDisplaySleepAssertion" {
-                            continue;
-                        }
                         let aname = cfstring_to_string(CFDictionaryGetValue(item, k_name))
                             .unwrap_or_default()
                             .to_ascii_lowercase();
@@ -738,9 +765,26 @@ impl AppState {
                         if !bref.is_null() {
                             let _ = CFNumberGetValue(bref, 3, &mut behalf as *mut i32 as *mut c_void);
                         }
-                        if apid == front_pid || behalf == front_pid {
-                            has_media_assertion = true;
-                            break 'outer;
+                        let belongs_to_front = apid == front_pid
+                            || behalf == front_pid
+                            || (is_safari && proc_nm.contains("webkit"));
+                        if !belongs_to_front {
+                            continue;
+                        }
+                        let is_disp = ty == "PreventUserIdleDisplaySleep" || ty == "NoDisplaySleepAssertion";
+                        let is_sys = ty == "PreventUserIdleSystemSleep" || ty == "NoIdleSleepAssertion";
+                        if is_disp || is_sys {
+                            has_front_sleep_lock = true;
+                        }
+                        if is_disp
+                            && (dedicated
+                                || aname.contains("video")
+                                || aname.contains("playback")
+                                || aname.contains("coremedia")
+                                || aname.contains("webcore")
+                                || aname.contains("media"))
+                        {
+                            has_video_disp_lock = true;
                         }
                     }
                 }
@@ -751,7 +795,14 @@ impl AppState {
                 CFRelease(pwr_dict);
             }
 
-            has_media_assertion || audio_output_is_running()
+            if has_video_disp_lock {
+                return true;
+            }
+            let audio_running = audio_output_is_running();
+            if dedicated {
+                return front_fullscreen || (audio_running && has_front_sleep_lock);
+            }
+            title_video && (audio_running || has_front_sleep_lock)
         }
     }
 
@@ -766,10 +817,11 @@ impl AppState {
             let seed = unsafe { cgs_current_cursor_seed() };
             if now_ms < self.cursor.self_seed_until_ms {
                 self.last_cursor_seed = seed;
-            } else if seed != self.last_cursor_seed || self.last_cursor_seed == 0 || (now_ms - self.last_cursor_check_ms) >= 350.0 {
+            } else if seed != self.last_cursor_seed || self.last_cursor_seed == 0 || (now_ms - self.last_cursor_check_ms) >= 220.0 {
                 self.last_cursor_seed = seed;
                 self.last_cursor_check_ms = now_ms;
-                self.cached_cursor_blank = unsafe { is_system_cursor_blank() };
+                let sls_hidden = !self.cursor.is_display_hidden() && !unsafe { sls_cursor_is_visible() };
+                self.cached_cursor_blank = sls_hidden || unsafe { is_system_cursor_blank() };
             }
             if (now_ms - self.last_media_probe_ms) >= 250.0 {
                 self.last_media_probe_ms = now_ms;

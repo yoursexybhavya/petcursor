@@ -3,8 +3,8 @@
 use crate::audio::AudioEngine;
 use crate::clips::{eval_clip, ClipId};
 use crate::controller::{
-    app_is_excluded_fullscreen, is_dedicated_video_player, MediaRetreatTracker, PetController,
-    PetState, SwatSide,
+    app_is_excluded_fullscreen, is_browser, is_dedicated_video_player, title_indicates_video,
+    MediaRetreatTracker, PetController, PetState, SwatSide,
 };
 use crate::pose::CoatId;
 use crate::raster::{pet_tight_rect, render_scene_bgra, yarn_tight_rect, GpuDotUniforms};
@@ -187,6 +187,20 @@ extern "system" {
     fn CreateMutexW(attrs: *mut c_void, initial_owner: i32, name: *const u16) -> *mut c_void;
     fn GetLastError() -> u32;
     fn CloseHandle(h: *mut c_void) -> i32;
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+    fn QueryFullProcessImageNameW(proc_h: *mut c_void, flags: u32, buf: *mut u16, size: *mut u32) -> i32;
+}
+
+#[link(name = "ole32")]
+extern "system" {
+    fn CoInitializeEx(reserved: *mut c_void, coinit: u32) -> i32;
+    fn CoCreateInstance(
+        rclsid: *const [u8; 16],
+        outer: *mut c_void,
+        ctx: u32,
+        riid: *const [u8; 16],
+        ppv: *mut *mut c_void,
+    ) -> i32;
 }
 
 #[link(name = "winmm")]
@@ -241,6 +255,7 @@ extern "system" {
     fn SetForegroundWindow(hwnd: Hwnd) -> i32;
     fn FindWindowW(cls: *const u16, title: *const u16) -> Hwnd;
     fn GetForegroundWindow() -> Hwnd;
+    fn GetWindowThreadProcessId(hwnd: Hwnd, pid: *mut u32) -> u32;
     fn GetClassNameW(hwnd: Hwnd, buf: *mut u16, max_cnt: i32) -> i32;
     fn GetWindowTextW(hwnd: Hwnd, buf: *mut u16, max_cnt: i32) -> i32;
     fn GetCursorInfo(pci: *mut CursorInfo) -> i32;
@@ -792,6 +807,74 @@ unsafe fn is_stock_cursor(hcur: Hcursor) -> bool {
     OCR_IDS.iter().any(|&id| LoadCursorW(null_mut(), id) == hcur)
 }
 
+unsafe fn windows_audio_output_active() -> bool {
+    const CLSID_MM_DEV_ENUM: [u8; 16] = [
+        0x95, 0x03, 0xDE, 0xBC, 0x2F, 0xE5, 0x7C, 0x46, 0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E,
+    ];
+    const IID_IMM_DEV_ENUM: [u8; 16] = [
+        0xD2, 0x64, 0x56, 0xA9, 0x14, 0x96, 0x35, 0x4F, 0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6,
+    ];
+    const IID_IAUDIO_METER: [u8; 16] = [
+        0xF6, 0x16, 0x22, 0xC0, 0x67, 0x8C, 0x5B, 0x4B, 0x9D, 0x00, 0xD0, 0x08, 0xE7, 0x3E, 0x00, 0x64,
+    ];
+
+    let _ = CoInitializeEx(null_mut(), 2); // COINIT_APARTMENTTHREADED
+    let mut enum_ptr: *mut c_void = null_mut();
+    if CoCreateInstance(&CLSID_MM_DEV_ENUM, null_mut(), 1, &IID_IMM_DEV_ENUM, &mut enum_ptr) < 0
+        || enum_ptr.is_null()
+    {
+        return false;
+    }
+    let enum_vt = *(enum_ptr as *const *const usize);
+    let release_enum: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(*enum_vt.add(2));
+    let get_default: unsafe extern "system" fn(*mut c_void, u32, u32, *mut *mut c_void) -> i32 =
+        std::mem::transmute(*enum_vt.add(4));
+
+    let mut dev_ptr: *mut c_void = null_mut();
+    let mut active = false;
+    if get_default(enum_ptr, 0, 1, &mut dev_ptr) >= 0 && !dev_ptr.is_null() {
+        let dev_vt = *(dev_ptr as *const *const usize);
+        let release_dev: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(*dev_vt.add(2));
+        let activate: unsafe extern "system" fn(*mut c_void, *const [u8; 16], u32, *mut c_void, *mut *mut c_void) -> i32 =
+            std::mem::transmute(*dev_vt.add(3));
+        let mut meter_ptr: *mut c_void = null_mut();
+        if activate(dev_ptr, &IID_IAUDIO_METER, 1, null_mut(), &mut meter_ptr) >= 0 && !meter_ptr.is_null() {
+            let m_vt = *(meter_ptr as *const *const usize);
+            let release_m: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(*m_vt.add(2));
+            let get_peak: unsafe extern "system" fn(*mut c_void, *mut f32) -> i32 = std::mem::transmute(*m_vt.add(3));
+            let mut peak = 0.0f32;
+            if get_peak(meter_ptr, &mut peak) >= 0 {
+                active = peak > 0.0004;
+            }
+            release_m(meter_ptr);
+        }
+        release_dev(dev_ptr);
+    }
+    release_enum(enum_ptr);
+    active
+}
+
+unsafe fn fg_process_basename(hwnd: Hwnd) -> String {
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if pid == 0 {
+        return String::new();
+    }
+    let hproc = OpenProcess(0x1000, 0, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+    if hproc.is_null() {
+        return String::new();
+    }
+    let mut buf = [0u16; 260];
+    let mut sz = buf.len() as u32;
+    let ok = QueryFullProcessImageNameW(hproc, 0, buf.as_mut_ptr(), &mut sz);
+    CloseHandle(hproc);
+    if ok == 0 || sz == 0 {
+        return String::new();
+    }
+    let full = String::from_utf16_lossy(&buf[..sz as usize]).to_ascii_lowercase();
+    full.rsplit(['\\', '/']).next().unwrap_or("").to_string()
+}
+
 unsafe fn foreground_has_video_playback(studio_hwnd: Hwnd) -> bool {
     let fg = GetForegroundWindow();
     if fg.is_null() || fg == studio_hwnd {
@@ -803,17 +886,18 @@ unsafe fn foreground_has_video_playback(studio_hwnd: Hwnd) -> bool {
     let mut cbuf = [0u16; 128];
     let cn = GetClassNameW(fg, cbuf.as_mut_ptr(), cbuf.len() as i32).max(0) as usize;
     let cls = String::from_utf16_lossy(&cbuf[..cn]).to_ascii_lowercase();
+    let proc_nm = fg_process_basename(fg);
+    let combined = format!("{proc_nm} {title}");
 
-    if app_is_excluded_fullscreen(&title) || cls.contains("cascadia") || cls.contains("console") {
+    if app_is_excluded_fullscreen(&combined) || cls.contains("cascadia") || cls.contains("console") {
         return false;
     }
     let mut quns = 0u32;
     if SHQueryUserNotificationState(&mut quns) == 0 && (quns == 3 || quns == 4) {
         return true;
     }
-    if !is_dedicated_video_player(&title) {
-        return false;
-    }
+
+    let mut is_fs = false;
     let mon = MonitorFromWindow(fg, 2);
     if !mon.is_null() {
         let mut wr = Rect::default();
@@ -824,16 +908,18 @@ unsafe fn foreground_has_video_playback(studio_hwnd: Hwnd) -> bool {
         if GetWindowRect(fg, &mut wr) != 0 && GetMonitorInfoW(mon, &mut mi) != 0 {
             let mw = (mi.rc_monitor.right - mi.rc_monitor.left).max(320);
             let mh = (mi.rc_monitor.bottom - mi.rc_monitor.top).max(240);
-            let is_fs = wr.left <= mi.rc_monitor.left + 2
+            is_fs = wr.left <= mi.rc_monitor.left + 2
                 && wr.top <= mi.rc_monitor.top + 2
                 && (wr.right - wr.left) >= mw - 4
                 && (wr.bottom - wr.top) >= mh - 4;
-            if is_fs {
-                return true;
-            }
         }
     }
-    false
+
+    let audio_active = windows_audio_output_active();
+    if is_dedicated_video_player(&combined) {
+        return is_fs || audio_active;
+    }
+    is_browser(&combined) && title_indicates_video(&title) && (audio_active || is_fs)
 }
 
 struct WinState {

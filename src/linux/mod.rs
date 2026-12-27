@@ -3,8 +3,8 @@
 use crate::audio::AudioEngine;
 use crate::clips::{eval_clip, ClipId};
 use crate::controller::{
-    app_is_excluded_fullscreen, is_dedicated_video_player, MediaRetreatTracker, PetController,
-    PetState, SwatSide,
+    app_is_excluded_fullscreen, is_browser, is_dedicated_video_player, title_indicates_video,
+    MediaRetreatTracker, PetController, PetState, SwatSide,
 };
 use crate::pose::CoatId;
 use crate::raster::{dot_tight_rect, pet_tight_rect, render_scene_bgra, yarn_tight_rect, GpuDotUniforms};
@@ -90,6 +90,40 @@ impl Default for Prefs {
             yarn: true,
         }
     }
+}
+
+fn linux_audio_output_running() -> bool {
+    let Ok(cards) = fs::read_dir("/proc/asound") else {
+        return false;
+    };
+    for card in cards.flatten() {
+        let name = card.file_name();
+        if !name.to_string_lossy().starts_with("card") {
+            continue;
+        }
+        let Ok(pcms) = fs::read_dir(card.path()) else {
+            continue;
+        };
+        for pcm in pcms.flatten() {
+            if !pcm.file_name().to_string_lossy().starts_with("pcm") {
+                continue;
+            }
+            let Ok(subs) = fs::read_dir(pcm.path()) else {
+                continue;
+            };
+            for sub in subs.flatten() {
+                if !sub.file_name().to_string_lossy().starts_with("sub") {
+                    continue;
+                }
+                if let Ok(st) = fs::read_to_string(sub.path().join("status")) {
+                    if st.contains("RUNNING") {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 fn prefs_path() -> PathBuf {
@@ -467,9 +501,15 @@ pub fn run_app() {
             if (now_ms - last_media_probe_ms) >= 220.0 {
                 last_media_probe_ms = now_ms;
                 cached_cursor_blank = dpy.xfixes_cursor_is_blank();
-                let (is_fs, title) = dpy.active_window_fullscreen_and_title(st_win);
-                let excluded = app_is_excluded_fullscreen(&title);
-                cached_media_playback = !excluded && is_fs && is_dedicated_video_player(&title);
+                let (is_fs, wm_class, title) = dpy.active_window_class_and_title(st_win);
+                let combined = format!("{wm_class} {title}");
+                let excluded = app_is_excluded_fullscreen(&combined);
+                let audio_active = linux_audio_output_running();
+                cached_media_playback = !excluded
+                    && ((is_dedicated_video_player(&combined) && (is_fs || audio_active))
+                        || (is_browser(&combined)
+                            && title_indicates_video(&title)
+                            && (audio_active || is_fs)));
             }
         } else {
             last_media_probe_ms = -1e9;
