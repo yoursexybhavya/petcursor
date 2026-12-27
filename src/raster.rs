@@ -741,7 +741,23 @@ fn eval_pet_pixel(
     let mut d_tongue_m = 100.0f32;
     let mut z_tongue_m = -1e8f32;
     let mut surf_z = -1e8f32;
-    let mut surf_nxy = [0.0f32, -0.25];
+    let mut nrm_acc = [0.0f32, 0.0f32];
+    let mut nrm_w = 0.0f32;
+    #[inline]
+    fn accumulate_normal(score: f32, tn: [f32; 2], surf_z: &mut f32, nrm_acc: &mut [f32; 2], nrm_w: &mut f32) {
+        if score > *surf_z {
+            let rescale = if *surf_z > -1e7 { (*surf_z - score).exp() } else { 0.0 };
+            nrm_acc[0] = nrm_acc[0] * rescale + tn[0];
+            nrm_acc[1] = nrm_acc[1] * rescale + tn[1];
+            *nrm_w = *nrm_w * rescale + 1.0;
+            *surf_z = score;
+        } else if score > *surf_z - 7.0 {
+            let w = (score - *surf_z).exp();
+            nrm_acc[0] += tn[0] * w;
+            nrm_acc[1] += tn[1] * w;
+            *nrm_w += w;
+        }
+    }
 
     for (i, e) in ell.iter().enumerate() {
         let pid = ((e.part_id & 0xF) as usize).min(11);
@@ -752,16 +768,25 @@ fn eval_pet_pixel(
             let mut tz = -1e8f32;
             let mut tn = [0.0f32; 2];
             let sd = ellipse_sdf(px, py, e, &mut tz, &mut tn);
-            d_part[pid] = d_part[pid].min(sd);
+            let k_intra = if pid == 6 && (pflags & (1 << 10)) == 0 {
+                1.6
+            } else if pid == 11 {
+                2.0
+            } else if pid == 0 {
+                1.2
+            } else {
+                0.0
+            };
+            d_part[pid] = if k_intra > 0.0 { smin_quad(d_part[pid], sd, k_intra) } else { d_part[pid].min(sd) };
             z_part[pid] = z_part[pid].max(tz);
-            if tz > surf_z {
-                surf_z = tz;
-                surf_nxy = tn;
+            if sd < 1.8 {
+                let score = tz * 0.44 - sd.max(0.0) * 1.25;
+                accumulate_normal(score, tn, &mut surf_z, &mut nrm_acc, &mut nrm_w);
             }
-            if (pflags & (1 << 8)) != 0 { d_accent_m = d_accent_m.min(sd); z_accent_m = z_accent_m.max(tz); }
+            if (pflags & (1 << 8)) != 0 { d_accent_m = if pid == 6 { smin_quad(d_accent_m, sd, 1.4) } else { d_accent_m.min(sd) }; z_accent_m = z_accent_m.max(tz); }
             if (pflags & (1 << 9)) != 0 { d_sock_m = d_sock_m.min(sd); z_sock_m = z_sock_m.max(tz); }
             if (pflags & (1 << 10)) != 0 { d_nose_m = d_nose_m.min(sd); z_nose_m = z_nose_m.max(tz); }
-            if (pflags & (1 << 11)) != 0 { d_mark_m = d_mark_m.min(sd); z_mark_m = z_mark_m.max(tz); }
+            if (pflags & (1 << 11)) != 0 { d_mark_m = if pid == 6 || pid == 11 { smin_quad(d_mark_m, sd, 1.4) } else { d_mark_m.min(sd) }; z_mark_m = z_mark_m.max(tz); }
             if (pflags & (1 << 12)) != 0 { d_ear_m = d_ear_m.min(sd); z_ear_m = z_ear_m.max(tz); }
             if (pflags & (1 << 13)) != 0 { d_tongue_m = d_tongue_m.min(sd); z_tongue_m = z_tongue_m.max(tz); }
         }
@@ -773,11 +798,12 @@ fn eval_pet_pixel(
                 let mut tz = -1e8f32;
                 let mut tn = [0.0f32; 2];
                 let csd = chain_hull_sdf(px, py, e, cov_s[i], e1, cov_s[nxt - 1], &mut tz, &mut tn);
-                d_part[pid] = d_part[pid].min(csd);
+                let k_intra = if pid == 6 { 1.6 } else if pid == 11 { 2.0 } else if pid == 0 { 1.2 } else { 0.0 };
+                d_part[pid] = if k_intra > 0.0 { smin_quad(d_part[pid], csd, k_intra) } else { d_part[pid].min(csd) };
                 z_part[pid] = z_part[pid].max(tz);
-                if tz > surf_z {
-                    surf_z = tz;
-                    surf_nxy = tn;
+                if csd < 1.8 {
+                    let score = tz * 0.44 - csd.max(0.0) * 1.25;
+                    accumulate_normal(score, tn, &mut surf_z, &mut nrm_acc, &mut nrm_w);
                 }
                 let both_f = pflags & e1.part_id;
                 if (both_f & (1 << 8)) != 0 { d_accent_m = d_accent_m.min(csd); z_accent_m = z_accent_m.max(tz); }
@@ -833,7 +859,7 @@ fn eval_pet_pixel(
         col = col.over(Rgba::new(0.965, 0.965, 0.953, sticker_cov));
     }
 
-    let _ = surf_z;
+    let surf_nxy = if nrm_w > 1e-5 { [nrm_acc[0] / nrm_w, nrm_acc[1] / nrm_w] } else { [0.0, -0.25] };
     let fur_cov = smoothstep(aa * 0.60, -aa * 0.60, d_whole);
     if fur_cov > 0.001 {
         let mut fur = rgb4(u.fur_col);
@@ -1017,32 +1043,34 @@ fn eval_pet_pixel(
             }
         }
         let raw_coat = u.coat_id & 0xFF;
-        let rim_str = if raw_coat == 0 || u.animal_id == 0 { 0.55 } else if u.animal_id == 4 { 0.14 } else { 0.24 };
+        let rim_str = if raw_coat == 0 || u.animal_id == 0 { 0.50 } else if u.animal_id == 4 { 0.16 } else { 0.34 };
         fur = mix3(fur, rgb4(u.rim_col), rim_a * rim_str);
 
-        if u.render_opts[0] > 0.5 {
-            let nz = (1.0 - (surf_nxy[0] * surf_nxy[0] + surf_nxy[1] * surf_nxy[1])).max(0.04).sqrt();
+        // Smooth volumetric plush lighting always enabled (no seam-crevice ring artifacts)
+        {
+            let nz = (1.0 - (surf_nxy[0] * surf_nxy[0] + surf_nxy[1] * surf_nxy[1])).max(0.08).sqrt();
             let nl = (surf_nxy[0] * surf_nxy[0] + surf_nxy[1] * surf_nxy[1] + nz * nz).sqrt();
             let sx = surf_nxy[0] / nl;
             let sy = surf_nxy[1] / nl;
             let sz = nz / nl;
-            let ll = (0.42f32 * 0.42 + 0.60 * 0.60 + 0.68 * 0.68).sqrt();
-            let ndotl = (sx * -0.42 + sy * -0.60 + sz * 0.68) / ll;
-            let diff = clamp(ndotl * 0.52 + 0.58, 0.0, 1.0);
+            let ll = (0.36f32 * 0.36 + 0.58 * 0.58 + 0.72 * 0.72).sqrt();
+            let ndotl = (sx * -0.36 + sy * -0.58 + sz * 0.72) / ll;
+            let diff = clamp(ndotl * 0.40 + 0.68, 0.0, 1.0);
             let mut chin_ao = 1.0f32;
             if top_part != 6 && top_part != 7 && top_part != 8 && u.render_opts[3] < 0.5 && d_part[6] < 13.0 && py > u.fx_head_proj[1] - 2.0 {
                 let head_prox = 1.0 - smoothstep(-1.0, 11.0, d_part[6]);
-                chin_ao = 1.0 - 0.20 * head_prox * smoothstep(0.0, 7.0, py - u.fx_head_proj[1]);
+                chin_ao = 1.0 - 0.16 * head_prox * smoothstep(0.0, 8.0, py - u.fx_head_proj[1]);
             }
-            let crevice = 1.0 - 0.13 * (1.0 - smoothstep(0.0, 1.15, (d_whole - d_part[top_part]).abs()));
-            let shade = clamp(diff * chin_ao * crevice, 0.16, 1.0);
+            let shade = clamp(diff * chin_ao, 0.24, 1.0);
             let max_c = fur[0].max(fur[1]).max(fur[2]);
-            let shadow_k = smoothstep(0.62, 0.20, shade);
-            let key_k = smoothstep(0.70, 0.98, shade);
-            fur = mix3(fur, [fur[0] * 0.74, fur[1] * 0.71, fur[2] * 0.76], shadow_k);
-            let dark_lift = [(fur[0] + 0.11).min(1.0), (fur[1] + 0.11).min(1.0), (fur[2] + 0.12).min(1.0)];
+            let light_k = smoothstep(0.70, 0.94, max_c);
+            let shadow_tint = mix3([fur[0] * 0.76, fur[1] * 0.73, fur[2] * 0.79], [fur[0] * 0.85, fur[1] * 0.83, fur[2] * 0.89], light_k);
+            let shadow_k = smoothstep(0.64, 0.24, shade) * mix(1.0, 0.72, light_k);
+            let key_k = smoothstep(0.72, 0.98, shade);
+            fur = mix3(fur, shadow_tint, shadow_k);
+            let dark_lift = [(fur[0] + 0.10).min(1.0), (fur[1] + 0.10).min(1.0), (fur[2] + 0.11).min(1.0)];
             fur = mix3(fur, dark_lift, key_k * smoothstep(0.35, 0.02, max_c));
-            fur = mix3(fur, mix3(fur, [1.0, 1.0, 1.0], 0.14), key_k * smoothstep(0.12, 0.55, max_c));
+            fur = mix3(fur, mix3(fur, [1.0, 1.0, 1.0], 0.12), key_k * smoothstep(0.12, 0.55, max_c) * (1.0 - 0.5 * light_k));
         }
 
         let mut face = Rgba::new(fur[0], fur[1], fur[2], 1.0);

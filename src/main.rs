@@ -631,9 +631,8 @@ mod tests {
             let opaque_px = buf.chunks_exact(4).filter(|c| c[3] > 200).count();
             assert!(opaque_px > 500, "{coat:?} rendered too few pixels ({opaque_px})");
         }
-        for (i, &sp) in SpeciesId::ALL.iter().enumerate() {
-            let mut app = PetAppearance::from_species(sp);
-            app.shading = i % 2 == 0;
+        for &sp in &SpeciesId::ALL {
+            let app = PetAppearance::from_species(sp);
             let mut pose = eval_clip(sp.animal(), ClipId::Meow, 0.45, -0.62);
             pose.root.yaw += -0.62;
             pose.fx.loud = 1.0;
@@ -848,5 +847,23 @@ mod tests {
             }
         }
         assert!(rolled, "scrolling shortly after a click swat must still roll");
+    }
+
+    #[test]
+    fn white_coat_and_locked_shading_render_smoothly() {
+        let mut app = PetAppearance::from_species(SpeciesId::Persian).with_shading(false);
+        assert!(app.shading, "smooth volumetric shading must remain locked on");
+        assert!(app.apply_ini_kv("shading", "0"));
+        assert!(app.shading, "legacy shading=0 config must still keep smooth shading on");
+
+        let mut frame = crate::rig::GpuFrame::default();
+        let mut pose = eval_clip(AnimalKind::Cat, ClipId::Sit, 0.1, -0.58);
+        pose.root.yaw += -0.58;
+        pack_appearance_frame_opts(&mut frame, app, &pose, 1.0, 160.0, 160.0, 80.0, 118.0, None, false);
+        let mut buf = vec![0u8; 160 * 160 * 4];
+        let prect = crate::raster::pet_tight_rect(&frame, 160.0, 160.0);
+        crate::raster::render_scene_bgra(&mut buf, 160, 160.0, 160.0, 1.0, Some([0.0; 4]), &[], &[(&frame, prect)], None);
+        let opaque_px = buf.chunks_exact(4).filter(|c| c[3] > 200).count();
+        assert!(opaque_px > 400);
     }
 }

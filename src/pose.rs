@@ -811,8 +811,8 @@ impl PetAppearance {
     }
 
     #[inline]
-    pub const fn with_shading(mut self, shading: bool) -> Self {
-        self.shading = shading;
+    pub const fn with_shading(mut self, _shading: bool) -> Self {
+        self.shading = true;
         self
     }
 
@@ -891,7 +891,7 @@ impl PetAppearance {
                 true
             }
             "shading" => {
-                self.shading = v != "0";
+                self.shading = true;
                 true
             }
             _ => false,
