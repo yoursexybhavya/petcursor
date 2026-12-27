@@ -6,7 +6,8 @@ use crate::math::{
     clamp, frac, mix, quintic_hermite, smoothstep, soft_cap, wrap_angle, DEG, SIN_E, TAU,
 };
 use crate::pose::{
-    AnimalKind, CoatId, Pose, CH_ROOT_YAW, CH_TAIL_END, CH_TAIL_START, IS_ANGLE_CH, N_CHANNELS,
+    AnimalKind, CoatId, PetAppearance, Pose, CH_ROOT_YAW, CH_TAIL_END, CH_TAIL_START, IS_ANGLE_CH,
+    N_CHANNELS,
 };
 use std::collections::VecDeque;
 use std::f32::consts::PI;
@@ -746,6 +747,7 @@ struct Transition {
 }
 
 pub struct PetController {
+    appearance: PetAppearance,
     coat: CoatId,
     kind: AnimalKind,
     sit_at: f32,
@@ -857,7 +859,18 @@ const F_Q: f32 = 0.542555; // sin(22deg)^0.62
 
 impl PetController {
     pub fn new(coat: CoatId, x: f32, y: f32, scale: f32, reduced_motion: bool) -> Self {
-        let kind = coat.animal();
+        Self::new_pet(coat.to_appearance(), x, y, scale, reduced_motion)
+    }
+
+    pub fn new_pet(
+        appearance: PetAppearance,
+        x: f32,
+        y: f32,
+        scale: f32,
+        reduced_motion: bool,
+    ) -> Self {
+        let coat = appearance.to_coat_fallback();
+        let kind = appearance.species.animal();
         let reach = REACH_Z + 1.8;
         let yaw = HEADING_DEFAULT;
         let wx = x / scale;
@@ -868,6 +881,7 @@ impl PetController {
         let ch0 = idle0.channels();
 
         Self {
+            appearance,
             coat,
             kind,
             sit_at: sit_at_lie_down(kind),
@@ -970,12 +984,13 @@ impl PetController {
         }
     }
 
-    pub fn set_coat(&mut self, coat: CoatId) {
-        if self.coat == coat {
+    pub fn set_appearance(&mut self, appearance: PetAppearance) {
+        if self.appearance == appearance {
             return;
         }
-        self.coat = coat;
-        let new_kind = coat.animal();
+        self.appearance = appearance;
+        self.coat = appearance.to_coat_fallback();
+        let new_kind = appearance.species.animal();
         if new_kind != self.kind {
             self.kind = new_kind;
             self.sit_at = sit_at_lie_down(new_kind);
@@ -984,6 +999,14 @@ impl PetController {
             self.run_facts = GaitFacts::build(new_kind, ClipId::Run);
             self.start_trans(0.15);
         }
+    }
+
+    pub fn appearance(&self) -> PetAppearance {
+        self.appearance
+    }
+
+    pub fn set_coat(&mut self, coat: CoatId) {
+        self.set_appearance(coat.to_appearance());
     }
 
     pub fn coat(&self) -> CoatId {

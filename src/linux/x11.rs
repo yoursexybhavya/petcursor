@@ -22,6 +22,7 @@ pub enum XEvent {
     RawButtonPress { detail: u32 },
     RawButtonRelease { detail: u32 },
     RawMotion,
+    RawVolumeKey(f32),
 }
 
 enum Stream {
@@ -80,6 +81,9 @@ pub struct DisplayConn {
     net_active_window: Xid,
     net_wm_state: Xid,
     net_wm_state_fullscreen: Xid,
+    vol_up_kc: u8,
+    vol_down_kc: u8,
+    vol_mute_kc: u8,
     cursor_hidden: bool,
     events: VecDeque<XEvent>,
 }
@@ -315,6 +319,9 @@ impl DisplayConn {
             net_active_window: 0,
             net_wm_state: 0,
             net_wm_state_fullscreen: 0,
+            vol_up_kc: 123,
+            vol_down_kc: 122,
+            vol_mute_kc: 121,
             cursor_hidden: false,
             events: VecDeque::new(),
         };
@@ -346,7 +353,38 @@ impl DisplayConn {
                 conn.xi_opcode = Some(xi);
             }
         }
+        conn.query_volume_keycodes();
         Ok(conn)
+    }
+
+    fn query_volume_keycodes(&mut self) {
+        let mut b = Vec::with_capacity(8);
+        b.push(101); // GetKeyboardMapping
+        b.push(0);
+        push_u16(&mut b, 2);
+        b.push(8);
+        b.push(240);
+        push_u16(&mut b, 0);
+        let Ok(seq) = self.send(&b) else { return };
+        let Ok(r) = self.wait_reply(seq) else { return };
+        let syms_per_kc = r.get(1).copied().unwrap_or(0) as usize;
+        if syms_per_kc == 0 || r.len() < 32 {
+            return;
+        }
+        let body = &r[32..];
+        let kc_count = body.len() / (syms_per_kc * 4);
+        for i in 0..kc_count {
+            let kc = (8 + i) as u8;
+            for j in 0..syms_per_kc.min(4) {
+                let sym = get_u32(body, (i * syms_per_kc + j) * 4);
+                match sym {
+                    0x1008_FF13 => self.vol_up_kc = kc,   // XF86AudioRaiseVolume
+                    0x1008_FF11 => self.vol_down_kc = kc, // XF86AudioLowerVolume
+                    0x1008_FF12 => self.vol_mute_kc = kc, // XF86AudioMute
+                    _ => {}
+                }
+            }
+        }
     }
 
     pub fn has_xi2(&self) -> bool {
@@ -396,6 +434,14 @@ impl DisplayConn {
                 let evtype = get_u16(&full, 8);
                 let detail = get_u32(&full, 16);
                 match evtype {
+                    13 => {
+                        let kc = detail as u8;
+                        if kc == self.vol_up_kc {
+                            self.events.push_back(XEvent::RawVolumeKey(1.0));
+                        } else if kc == self.vol_down_kc || kc == self.vol_mute_kc {
+                            self.events.push_back(XEvent::RawVolumeKey(0.0));
+                        }
+                    }
                     15 => self.events.push_back(XEvent::RawButtonPress { detail }),
                     16 => self.events.push_back(XEvent::RawButtonRelease { detail }),
                     17 => self.events.push_back(XEvent::RawMotion),
@@ -551,7 +597,7 @@ impl DisplayConn {
         push_u16(&mut b, 0);
         push_u16(&mut b, 1); // XIAllMasterDevices
         push_u16(&mut b, 1); // 1 u32 mask
-        push_u32(&mut b, (1 << 15) | (1 << 16) | (1 << 17));
+        push_u32(&mut b, (1 << 13) | (1 << 15) | (1 << 16) | (1 << 17));
         self.send(&b)?;
         Ok(())
     }

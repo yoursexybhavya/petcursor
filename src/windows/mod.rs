@@ -6,12 +6,13 @@ use crate::controller::{
     app_is_excluded_fullscreen, is_browser, is_dedicated_video_player, title_indicates_video,
     MediaRetreatTracker, PetController, PetState, SwatSide,
 };
-use crate::pose::CoatId;
+use crate::pose::{PetAppearance, PetCategory, SpeciesId};
 use crate::raster::{pet_tight_rect, render_scene_bgra, yarn_tight_rect, GpuDotUniforms};
-use crate::rig::{pack_gpu_frame_opts, scene_signature, GpuFrame};
+use crate::rig::{pack_appearance_frame_opts, scene_signature, GpuFrame};
 use crate::studio_ui::{StudioCommand, StudioUi};
 use crate::updater::{
-    check_for_updates_async, current_state, open_url, UpdateState, APP_VERSION,
+    check_for_updates_async, current_state, is_update_locked, maybe_recheck_updates, open_url,
+    UpdateState, APP_VERSION,
 };
 use crate::yarn::YarnBall;
 use std::collections::VecDeque;
@@ -116,6 +117,15 @@ struct BlendFunction {
 struct MsLlHookStruct {
     pt: Point,
     mouse_data: u32,
+    flags: u32,
+    time: u32,
+    dw_extra_info: usize,
+}
+
+#[repr(C)]
+struct KbdLlHookStruct {
+    vk_code: u32,
+    scan_code: u32,
     flags: u32,
     time: u32,
     dw_extra_info: usize,
@@ -452,7 +462,7 @@ impl Drop for DibSurface {
 
 #[derive(Clone)]
 struct Prefs {
-    coat: CoatId,
+    appearance: PetAppearance,
     cursor_replace: bool,
     scale: f32,
     sound: bool,
@@ -463,7 +473,7 @@ struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Self {
-            coat: CoatId::BlackCat,
+            appearance: PetAppearance::default(),
             cursor_replace: true,
             scale: 1.0,
             sound: true,
@@ -485,27 +495,24 @@ impl Prefs {
         let Ok(txt) = fs::read_to_string(&path) else { return p };
         for line in txt.lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
-            match k.trim() {
-                "coat" => {
-                    if let Ok(idx) = v.trim().parse::<usize>() {
-                        if let Some(&c) = CoatId::ALL.get(idx) {
-                            p.coat = c;
-                        }
-                    }
-                }
-                "cursor_replace" => p.cursor_replace = v.trim() == "1",
+            let (k, v) = (k.trim(), v.trim());
+            if p.appearance.apply_ini_kv(k, v) {
+                continue;
+            }
+            match k {
+                "cursor_replace" => p.cursor_replace = v == "1",
                 "scale" => {
-                    if let Ok(s) = v.trim().parse::<f32>() {
+                    if let Ok(s) = v.parse::<f32>() {
                         p.scale = s.clamp(0.5, 2.5);
                     }
                 }
-                "sound" => p.sound = v.trim() != "0",
+                "sound" => p.sound = v != "0",
                 "volume" => {
-                    if let Ok(vol) = v.trim().parse::<f32>() {
+                    if let Ok(vol) = v.parse::<f32>() {
                         p.volume = vol.clamp(0.0, 1.0);
                     }
                 }
-                "yarn" => p.yarn = v.trim() == "1",
+                "yarn" => p.yarn = v == "1",
                 _ => {}
             }
         }
@@ -518,8 +525,8 @@ impl Prefs {
             let _ = fs::create_dir_all(dir);
         }
         let body = format!(
-            "v=4\ncoat={}\ncursor_replace={}\nscale={:.2}\nsound={}\nvolume={:.2}\nyarn={}\n",
-            self.coat as usize,
+            "v=5\n{}\ncursor_replace={}\nscale={:.2}\nsound={}\nvolume={:.2}\nyarn={}\n",
+            self.appearance.format_ini(),
             if self.cursor_replace { 1 } else { 0 },
             self.scale,
             if self.sound { 1 } else { 0 },
@@ -536,6 +543,7 @@ enum HookEvent {
     Press(SwatSide, f32, f32, f64),
     Release(f32, f32, f64),
     Scroll(f32, f32, f64),
+    VolumeKey(f32),
 }
 
 static HOOK_QUEUE: OnceLock<Mutex<VecDeque<HookEvent>>> = OnceLock::new();
@@ -566,10 +574,14 @@ fn spawn_mouse_hook_thread() -> (Arc<AtomicBool>, Arc<AtomicU32>, Option<JoinHan
             tid_c.store(GetCurrentThreadId(), Ordering::SeqCst);
             let hinst = GetModuleHandleW(null());
             let hook = SetWindowsHookExW(14, ll_mouse_proc, hinst, 0);
+            let khook = SetWindowsHookExW(13, ll_key_proc, hinst, 0);
             let mut msg = Msg::default();
             while !stop_c.load(Ordering::Relaxed) && GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
+            }
+            if !khook.is_null() {
+                UnhookWindowsHookEx(khook);
             }
             if !hook.is_null() {
                 UnhookWindowsHookEx(hook);
@@ -975,9 +987,22 @@ struct WinState {
     cached_media_playback: bool,
     last_checked_hcur: Hcursor,
     cached_hcur_blank: bool,
+    was_upd_locked: bool,
 }
 
 static mut WIN_STATE: *mut WinState = null_mut();
+
+unsafe extern "system" fn ll_key_proc(code: i32, wp: usize, lp: isize) -> isize {
+    if code >= 0 && lp != 0 && (wp as u32 == 0x0100 || wp as u32 == 0x0104) {
+        let info = &*(lp as *const KbdLlHookStruct);
+        match info.vk_code {
+            0xAF => push_hook_event(HookEvent::VolumeKey(1.0)),
+            0xAE | 0xAD => push_hook_event(HookEvent::VolumeKey(0.0)),
+            _ => {}
+        }
+    }
+    CallNextHookEx(null_mut(), code, wp, lp)
+}
 
 unsafe extern "system" fn ll_mouse_proc(code: i32, wp: usize, lp: isize) -> isize {
     if code >= 0 && lp != 0 {
@@ -1015,9 +1040,10 @@ unsafe extern "system" fn ll_mouse_proc(code: i32, wp: usize, lp: isize) -> isiz
 
 unsafe fn build_tray_icon() -> Hicon {
     let mut frame = Box::new(GpuFrame::default());
-    let mut pose = eval_clip(CoatId::BlackCat.animal(), ClipId::Sit, 0.1, -0.58);
+    let app = PetAppearance::default();
+    let mut pose = eval_clip(app.animal(), ClipId::Sit, 0.1, -0.58);
     pose.root.yaw += -0.58;
-    pack_gpu_frame_opts(&mut frame, CoatId::BlackCat, &pose, 0.56, 32.0, 32.0, 16.0, 24.0, None, false);
+    pack_appearance_frame_opts(&mut frame, app, &pose, 0.56, 32.0, 32.0, 16.0, 24.0, None, false);
     let mut bgra = vec![0u8; 32 * 32 * 4];
     render_scene_bgra(&mut bgra, 32, 32.0, 32.0, 1.0, Some([0.0; 4]), &[], &[(&frame, [0.0, 0.0, 32.0, 32.0])], None);
 
@@ -1078,9 +1104,21 @@ unsafe fn tray_popup(st: &mut WinState) {
     add(102, "Hide Arrow (Minimal Dot)", st.prefs.cursor_replace);
     add(103, "Desktop Yarn Ball", st.prefs.yarn);
     AppendMenuW(menu, 0x0800, 0, null());
-    for (i, &c) in CoatId::ALL.iter().enumerate() {
-        add(200 + i, &format!("Pet: {}", c.label()), c == st.prefs.coat);
+    for &cat in &PetCategory::ALL {
+        let sub = CreatePopupMenu();
+        let mut cat_active = false;
+        for &sp in cat.species() {
+            let active = sp == st.prefs.appearance.species;
+            cat_active |= active;
+            let flags = if active { 0x0008u32 } else { 0u32 };
+            let w = wide(sp.label());
+            AppendMenuW(sub, flags, 1000 + sp as usize, w.as_ptr());
+        }
+        let cw = wide(cat.label());
+        let cflags = 0x0010u32 | if cat_active { 0x0008u32 } else { 0u32 };
+        AppendMenuW(menu, cflags, sub as usize, cw.as_ptr());
     }
+    add(450, "Shading: Soft light and shadow", st.prefs.appearance.shading);
     AppendMenuW(menu, 0x0800, 0, null());
     for (idx, (lbl, s)) in [("Size: 0.85x", 0.85f32), ("Size: 1.00x", 1.0), ("Size: 1.30x", 1.3), ("Size: 1.65x", 1.65)].iter().enumerate() {
         add(300 + idx, lbl, (st.prefs.scale - s).abs() < 0.08);
@@ -1137,14 +1175,22 @@ impl WinState {
                 self.prefs.yarn = !self.prefs.yarn;
                 self.prefs.save();
             }
-            200..=206 => {
-                if let Some(&c) = CoatId::ALL.get(id - 200) {
-                    self.prefs.coat = c;
-                    self.ctrl.set_coat(c);
-                    self.audio.set_coat(c);
-                    self.studio.sync_external(c, self.prefs.volume, self.prefs.sound);
+            1000..=1036 => {
+                if let Some(sp) = SpeciesId::from_index(id - 1000) {
+                    let app = PetAppearance::from_species(sp).with_shading(self.prefs.appearance.shading);
+                    self.prefs.appearance = app;
+                    self.ctrl.set_appearance(app);
+                    self.audio.set_appearance(app);
+                    self.studio.sync_external_appearance(app, self.prefs.volume, self.prefs.sound);
                     self.prefs.save();
                 }
+            }
+            450 => {
+                self.prefs.appearance.shading = !self.prefs.appearance.shading;
+                let app = self.prefs.appearance;
+                self.ctrl.set_appearance(app);
+                self.studio.sync_external_appearance(app, self.prefs.volume, self.prefs.sound);
+                self.prefs.save();
             }
             300..=303 => {
                 const S: [f32; 4] = [0.85, 1.0, 1.3, 1.65];
@@ -1155,7 +1201,7 @@ impl WinState {
             400 => {
                 self.prefs.sound = !self.prefs.sound;
                 self.audio.set_enabled(self.prefs.sound);
-                self.studio.sync_external(self.prefs.coat, self.prefs.volume, self.prefs.sound);
+                self.studio.sync_external_appearance(self.prefs.appearance, self.prefs.volume, self.prefs.sound);
                 self.prefs.save();
             }
             490 => open_url(crate::updater::BUY_ME_A_COFFEE_URL),
@@ -1193,6 +1239,16 @@ impl WinState {
             return;
         }
         let now_ms = unsafe { GetTickCount64() } as f64;
+        maybe_recheck_updates(now_ms);
+        let upd_locked = is_update_locked();
+        if upd_locked && !self.was_upd_locked {
+            self.studio_visible = true;
+            unsafe {
+                ShowWindow(self.studio_hwnd, 5);
+                SetForegroundWindow(self.studio_hwnd);
+            }
+        }
+        self.was_upd_locked = upd_locked;
         let dt = (((now_ms - self.last_tick_ms) / 1000.0) as f32).clamp(1.0 / 240.0, 0.05);
         self.last_tick_ms = now_ms;
 
@@ -1205,7 +1261,18 @@ impl WinState {
         if let Some(q) = HOOK_QUEUE.get() {
             if let Ok(mut guard) = q.lock() {
                 while let Some(ev) = guard.pop_front() {
-                    if inside_studio || self.paused || self.menu_open {
+                    if let HookEvent::VolumeKey(loud) = ev {
+                        if !upd_locked && !self.menu_open {
+                            if inside_studio {
+                                self.studio.trigger_volume_key(loud);
+                            } else if !self.paused {
+                                self.last_input_ms = now_ms;
+                                self.ctrl.meow(loud);
+                            }
+                        }
+                        continue;
+                    }
+                    if upd_locked || inside_studio || self.paused || self.menu_open {
                         continue;
                     }
                     self.last_input_ms = now_ms;
@@ -1236,6 +1303,7 @@ impl WinState {
                             had_hook_action = true;
                             self.ctrl.scroll(dx, dy, t);
                         }
+                        HookEvent::VolumeKey(_) => {}
                     }
                 }
             }
@@ -1275,7 +1343,7 @@ impl WinState {
                     StudioCommand::ToggleSound => {
                         self.prefs.sound = !self.prefs.sound;
                         self.audio.set_enabled(self.prefs.sound);
-                        self.studio.sync_external(self.prefs.coat, self.prefs.volume, self.prefs.sound);
+                        self.studio.sync_external_appearance(self.prefs.appearance, self.prefs.volume, self.prefs.sound);
                         self.prefs.save();
                     }
                     StudioCommand::SetVolume(v) => {
@@ -1283,13 +1351,13 @@ impl WinState {
                         self.prefs.sound = v > 0.01;
                         self.audio.set_enabled(self.prefs.sound);
                         self.audio.set_volume(v);
-                        self.studio.sync_external(self.prefs.coat, v, self.prefs.sound);
+                        self.studio.sync_external_appearance(self.prefs.appearance, v, self.prefs.sound);
                         self.prefs.save();
                     }
-                    StudioCommand::SelectCoat(c) => {
-                        self.prefs.coat = c;
-                        self.ctrl.set_coat(c);
-                        self.audio.set_coat(c);
+                    StudioCommand::SetAppearance(app) => {
+                        self.prefs.appearance = app;
+                        self.ctrl.set_appearance(app);
+                        self.audio.set_appearance(app);
                         self.prefs.save();
                     }
                     StudioCommand::CheckUpdates => self.trigger_update_action(true),
@@ -1334,7 +1402,7 @@ impl WinState {
             }
         }
 
-        let external_desktop = !self.paused && !inside_studio && !snip && !self.menu_open;
+        let external_desktop = !self.paused && !upd_locked && !inside_studio && !snip && !self.menu_open;
         let (sx, sy, sw, sh) = unsafe { monitor_bounds_at(pt) };
         let (player_cursor_hidden, media_active) = if external_desktop {
             let mut ci = CursorInfo {
@@ -1382,7 +1450,7 @@ impl WinState {
         );
         self.ctrl.set_media_retreat(want_retreat, sx, sy, sw, sh);
 
-        let show_desktop = !self.paused && !inside_studio && !snip;
+        let show_desktop = !self.paused && !upd_locked && !inside_studio && !snip;
         let hide_to_dot = show_desktop && self.prefs.cursor_replace && !self.retreat_tracker.active && !self.menu_open;
         let hide_blank_retreat = show_desktop && self.retreat_tracker.active && !self.menu_open;
         self.cursor.maintain(hide_to_dot, hide_blank_retreat, now_ms);
@@ -1487,9 +1555,9 @@ impl WinState {
                 && dot_local_x <= OVERLAY_SZ as f32 - 12.0 * self.dpi_scale
                 && dot_local_y >= 12.0 * self.dpi_scale
                 && dot_local_y <= OVERLAY_SZ as f32 - 12.0 * self.dpi_scale;
-            pack_gpu_frame_opts(
+            pack_appearance_frame_opts(
                 &mut self.gpu_frame,
-                self.prefs.coat,
+                self.prefs.appearance,
                 &out.pose,
                 out.scale,
                 OVERLAY_SZ as f32,
@@ -1947,15 +2015,15 @@ pub fn run_app() {
         let mut pt = Point::default();
         GetCursorPos(&mut pt);
         let eff_scale = prefs.scale * dpi_scale;
-        let mut ctrl = PetController::new(prefs.coat, pt.x as f32, pt.y as f32, eff_scale, false);
+        let mut ctrl = PetController::new_pet(prefs.appearance, pt.x as f32, pt.y as f32, eff_scale, false);
         ctrl.set_bounds(0.0, 0.0);
         let mut yarn = YarnBall::new();
         yarn.set_bounds(0.0, sw, 38.0, sh - 28.0, eff_scale, true);
-        let audio = AudioEngine::new(prefs.coat, prefs.sound, prefs.volume);
+        let audio = AudioEngine::new_pet(prefs.appearance, prefs.sound, prefs.volume);
 
         let st_w = 1104usize;
         let st_h = 700usize;
-        let studio = StudioUi::new(prefs.coat, st_w as f32, st_h as f32, prefs.volume, prefs.sound);
+        let studio = StudioUi::new_pet(prefs.appearance, st_w as f32, st_h as f32, prefs.volume, prefs.sound);
         let now_ms = GetTickCount64() as f64;
         let state = Box::new(WinState {
             prefs,
@@ -2006,6 +2074,7 @@ pub fn run_app() {
             cached_media_playback: false,
             last_checked_hcur: null_mut(),
             cached_hcur_blank: false,
+            was_upd_locked: false,
         });
         WIN_STATE = Box::into_raw(state);
 

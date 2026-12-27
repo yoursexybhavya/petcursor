@@ -18,9 +18,14 @@ use crate::macos::objc::{
     NO, YES,
 };
 use crate::math::{COS_E, SIN_E};
-use crate::pose::CoatId;
-use crate::rig::{pack_gpu_frame_opts, scene_signature, GpuFrame};
-use crate::updater::{current_state, UpdateState, APP_VERSION};
+use crate::pose::{
+    rgb_to_hue_tone, tone_sb_to_rgb, PetAppearance, PetCategory, SpeciesId, EYE_PRESETS,
+};
+use crate::raster::{
+    draw_bmc_cup_bgra, draw_hue_bar_bgra, draw_rainbow_dot_bgra, draw_tone_bar_bgra,
+};
+use crate::rig::{pack_appearance_frame_opts, scene_signature, GpuFrame};
+use crate::updater::{current_state, is_update_locked, UpdateState, APP_VERSION};
 use crate::yarn::YarnBall;
 
 #[derive(Copy, Clone, Eq, PartialEq)]
@@ -36,7 +41,7 @@ pub enum StudioCommand {
     ToggleDesktopReplace,
     ToggleSound,
     SetVolume(f32),
-    SelectCoat(CoatId),
+    SetAppearance(PetAppearance),
     RequestScrollPermission,
     CheckUpdates,
     OpenSupport,
@@ -70,16 +75,23 @@ struct PlayDemo {
 
 const DOCK_SPECS: [(&str, ClipId, f32); 11] = [
     ("Move", ClipId::Walk, 0.25),
-    ("Left click", ClipId::PawLeft, 0.36),
+    ("Click", ClipId::PawLeft, 0.36),
     ("Right click", ClipId::PawRight, 0.36),
     ("Middle click", ClipId::PawBoth, 0.38),
     ("Drag yarn", ClipId::Stretch, 0.45),
     ("Load", ClipId::Loading, 0.25),
     ("Scroll", ClipId::Roll, 0.35),
-    ("Volume", ClipId::Meow, 0.48),
+    ("Volume keys", ClipId::Meow, 0.48),
     ("Shake gently", ClipId::Purr360, 0.36),
     ("Shake hard", ClipId::SpinFall, 0.56),
     ("Rest", ClipId::Sleep, 0.30),
+];
+
+const FEATURED_DOCK: [(&str, usize); 4] = [
+    ("Click", 1),
+    ("Scroll", 6),
+    ("Rest", 10),
+    ("Volume keys", 7),
 ];
 
 const COMPASS_DIRS: [(isize, &str, f32); 9] = [
@@ -108,13 +120,58 @@ pub struct StudioWindow {
     title_lbl: Id,
     tab_play_btn: Id,
     tab_sheet_btn: Id,
-    pet_avatar_btns: Vec<Id>,
+    animals_btn: Id,
     scroll_unlock_btn: Id,
     desktop_mode_btn: Id,
     replace_btn: Id,
     coffee_btn: Id,
     update_btn: Id,
     sound_btn: Id,
+
+    // Right "Choose your animal" drawer & color/shading customization
+    drawer_open: bool,
+    drawer_cat: PetCategory,
+    coat_custom_open: bool,
+    eye_custom_open: bool,
+    coat_hue: f32,
+    coat_tone: f32,
+    eye_hue: f32,
+    eye_tone: f32,
+    drawer_view: Id,
+    drawer_title_lbl: Id,
+    drawer_close_btn: Id,
+    drawer_cat_btns: Vec<Id>,
+    drawer_scroll: Id,
+    drawer_doc: Id,
+    drawer_card_views: Vec<Id>,
+    drawer_card_imgs: Vec<Id>,
+    drawer_card_badges: Vec<Id>,
+    drawer_card_btns: Vec<Id>,
+    drawer_custom_panel: Id,
+    drawer_div_layer: Id,
+    shade_lbl: Id,
+    shade_sub_lbl: Id,
+    shade_toggle_btn: Id,
+    coat_sec_lbl: Id,
+    coat_swatch_btns: Vec<Id>,
+    coat_custom_btn: Id,
+    coat_hue_view: Id,
+    coat_tone_view: Id,
+    eye_sec_lbl: Id,
+    eye_swatch_btns: Vec<Id>,
+    eye_custom_btn: Id,
+    eye_hue_view: Id,
+    eye_tone_view: Id,
+
+    // Online-only mandatory Update Lock overlay
+    lock_view: Id,
+    lock_card: Id,
+    lock_icon_iv: Id,
+    lock_title_lbl: Id,
+    lock_body_lbl: Id,
+    lock_install_btn: Id,
+    lock_coffee_btn: Id,
+    was_lock_shown: bool,
 
     // Play tab views & sim state
     play_container: Id,
@@ -143,6 +200,9 @@ pub struct StudioWindow {
     dock_bg: Id,
     dock_halos: Vec<Id>,
     dock_btns: Vec<Id>,
+    featured_btns: Vec<Id>,
+    moves_toggle_btn: Id,
+    all_moves_open: bool,
     dock_hover_idx: Option<usize>,
     dock_anim_prev: Option<usize>,
     dock_anim_phase: f32,
@@ -209,21 +269,24 @@ pub struct StudioWindow {
     last_scrub_frame: isize,
     turntable_dirty: bool,
     last_play_sig: u64,
-    cached_strip_key: Option<(CoatId, ClipId, i32, bool, i32, i32)>,
+    cached_strip_key: Option<(PetAppearance, ClipId, i32, bool, i32, i32)>,
 
     win_w: f64,
     win_h: f64,
     backing: f64,
-    coat: CoatId,
+    appearance: PetAppearance,
     volume: f32,
     sound_on: bool,
     listen_ok: bool,
     pub pending_cmd: StudioCommand,
-    cached_thumb_coat: Option<CoatId>,
+    cached_thumb_app: Option<PetAppearance>,
+    cached_grid_shading: Option<bool>,
     gpu_frame: Box<GpuFrame>,
     strip_frames: Vec<GpuFrame>,
-    avatar_imgs: Vec<Id>,
+    species_imgs: Vec<Id>,
     dock_imgs: Vec<Id>,
+    _cup_img: Id,
+    _rainbow_img: Id,
 }
 
 static mut STUDIO_PTR: *mut StudioWindow = null_mut();
@@ -968,13 +1031,174 @@ extern "C" fn on_studio_coffee_click(_this: Id, _sel: *mut c_void, _sender: Id) 
     }
 }
 
-extern "C" fn on_studio_avatar_click(_this: Id, _sel: *mut c_void, sender: Id) {
+extern "C" fn on_studio_animals_toggle(_this: Id, _sel: *mut c_void, _sender: Id) {
     unsafe {
-        let idx: isize = msg0(sender, c"tag");
-        if let Some(&coat) = CoatId::ALL.get(idx as usize) {
+        if let Some(st) = studio_instance() {
+            st.drawer_open = !st.drawer_open;
+            let (w, h) = (st.win_w, st.win_h);
+            st.layout(w, h);
+            st.refresh_drawer_ui();
+        }
+    }
+}
+
+extern "C" fn on_drawer_close(_this: Id, _sel: *mut c_void, _sender: Id) {
+    unsafe {
+        if let Some(st) = studio_instance() {
+            st.drawer_open = false;
+            let (w, h) = (st.win_w, st.win_h);
+            st.layout(w, h);
+            st.refresh_drawer_ui();
+        }
+    }
+}
+
+extern "C" fn on_drawer_cat(_this: Id, _sel: *mut c_void, sender: Id) {
+    unsafe {
+        let idx = msg0::<isize>(sender, c"tag") as usize;
+        if let Some(&cat) = PetCategory::ALL.get(idx) {
             if let Some(st) = studio_instance() {
-                st.pending_cmd = StudioCommand::SelectCoat(coat);
+                st.drawer_cat = cat;
+                let (w, h) = (st.win_w, st.win_h);
+                st.refresh_drawer_grid(w, h);
+                let _: () = msg1(st.drawer_doc, c"scrollPoint:", CGPoint { x: 0.0, y: 0.0 });
+                st.refresh_drawer_ui();
             }
+        }
+    }
+}
+
+extern "C" fn on_drawer_card(_this: Id, _sel: *mut c_void, sender: Id) {
+    unsafe {
+        let slot = msg0::<isize>(sender, c"tag") as usize;
+        if let Some(st) = studio_instance() {
+            if let Some(&sp) = st.drawer_cat.species().get(slot) {
+                let mut next = PetAppearance::from_species(sp);
+                next.shading = st.appearance.shading;
+                next.eye_preset = st.appearance.eye_preset;
+                next.custom_eye_rgb = st.appearance.custom_eye_rgb;
+                let (ch, ct) = rgb_to_hue_tone(next.coat_rgb());
+                st.coat_hue = ch;
+                st.coat_tone = ct;
+                st.appearance = next;
+                st.pending_cmd = StudioCommand::SetAppearance(next);
+            }
+        }
+    }
+}
+
+extern "C" fn on_drawer_shading(_this: Id, _sel: *mut c_void, _sender: Id) {
+    unsafe {
+        if let Some(st) = studio_instance() {
+            let mut next = st.appearance;
+            next.shading = !next.shading;
+            st.appearance = next;
+            st.pending_cmd = StudioCommand::SetAppearance(next);
+        }
+    }
+}
+
+extern "C" fn on_coat_swatch(_this: Id, _sel: *mut c_void, sender: Id) {
+    unsafe {
+        let tag = msg0::<isize>(sender, c"tag");
+        if let Some(st) = studio_instance() {
+            let mut next = st.appearance;
+            if tag < 0 {
+                st.coat_custom_open = !st.coat_custom_open;
+                if st.coat_custom_open && next.custom_coat_rgb.is_none() {
+                    next.custom_coat_rgb = Some(tone_sb_to_rgb(st.coat_hue, st.coat_tone));
+                }
+                let (w, h) = (st.win_w, st.win_h);
+                st.layout(w, h);
+            } else {
+                st.coat_custom_open = false;
+                let max_p = next.species.coat_presets().len().saturating_sub(1);
+                next.coat_preset = (tag as usize).min(max_p) as u8;
+                next.custom_coat_rgb = None;
+                let (ch, ct) = rgb_to_hue_tone(next.coat_rgb());
+                st.coat_hue = ch;
+                st.coat_tone = ct;
+                let (w, h) = (st.win_w, st.win_h);
+                st.layout(w, h);
+            }
+            st.appearance = next;
+            st.pending_cmd = StudioCommand::SetAppearance(next);
+        }
+    }
+}
+
+extern "C" fn on_eye_swatch(_this: Id, _sel: *mut c_void, sender: Id) {
+    unsafe {
+        let tag = msg0::<isize>(sender, c"tag");
+        if let Some(st) = studio_instance() {
+            let mut next = st.appearance;
+            if tag < 0 {
+                st.eye_custom_open = !st.eye_custom_open;
+                if st.eye_custom_open && next.custom_eye_rgb.is_none() {
+                    next.custom_eye_rgb = Some(tone_sb_to_rgb(st.eye_hue, st.eye_tone));
+                }
+                let (w, h) = (st.win_w, st.win_h);
+                st.layout(w, h);
+            } else {
+                st.eye_custom_open = false;
+                next.eye_preset = (tag as usize).min(EYE_PRESETS.len() - 1) as u8;
+                next.custom_eye_rgb = None;
+                let (eh, et) = rgb_to_hue_tone(next.eye_rgb());
+                st.eye_hue = eh;
+                st.eye_tone = et;
+                let (w, h) = (st.win_w, st.win_h);
+                st.layout(w, h);
+            }
+            st.appearance = next;
+            st.pending_cmd = StudioCommand::SetAppearance(next);
+        }
+    }
+}
+
+unsafe fn update_picker_bar_at(st: &mut StudioWindow, bar_view: Id, x_local: f32, width: f64) {
+    let t = (x_local / (width as f32).max(1.0)).clamp(0.0, 1.0);
+    let mut next = st.appearance;
+    if bar_view == st.coat_hue_view {
+        st.coat_hue = t;
+        st.coat_custom_open = true;
+        next.custom_coat_rgb = Some(tone_sb_to_rgb(st.coat_hue, st.coat_tone));
+    } else if bar_view == st.coat_tone_view {
+        st.coat_tone = t;
+        st.coat_custom_open = true;
+        next.custom_coat_rgb = Some(tone_sb_to_rgb(st.coat_hue, st.coat_tone));
+    } else if bar_view == st.eye_hue_view {
+        st.eye_hue = t;
+        st.eye_custom_open = true;
+        next.custom_eye_rgb = Some(tone_sb_to_rgb(st.eye_hue, st.eye_tone));
+    } else if bar_view == st.eye_tone_view {
+        st.eye_tone = t;
+        st.eye_custom_open = true;
+        next.custom_eye_rgb = Some(tone_sb_to_rgb(st.eye_hue, st.eye_tone));
+    } else {
+        return;
+    }
+    st.appearance = next;
+    st.pending_cmd = StudioCommand::SetAppearance(next);
+}
+
+extern "C" fn picker_bar_event(this: Id, _sel: *mut c_void, ev: Id) {
+    unsafe {
+        let (x, _) = arena_local_pt(this, ev);
+        let b: CGRect = msg0(this, c"bounds");
+        if let Some(st) = studio_instance() {
+            update_picker_bar_at(st, this, x, b.size.width);
+        }
+    }
+}
+
+extern "C" fn lock_swallow_event(_this: Id, _sel: *mut c_void, _ev: Id) {}
+
+extern "C" fn on_moves_toggle(_this: Id, _sel: *mut c_void, _sender: Id) {
+    unsafe {
+        if let Some(st) = studio_instance() {
+            st.all_moves_open = !st.all_moves_open;
+            let (w, h) = (st.win_w, st.win_h);
+            st.layout(w, h);
         }
     }
 }
@@ -1079,10 +1303,33 @@ extern "C" fn on_sheet_bones(_this: Id, _sel: *mut c_void, _sender: Id) {
     }
 }
 
-unsafe fn register_studio_classes() -> (Class, Class, Class, Class, Class, Class, Class, Class, Class, Class) {
+unsafe fn register_studio_classes() -> (Class, Class, Class, Class, Class, Class, Class, Class, Class, Class, Class, Class) {
     let flipped_cls = objc_allocateClassPair(cls(c"NSView"), c"CatFlippedView".as_ptr(), 0);
     class_addMethod(flipped_cls, sel(c"isFlipped"), view_is_flipped as *const c_void, c"c@:".as_ptr());
     objc_registerClassPair(flipped_cls);
+
+    let picker_cls = objc_allocateClassPair(cls(c"NSImageView"), c"CatPickerBarView".as_ptr(), 0);
+    for (name, imp, sig) in [
+        (c"isFlipped", view_is_flipped as *const c_void, c"c@:"),
+        (c"mouseDown:", picker_bar_event as *const c_void, c"v@:@"),
+        (c"mouseDragged:", picker_bar_event as *const c_void, c"v@:@"),
+    ] {
+        class_addMethod(picker_cls, sel(name), imp, sig.as_ptr());
+    }
+    objc_registerClassPair(picker_cls);
+
+    let lock_cls = objc_allocateClassPair(cls(c"NSView"), c"CatLockBackdropView".as_ptr(), 0);
+    for (name, imp, sig) in [
+        (c"isFlipped", view_is_flipped as *const c_void, c"c@:"),
+        (c"mouseDown:", lock_swallow_event as *const c_void, c"v@:@"),
+        (c"mouseDragged:", lock_swallow_event as *const c_void, c"v@:@"),
+        (c"mouseUp:", lock_swallow_event as *const c_void, c"v@:@"),
+        (c"rightMouseDown:", lock_swallow_event as *const c_void, c"v@:@"),
+        (c"scrollWheel:", lock_swallow_event as *const c_void, c"v@:@"),
+    ] {
+        class_addMethod(lock_cls, sel(name), imp, sig.as_ptr());
+    }
+    objc_registerClassPair(lock_cls);
 
     let pass_cls = objc_allocateClassPair(cls(c"NSView"), c"CatMetalPassView".as_ptr(), 0);
     class_addMethod(pass_cls, sel(c"isFlipped"), view_is_flipped as *const c_void, c"c@:".as_ptr());
@@ -1190,7 +1437,14 @@ unsafe fn register_studio_classes() -> (Class, Class, Class, Class, Class, Class
         (c"onStudioSoundToggle:", on_studio_sound_toggle as *const c_void, c"v@:@"),
         (c"onStudioUpdateClick:", on_studio_update_click as *const c_void, c"v@:@"),
         (c"onStudioCoffeeClick:", on_studio_coffee_click as *const c_void, c"v@:@"),
-        (c"onStudioAvatarClick:", on_studio_avatar_click as *const c_void, c"v@:@"),
+        (c"onStudioAnimalsToggle:", on_studio_animals_toggle as *const c_void, c"v@:@"),
+        (c"onDrawerClose:", on_drawer_close as *const c_void, c"v@:@"),
+        (c"onDrawerCat:", on_drawer_cat as *const c_void, c"v@:@"),
+        (c"onDrawerCard:", on_drawer_card as *const c_void, c"v@:@"),
+        (c"onDrawerShading:", on_drawer_shading as *const c_void, c"v@:@"),
+        (c"onCoatSwatch:", on_coat_swatch as *const c_void, c"v@:@"),
+        (c"onEyeSwatch:", on_eye_swatch as *const c_void, c"v@:@"),
+        (c"onMovesToggle:", on_moves_toggle as *const c_void, c"v@:@"),
         (c"onStudioDock:", on_studio_dock as *const c_void, c"v@:@"),
         (c"onMeowMenuItem:", on_meow_menu_item as *const c_void, c"v@:@"),
         (c"onRestoreMeow:", on_restore_meow as *const c_void, c"v@:@"),
@@ -1207,7 +1461,7 @@ unsafe fn register_studio_classes() -> (Class, Class, Class, Class, Class, Class
     }
     objc_registerClassPair(ctrl_cls);
 
-    (flipped_cls, pass_cls, play_cls, arena_cls, vol_cls, meow_cls, dock_btn_cls, stage_cls, strip_cls, ctrl_cls)
+    (flipped_cls, pass_cls, play_cls, arena_cls, vol_cls, meow_cls, dock_btn_cls, stage_cls, strip_cls, ctrl_cls, picker_cls, lock_cls)
 }
 
 unsafe fn make_meow_doc_view(flipped_cls: Class, meow_cls: Class, label_txt: &str) -> (Id, Id, Id) {
@@ -1225,9 +1479,9 @@ unsafe fn make_meow_doc_view(flipped_cls: Class, meow_cls: Class, label_txt: &st
 }
 
 impl StudioWindow {
-    pub fn create(metal: &MetalContext, coat: CoatId, backing: f64) -> Box<Self> {
+    pub fn create(metal: &MetalContext, appearance: PetAppearance, backing: f64) -> Box<Self> {
         unsafe {
-            let (flipped_cls, pass_cls, play_cls, arena_cls, vol_cls, meow_cls, dock_btn_cls, stage_cls, strip_cls, ctrl_cls) =
+            let (flipped_cls, pass_cls, play_cls, arena_cls, vol_cls, meow_cls, dock_btn_cls, stage_cls, strip_cls, ctrl_cls, picker_cls, lock_cls) =
                 register_studio_classes();
             let empty_cursor = make_empty_cursor();
             let ctrl: Id = msg0(ctrl_cls, c"new");
@@ -1270,28 +1524,25 @@ impl StudioWindow {
 
             let tab_play_btn = make_pill_btn(ctrl, c"onStudioTab:", 0, "Play", 13.0, true);
             let tab_sheet_btn = make_pill_btn(ctrl, c"onStudioTab:", 1, "Sprite sheet", 13.0, true);
+            let animals_btn = make_pill_btn(ctrl, c"onStudioAnimalsToggle:", 0, "Animals", 11.5, true);
+            let _: () = msg1(animals_btn, c"setImagePosition:", 2usize);
+            let _: () = msg1(animals_btn, c"setImageScaling:", 3usize);
             let desktop_mode_btn = make_pill_btn(ctrl, c"onStudioDesktopToggle:", 0, "Desktop: On", 11.5, true);
             let replace_btn = make_pill_btn(ctrl, c"onStudioReplaceToggle:", 0, "Pointer: Arrow", 11.5, false);
             let scroll_unlock_btn = make_pill_btn(ctrl, c"onStudioScrollUnlock:", 0, "Unlock Scroll", 11.0, true);
-            let coffee_btn = make_pill_btn(ctrl, c"onStudioCoffeeClick:", 0, "Buy coffee", 11.0, true);
+
+            let mut cup_buf = vec![0u8; 32 * 36 * 4];
+            draw_bmc_cup_bgra(&mut cup_buf, 32, 4.0, 2.0, 32.0);
+            let cup_img = nsimage_from_bgra(32, 36, &cup_buf, 15.0, 17.0);
+            let coffee_btn = make_pill_btn(ctrl, c"onStudioCoffeeClick:", 0, " Buy me a coffee", 11.0, true);
+            if !cup_img.is_null() {
+                let _: () = msg1(coffee_btn, c"setImage:", cup_img);
+                let _: () = msg1(coffee_btn, c"setImagePosition:", 2usize);
+            }
             let update_btn = make_pill_btn(ctrl, c"onStudioUpdateClick:", 0, "Update", 11.0, false);
             let sound_btn = make_pill_btn(ctrl, c"onStudioSoundToggle:", 0, "", 12.0, false);
 
-            let mut pet_avatar_btns = Vec::with_capacity(CoatId::ALL.len());
-            for (idx, _) in CoatId::ALL.iter().enumerate() {
-                let b: Id = msg1(msg0::<Id>(cls(c"NSButton"), c"alloc"), c"initWithFrame:", CGRect::new(0.0, 0.0, 38.0, 38.0));
-                let _: () = msg1(b, c"setBordered:", NO);
-                let _: () = msg1(b, c"setButtonType:", 0usize);
-                let _: () = msg1(b, c"setImagePosition:", 1usize);
-                let _: () = msg1(b, c"setImageScaling:", 3usize);
-                let _: () = msg1(b, c"setTarget:", ctrl);
-                let _: () = msg1(b, c"setAction:", sel(c"onStudioAvatarClick:"));
-                let _: () = msg1(b, c"setTag:", idx as isize);
-                let _: () = msg1(header_view, c"addSubview:", b);
-                pet_avatar_btns.push(b);
-            }
-
-            for v in [tab_play_btn, tab_sheet_btn, scroll_unlock_btn, desktop_mode_btn, replace_btn, coffee_btn, update_btn, sound_btn] {
+            for v in [tab_play_btn, tab_sheet_btn, animals_btn, scroll_unlock_btn, desktop_mode_btn, replace_btn, coffee_btn, update_btn, sound_btn] {
                 let _: () = msg1(header_view, c"addSubview:", v);
             }
 
@@ -1412,6 +1663,27 @@ impl StudioWindow {
             let d_root: Id = msg0(dock_bg, c"layer");
             let _: () = msg1(d_root, c"addSublayer:", load_progress_layer);
 
+            let mut featured_btns = Vec::with_capacity(FEATURED_DOCK.len());
+            for &(lbl, dock_idx) in &FEATURED_DOCK {
+                let b: Id = msg1(msg0::<Id>(cls(c"NSButton"), c"alloc"), c"initWithFrame:", CGRect::new(0.0, 0.0, 180.0, 62.0));
+                let _: () = msg1(b, c"setBordered:", NO);
+                let _: () = msg1(b, c"setButtonType:", 0usize);
+                let _: () = msg1(b, c"setTarget:", ctrl);
+                let _: () = msg1(b, c"setAction:", sel(c"onStudioDock:"));
+                let _: () = msg1(b, c"setTag:", dock_idx as isize);
+                let _: () = msg1(b, c"setImagePosition:", 2usize);
+                let _: () = msg1(b, c"setImageScaling:", 3usize);
+                style_view(b, [0.972, 0.972, 0.964, 1.0], 14.0, 1.0, [0.86, 0.86, 0.84, 1.0]);
+                let astr = make_attributed(lbl, 12.5, true, [0.14, 0.14, 0.14], 0);
+                let _: () = msg1(b, c"setAttributedTitle:", astr);
+                let _: () = msg0(astr, c"release");
+                let _: () = msg1(play_container, c"addSubview:", b);
+                featured_btns.push(b);
+            }
+            let moves_toggle_btn = make_pill_btn(ctrl, c"onMovesToggle:", 0, "All moves", 11.0, true);
+            paint_pill(moves_toggle_btn, "All moves", 11.0, true, false, 14.0);
+            let _: () = msg1(play_container, c"addSubview:", moves_toggle_btn);
+
             // Transparent Metal overlay added last onto play_container so pet paws + #dot render on top of arena, meow.txt, and dock while passing all clicks through
             let play_metal_view: Id = msg1(msg0::<Id>(pass_cls, c"alloc"), c"initWithFrame:", CGRect::new(0.0, 0.0, win_w, win_h - 66.0));
             let play_surface = metal.create_surface(play_metal_view, win_w, win_h - 66.0, backing);
@@ -1456,7 +1728,7 @@ impl StudioWindow {
 
             let mut clip_btns = Vec::with_capacity(ClipId::ALL.len());
             for (idx, clip) in ClipId::ALL.iter().enumerate() {
-                let name = clip.sheet_label(coat.animal());
+                let name = clip.sheet_label(appearance.animal());
                 let b = make_pill_btn(ctrl, c"onSheetClip:", idx as isize, name, 11.0, false);
                 let _: () = msg1(inspector_card, c"addSubview:", b);
                 clip_btns.push(b);
@@ -1512,15 +1784,153 @@ impl StudioWindow {
             let sm_root: Id = msg0(strip_metal_view, c"layer");
             let _: () = msg1(sm_root, c"addSublayer:", strip_cursor_layer);
 
-            let arena_w = win_w as f32;
-            let arena_h = (win_h - 180.0) as f32;
-            let mut play_ctrl = PetController::new(coat, arena_w * 0.52, arena_h * 0.55, 1.25, false);
+            let arena_w = (win_w - 392.0) as f32;
+            let arena_h = (win_h - 66.0 - 154.0) as f32;
+            let mut play_ctrl = PetController::new_pet(appearance, arena_w * 0.52, arena_h * 0.55, 1.25, false);
             play_ctrl.set_bounds(arena_w, arena_h);
             let mut play_yarn = YarnBall::new();
             play_yarn.set_bounds(76.0, arena_w - 30.0, 30.0, arena_h - 24.0, 1.25, true);
             play_yarn.x = arena_w * 0.34;
             play_yarn.z = (arena_h * 0.36) / SIN_E;
 
+            // -------- Right "Choose your animal" Drawer --------
+            let drawer_view: Id = msg1(msg0::<Id>(flipped_cls, c"alloc"), c"initWithFrame:", CGRect::new(win_w - 384.0, 72.0, 372.0, win_h - 84.0));
+            style_view(drawer_view, [0.975, 0.975, 0.968, 0.99], 18.0, 1.0, [0.84, 0.84, 0.82, 1.0]);
+            let _: () = msg1(root_view, c"addSubview:", drawer_view);
+
+            let drawer_title_lbl = make_label("Choose your animal", 15.0, true, [0.10, 0.10, 0.10], 0);
+            let _: () = msg1(drawer_view, c"addSubview:", drawer_title_lbl);
+            let drawer_close_btn = make_pill_btn(ctrl, c"onDrawerClose:", 0, "✕", 12.0, true);
+            paint_pill(drawer_close_btn, "✕", 12.0, true, true, 13.0);
+            let _: () = msg1(drawer_view, c"addSubview:", drawer_close_btn);
+
+            let mut drawer_cat_btns = Vec::with_capacity(PetCategory::ALL.len());
+            for (ci, &cat) in PetCategory::ALL.iter().enumerate() {
+                let b = make_pill_btn(ctrl, c"onDrawerCat:", ci as isize, cat.label(), 11.0, true);
+                let _: () = msg1(drawer_view, c"addSubview:", b);
+                drawer_cat_btns.push(b);
+            }
+
+            let drawer_scroll: Id = msg1(msg0::<Id>(cls(c"NSScrollView"), c"alloc"), c"initWithFrame:", CGRect::new(10.0, 82.0, 352.0, 320.0));
+            let _: () = msg1(drawer_scroll, c"setHasVerticalScroller:", YES);
+            let _: () = msg1(drawer_scroll, c"setDrawsBackground:", NO);
+            let _: () = msg1(drawer_scroll, c"setBorderType:", 0usize);
+            let drawer_doc: Id = msg1(msg0::<Id>(flipped_cls, c"alloc"), c"initWithFrame:", CGRect::new(0.0, 0.0, 352.0, 320.0));
+            let _: () = msg1(drawer_scroll, c"setDocumentView:", drawer_doc);
+            let _: () = msg1(drawer_view, c"addSubview:", drawer_scroll);
+
+            let mut drawer_card_views = Vec::with_capacity(13);
+            let mut drawer_card_imgs = Vec::with_capacity(13);
+            let mut drawer_card_badges = Vec::with_capacity(13);
+            let mut drawer_card_btns = Vec::with_capacity(13);
+            for slot in 0..13 {
+                let cv: Id = msg1(msg0::<Id>(flipped_cls, c"alloc"), c"initWithFrame:", CGRect::new(0.0, 0.0, 108.0, 82.0));
+                style_view(cv, [0.992, 0.992, 0.986, 1.0], 14.0, 1.0, [0.87, 0.87, 0.85, 1.0]);
+                let iv: Id = msg1(msg0::<Id>(cls(c"NSImageView"), c"alloc"), c"initWithFrame:", CGRect::new(22.0, 4.0, 64.0, 50.0));
+                let _: () = msg1(iv, c"setImageScaling:", 3usize);
+                let _: () = msg1(cv, c"addSubview:", iv);
+                let badge = make_pill_btn(ctrl, c"onDrawerCard:", slot as isize, "", 10.0, true);
+                let _: () = msg1(cv, c"addSubview:", badge);
+                let hit: Id = msg1(msg0::<Id>(cls(c"NSButton"), c"alloc"), c"initWithFrame:", CGRect::new(0.0, 0.0, 108.0, 82.0));
+                let _: () = msg1(hit, c"setBordered:", NO);
+                let _: () = msg1(hit, c"setTransparent:", YES);
+                let _: () = msg1(hit, c"setTarget:", ctrl);
+                let _: () = msg1(hit, c"setAction:", sel(c"onDrawerCard:"));
+                let _: () = msg1(hit, c"setTag:", slot as isize);
+                let _: () = msg1(cv, c"addSubview:", hit);
+                let _: () = msg1(drawer_doc, c"addSubview:", cv);
+                drawer_card_views.push(cv);
+                drawer_card_imgs.push(iv);
+                drawer_card_badges.push(badge);
+                drawer_card_btns.push(hit);
+            }
+
+            let drawer_custom_panel: Id = msg1(msg0::<Id>(flipped_cls, c"alloc"), c"initWithFrame:", CGRect::new(10.0, 410.0, 352.0, 176.0));
+            let _: () = msg1(drawer_view, c"addSubview:", drawer_custom_panel);
+            let drawer_div_layer: Id = msg0(cls(c"CALayer"), c"layer");
+            let _: () = msg1(drawer_div_layer, c"setBackgroundColor:", cg_color(0.86, 0.86, 0.84, 1.0));
+            let cp_layer: Id = msg0(drawer_custom_panel, c"layer");
+            let _: () = msg1(cp_layer, c"addSublayer:", drawer_div_layer);
+
+            let shade_lbl = make_label("Shading", 12.0, true, [0.12, 0.12, 0.12], 0);
+            let shade_sub_lbl = make_label("Soft light and shadow", 10.5, false, [0.46, 0.46, 0.44], 0);
+            let shade_toggle_btn = make_pill_btn(ctrl, c"onDrawerShading:", 0, "On", 11.0, true);
+            for v in [shade_lbl, shade_sub_lbl, shade_toggle_btn] {
+                let _: () = msg1(drawer_custom_panel, c"addSubview:", v);
+            }
+
+            let mut rb_buf = vec![0u8; 36 * 36 * 4];
+            draw_rainbow_dot_bgra(&mut rb_buf, 36, 18.0, 18.0, 14.0);
+            let rainbow_img = nsimage_from_bgra(36, 36, &rb_buf, 22.0, 22.0);
+
+            let make_swatch_circle = |action: &CStr, tag: isize| -> Id {
+                let b: Id = msg1(msg0::<Id>(cls(c"NSButton"), c"alloc"), c"initWithFrame:", CGRect::new(0.0, 0.0, 24.0, 24.0));
+                let _: () = msg1(b, c"setBordered:", NO);
+                let _: () = msg1(b, c"setButtonType:", 0usize);
+                let _: () = msg1(b, c"setTitle:", ns_string(""));
+                let _: () = msg1(b, c"setTarget:", ctrl);
+                let _: () = msg1(b, c"setAction:", sel(action));
+                let _: () = msg1(b, c"setTag:", tag);
+                let _: () = msg1(drawer_custom_panel, c"addSubview:", b);
+                b
+            };
+            let make_rainbow_circle = |action: &CStr| -> Id {
+                let b = make_swatch_circle(action, -1);
+                let _: () = msg1(b, c"setImagePosition:", 1usize);
+                let _: () = msg1(b, c"setImageScaling:", 3usize);
+                if !rainbow_img.is_null() {
+                    let _: () = msg1(b, c"setImage:", rainbow_img);
+                }
+                b
+            };
+            let make_bar = || -> Id {
+                let iv: Id = msg1(msg0::<Id>(picker_cls, c"alloc"), c"initWithFrame:", CGRect::new(0.0, 0.0, 160.0, 20.0));
+                let _: () = msg1(iv, c"setEditable:", NO);
+                let _: () = msg1(iv, c"setImageScaling:", 1usize);
+                let _: () = msg1(drawer_custom_panel, c"addSubview:", iv);
+                iv
+            };
+
+            let coat_sec_lbl = make_label("Coat colours", 11.5, true, [0.16, 0.16, 0.16], 0);
+            let _: () = msg1(drawer_custom_panel, c"addSubview:", coat_sec_lbl);
+            let coat_swatch_btns: Vec<Id> = (0..8).map(|i| make_swatch_circle(c"onCoatSwatch:", i as isize)).collect();
+            let coat_custom_btn = make_rainbow_circle(c"onCoatSwatch:");
+            let coat_hue_view = make_bar();
+            let coat_tone_view = make_bar();
+
+            let eye_sec_lbl = make_label("Eye ring colours", 11.5, true, [0.16, 0.16, 0.16], 0);
+            let _: () = msg1(drawer_custom_panel, c"addSubview:", eye_sec_lbl);
+            let eye_swatch_btns: Vec<Id> = (0..EYE_PRESETS.len()).map(|i| make_swatch_circle(c"onEyeSwatch:", i as isize)).collect();
+            let eye_custom_btn = make_rainbow_circle(c"onEyeSwatch:");
+            let eye_hue_view = make_bar();
+            let eye_tone_view = make_bar();
+
+            // -------- Online-Only Mandatory Update Lock Overlay --------
+            let lock_view: Id = msg1(msg0::<Id>(lock_cls, c"alloc"), c"initWithFrame:", CGRect::new(0.0, 0.0, win_w, win_h));
+            style_view(lock_view, [0.08, 0.08, 0.10, 0.56], 0.0, 0.0, [0.0; 4]);
+            let _: () = msg1(lock_view, c"setHidden:", YES);
+            let lock_card: Id = msg1(msg0::<Id>(flipped_cls, c"alloc"), c"initWithFrame:", CGRect::new(0.0, 0.0, 440.0, 240.0));
+            style_view(lock_card, [0.985, 0.985, 0.978, 1.0], 20.0, 1.0, [0.80, 0.80, 0.78, 1.0]);
+            let _: () = msg1(lock_view, c"addSubview:", lock_card);
+            let lock_icon_iv: Id = msg1(msg0::<Id>(cls(c"NSImageView"), c"alloc"), c"initWithFrame:", CGRect::new(192.0, 16.0, 56.0, 56.0));
+            let _: () = msg1(lock_icon_iv, c"setImageScaling:", 3usize);
+            let lock_title_lbl = make_label("Update Required", 18.0, true, [0.08, 0.08, 0.08], 1);
+            let lock_body_lbl = make_label("A new version of Pet cursor is ready.", 12.5, false, [0.28, 0.28, 0.28], 1);
+            let lock_install_btn = make_pill_btn(ctrl, c"onStudioUpdateClick:", 0, "Install Update & Restart", 13.0, true);
+            paint_amber_pill(lock_install_btn, "Install Update & Restart", 13.0, true, true, 16.0);
+            let lock_coffee_btn = make_pill_btn(ctrl, c"onStudioCoffeeClick:", 0, " Buy me a coffee", 11.5, true);
+            if !cup_img.is_null() {
+                let _: () = msg1(lock_coffee_btn, c"setImage:", cup_img);
+                let _: () = msg1(lock_coffee_btn, c"setImagePosition:", 2usize);
+            }
+            paint_coffee_pill(lock_coffee_btn, " Buy me a coffee", 11.5, 16.0);
+            for v in [lock_icon_iv, lock_title_lbl, lock_body_lbl, lock_install_btn, lock_coffee_btn] {
+                let _: () = msg1(lock_card, c"addSubview:", v);
+            }
+            let _: () = msg1(root_view, c"addSubview:", lock_view);
+
+            let (ch, ct) = rgb_to_hue_tone(appearance.coat_rgb());
+            let (eh, et) = rgb_to_hue_tone(appearance.eye_rgb());
             let strip_frames = vec![GpuFrame::default(); 16];
 
             let mut st = Box::new(Self {
@@ -1534,13 +1944,54 @@ impl StudioWindow {
                 title_lbl,
                 tab_play_btn,
                 tab_sheet_btn,
-                pet_avatar_btns,
+                animals_btn,
                 scroll_unlock_btn,
                 desktop_mode_btn,
                 replace_btn,
                 coffee_btn,
                 update_btn,
                 sound_btn,
+                drawer_open: true,
+                drawer_cat: appearance.species.category(),
+                coat_custom_open: appearance.custom_coat_rgb.is_some(),
+                eye_custom_open: appearance.custom_eye_rgb.is_some(),
+                coat_hue: ch,
+                coat_tone: ct,
+                eye_hue: eh,
+                eye_tone: et,
+                drawer_view,
+                drawer_title_lbl,
+                drawer_close_btn,
+                drawer_cat_btns,
+                drawer_scroll,
+                drawer_doc,
+                drawer_card_views,
+                drawer_card_imgs,
+                drawer_card_badges,
+                drawer_card_btns,
+                drawer_custom_panel,
+                drawer_div_layer,
+                shade_lbl,
+                shade_sub_lbl,
+                shade_toggle_btn,
+                coat_sec_lbl,
+                coat_swatch_btns,
+                coat_custom_btn,
+                coat_hue_view,
+                coat_tone_view,
+                eye_sec_lbl,
+                eye_swatch_btns,
+                eye_custom_btn,
+                eye_hue_view,
+                eye_tone_view,
+                lock_view,
+                lock_card,
+                lock_icon_iv,
+                lock_title_lbl,
+                lock_body_lbl,
+                lock_install_btn,
+                lock_coffee_btn,
+                was_lock_shown: false,
                 play_container,
                 play_arena_view,
                 play_metal_view,
@@ -1565,6 +2016,9 @@ impl StudioWindow {
                 dock_bg,
                 dock_halos,
                 dock_btns,
+                featured_btns,
+                moves_toggle_btn,
+                all_moves_open: false,
                 dock_hover_idx: None,
                 dock_anim_prev: None,
                 dock_anim_phase: 0.0,
@@ -1652,22 +2106,25 @@ impl StudioWindow {
                 win_w,
                 win_h,
                 backing,
-                coat,
+                appearance,
                 volume: 0.5,
                 sound_on: true,
                 listen_ok: false,
                 pending_cmd: StudioCommand::None,
-                cached_thumb_coat: None,
+                cached_thumb_app: None,
+                cached_grid_shading: None,
                 gpu_frame: Box::new(GpuFrame::default()),
                 strip_frames,
-                avatar_imgs: Vec::new(),
+                species_imgs: Vec::new(),
                 dock_imgs: Vec::new(),
+                _cup_img: cup_img,
+                _rainbow_img: rainbow_img,
             });
 
             STUDIO_PTR = &mut *st;
-            st.rebuild_pet_avatars(metal);
-            st.rebuild_dock_icons(metal, coat);
-            st.refresh_avatar_rings();
+            st.rebuild_species_thumbnails(metal);
+            st.rebuild_dock_icons(metal, appearance);
+            st.refresh_drawer_ui();
             st.refresh_vol_ui();
             st.layout(win_w, win_h);
             st.refresh_tab_buttons();
@@ -1686,6 +2143,7 @@ impl StudioWindow {
             && self.tab == StudioTab::Play
             && self.play_inside
             && self.meow_card.open_modal == 0
+            && !is_update_locked()
     }
 
     pub fn set_play_cursor_hidden(&mut self, hide_arrow: bool, draw_soft_dot: bool) {
@@ -1962,9 +2420,45 @@ impl StudioWindow {
             let cv: Id = msg0(self.window, c"contentView");
             let cf: CGRect = msg0(cv, c"bounds");
             let top_in_win = (wf.origin.y + cf.size.height) - gy_cocoa;
-            self.play_inside = unoccluded && self.tab == StudioTab::Play && top_in_win >= 66.0;
+            let x_in_win = gx_cocoa - wf.origin.x;
+            self.play_inside = unoccluded
+                && self.tab == StudioTab::Play
+                && top_in_win >= 66.0
+                && !is_update_locked()
+                && x_in_win < self.left_stage_w();
             unoccluded
         }
+    }
+
+    #[inline]
+    fn left_stage_w(&self) -> f64 {
+        if self.drawer_open {
+            (self.win_w - 392.0).max(460.0)
+        } else {
+            self.win_w
+        }
+    }
+
+    pub fn demo_configure_v2(
+        &mut self,
+        coat_custom: bool,
+        eye_custom: bool,
+        all_moves: bool,
+    ) {
+        self.coat_custom_open = coat_custom;
+        self.eye_custom_open = eye_custom;
+        self.all_moves_open = all_moves;
+        let (w, h) = (self.win_w, self.win_h);
+        self.layout(w, h);
+        self.refresh_drawer_ui();
+    }
+
+    pub fn trigger_volume_key(&mut self, loud: f32) {
+        self.play_ctrl.meow(loud);
+        self.play_demo.active_btn = Some(7);
+        self.play_demo.mode = 0;
+        self.play_demo.timer = 1.1;
+        self.refresh_dock_highlight();
     }
 
     fn open_meow_modal(&mut self, kind: u8) {
@@ -2033,20 +2527,30 @@ impl StudioWindow {
     pub fn sync_header_state(
         &mut self,
         metal: &MetalContext,
-        coat: CoatId,
+        appearance: PetAppearance,
         paused: bool,
         cursor_replace: bool,
         sound: bool,
         volume: f32,
         listen_ok: bool,
     ) {
-        if self.coat != coat {
-            self.coat = coat;
-            self.play_ctrl.set_coat(coat);
+        if self.appearance != appearance {
+            self.appearance = appearance;
+            self.drawer_cat = appearance.species.category();
+            let (ch, ct) = rgb_to_hue_tone(appearance.coat_rgb());
+            let (eh, et) = rgb_to_hue_tone(appearance.eye_rgb());
+            self.coat_hue = ch;
+            self.coat_tone = ct;
+            self.eye_hue = eh;
+            self.eye_tone = et;
+            self.play_ctrl.set_appearance(appearance);
             self.turntable_dirty = true;
             self.cached_strip_key = None;
-            self.rebuild_dock_icons(metal, coat);
-            self.refresh_avatar_rings();
+            self.rebuild_species_thumbnails(metal);
+            self.rebuild_dock_icons(metal, appearance);
+            let (w, h) = (self.win_w, self.win_h);
+            self.refresh_drawer_grid(w, h);
+            self.refresh_drawer_ui();
             self.refresh_sheet_controls();
         }
         if (self.volume - volume).abs() > 0.01 || self.sound_on != sound {
@@ -2056,6 +2560,14 @@ impl StudioWindow {
         }
         self.listen_ok = listen_ok;
         unsafe {
+            paint_amber_pill(
+                self.animals_btn,
+                &format!(" {}", self.appearance.species.short_label()),
+                11.0,
+                true,
+                self.drawer_open,
+                16.0,
+            );
             let d_txt = if paused { "Desktop: Off" } else { "Desktop: On" };
             paint_amber_pill(self.desktop_mode_btn, d_txt, 11.5, true, !paused, 16.0);
             let r_txt = if cursor_replace { "Pointer: Dot" } else { "Pointer: Arrow" };
@@ -2064,7 +2576,7 @@ impl StudioWindow {
             if !listen_ok {
                 paint_amber_pill(self.scroll_unlock_btn, "Unlock Scroll", 11.0, true, true, 16.0);
             }
-            paint_coffee_pill(self.coffee_btn, "Buy coffee", 11.0, 16.0);
+            paint_coffee_pill(self.coffee_btn, " Buy me a coffee", 11.0, 16.0);
             match current_state() {
                 UpdateState::Available { version, .. } => {
                     paint_amber_pill(self.update_btn, &format!("v{version}!"), 11.0, true, true, 16.0);
@@ -2101,15 +2613,193 @@ impl StudioWindow {
                 paint_pill(self.sound_btn, if sound { "On" } else { "Mute" }, 11.5, false, false, 16.0);
             }
         }
+        self.refresh_lock_overlay();
     }
 
-    fn refresh_avatar_rings(&self) {
+    fn refresh_lock_overlay(&mut self) {
+        let locked = is_update_locked();
         unsafe {
-            for (i, &c) in CoatId::ALL.iter().enumerate() {
-                let active = c == self.coat;
-                let bg = if active { [0.99, 0.99, 0.98, 1.0] } else { [0.96, 0.96, 0.945, 0.85] };
-                let bd = if active { [0.914, 0.710, 0.227, 1.0] } else { [0.83, 0.83, 0.81, 0.9] };
-                style_view(self.pet_avatar_btns[i], bg, 19.0, if active { 2.4 } else { 1.0 }, bd);
+            let _: () = msg1(self.lock_view, c"setHidden:", if locked { NO } else { YES });
+            if !locked {
+                return;
+            }
+            let (title, body, btn_lbl) = match current_state() {
+                UpdateState::Available { version, .. } => (
+                    "Update Required",
+                    format!(
+                        "Pet cursor v{version} is ready (current: v{APP_VERSION}).\nUpdate inside the app to continue using Pet cursor."
+                    ),
+                    format!("Install v{version} & Restart"),
+                ),
+                UpdateState::Downloading { version } => (
+                    "Downloading Update...",
+                    format!("Downloading Pet cursor v{version}. Please keep the app open."),
+                    format!("Downloading v{version}..."),
+                ),
+                UpdateState::Installing { version } => (
+                    "Installing Update...",
+                    format!("Installing Pet cursor v{version} and relaunching automatically..."),
+                    "Restarting...".to_string(),
+                ),
+                _ => (
+                    "Update Required",
+                    "A required update is available.".to_string(),
+                    "Install Update".to_string(),
+                ),
+            };
+            set_label_text(self.lock_title_lbl, title, 18.0, true, [0.08, 0.08, 0.08], 1);
+            set_label_text(self.lock_body_lbl, &body, 12.5, false, [0.28, 0.28, 0.28], 1);
+            paint_amber_pill(self.lock_install_btn, &btn_lbl, 13.0, true, true, 16.0);
+        }
+    }
+
+    fn refresh_drawer_ui(&mut self) {
+        unsafe {
+            let _: () = msg1(self.drawer_view, c"setHidden:", if self.drawer_open { NO } else { YES });
+            paint_amber_pill(
+                self.animals_btn,
+                &format!(" {}", self.appearance.species.short_label()),
+                11.0,
+                true,
+                self.drawer_open,
+                16.0,
+            );
+            for (ci, &cat) in PetCategory::ALL.iter().enumerate() {
+                let active = cat == self.drawer_cat;
+                let bg = if active { [0.12, 0.12, 0.13, 1.0] } else { [0.93, 0.93, 0.915, 1.0] };
+                let fg = if active { [0.99, 0.99, 0.98] } else { [0.24, 0.24, 0.24] };
+                let bd = if active { [0.10, 0.10, 0.11, 1.0] } else { [0.85, 0.85, 0.83, 1.0] };
+                style_view(self.drawer_cat_btns[ci], bg, 13.0, 1.0, bd);
+                let astr = make_attributed(cat.label(), 10.5, true, fg, 1);
+                let _: () = msg1(self.drawer_cat_btns[ci], c"setAttributedTitle:", astr);
+                let _: () = msg0(astr, c"release");
+            }
+            let list = self.drawer_cat.species();
+            for (slot, &sp) in list.iter().enumerate() {
+                let selected = sp == self.appearance.species;
+                let card_bg = if selected { [0.995, 0.988, 0.955, 1.0] } else { [0.992, 0.992, 0.986, 1.0] };
+                let card_bd = if selected { [0.914, 0.710, 0.227, 1.0] } else { [0.86, 0.86, 0.84, 1.0] };
+                style_view(self.drawer_card_views[slot], card_bg, 14.0, if selected { 2.0 } else { 1.0 }, card_bd);
+                paint_amber_pill(self.drawer_card_badges[slot], sp.label(), 9.5, true, selected, 9.0);
+                if let Some(&img) = self.species_imgs.get(sp as usize) {
+                    if !img.is_null() {
+                        let _: () = msg1(self.drawer_card_imgs[slot], c"setImage:", img);
+                    }
+                }
+            }
+            paint_amber_pill(
+                self.shade_toggle_btn,
+                if self.appearance.shading { "On" } else { "Off" },
+                11.0,
+                true,
+                self.appearance.shading,
+                13.0,
+            );
+            let presets = self.appearance.species.coat_presets();
+            for (i, &btn) in self.coat_swatch_btns.iter().enumerate() {
+                if let Some(p) = presets.get(i) {
+                    let _: () = msg1(btn, c"setHidden:", NO);
+                    let r = ((p.hex >> 16) & 0xFF) as f64 / 255.0;
+                    let g = ((p.hex >> 8) & 0xFF) as f64 / 255.0;
+                    let b = (p.hex & 0xFF) as f64 / 255.0;
+                    let sel = self.appearance.custom_coat_rgb.is_none() && self.appearance.coat_preset as usize == i;
+                    let bd = if sel { [0.12, 0.12, 0.12, 1.0] } else { [0.78, 0.78, 0.76, 1.0] };
+                    style_view(btn, [r, g, b, 1.0], 11.0, if sel { 2.4 } else { 1.0 }, bd);
+                } else {
+                    let _: () = msg1(btn, c"setHidden:", YES);
+                }
+            }
+            let c_cust = self.appearance.custom_coat_rgb.is_some() || self.coat_custom_open;
+            style_view(
+                self.coat_custom_btn,
+                [0.97, 0.97, 0.96, 1.0],
+                11.0,
+                if c_cust { 2.4 } else { 1.0 },
+                if c_cust { [0.12, 0.12, 0.12, 1.0] } else { [0.78, 0.78, 0.76, 1.0] },
+            );
+
+            for (i, preset) in EYE_PRESETS.iter().enumerate() {
+                let hex = preset.hex.unwrap_or_else(|| self.appearance.species.default_eye_hex());
+                let r = ((hex >> 16) & 0xFF) as f64 / 255.0;
+                let g = ((hex >> 8) & 0xFF) as f64 / 255.0;
+                let b = (hex & 0xFF) as f64 / 255.0;
+                let sel = self.appearance.custom_eye_rgb.is_none() && self.appearance.eye_preset as usize == i;
+                let bd = if sel { [0.12, 0.12, 0.12, 1.0] } else { [0.78, 0.78, 0.76, 1.0] };
+                style_view(self.eye_swatch_btns[i], [r, g, b, 1.0], 11.0, if sel { 2.4 } else { 1.0 }, bd);
+            }
+            let e_cust = self.appearance.custom_eye_rgb.is_some() || self.eye_custom_open;
+            style_view(
+                self.eye_custom_btn,
+                [0.97, 0.97, 0.96, 1.0],
+                11.0,
+                if e_cust { 2.4 } else { 1.0 },
+                if e_cust { [0.12, 0.12, 0.12, 1.0] } else { [0.78, 0.78, 0.76, 1.0] },
+            );
+
+            let _: () = msg1(self.coat_hue_view, c"setHidden:", if self.coat_custom_open { NO } else { YES });
+            let _: () = msg1(self.coat_tone_view, c"setHidden:", if self.coat_custom_open { NO } else { YES });
+            let _: () = msg1(self.eye_hue_view, c"setHidden:", if self.eye_custom_open { NO } else { YES });
+            let _: () = msg1(self.eye_tone_view, c"setHidden:", if self.eye_custom_open { NO } else { YES });
+
+            if self.coat_custom_open {
+                let mut hbuf = vec![0u8; 256 * 22 * 4];
+                draw_hue_bar_bgra(&mut hbuf, 256, 6.0, 5.0, 244.0, 12.0, self.coat_hue);
+                let himg = nsimage_from_bgra(256, 22, &hbuf, 256.0, 22.0);
+                if !himg.is_null() {
+                    let _: () = msg1(self.coat_hue_view, c"setImage:", himg);
+                    let _: () = msg0(himg, c"release");
+                }
+                let mut tbuf = vec![0u8; 256 * 22 * 4];
+                draw_tone_bar_bgra(&mut tbuf, 256, 6.0, 5.0, 244.0, 12.0, self.coat_hue, self.coat_tone);
+                let timg = nsimage_from_bgra(256, 22, &tbuf, 256.0, 22.0);
+                if !timg.is_null() {
+                    let _: () = msg1(self.coat_tone_view, c"setImage:", timg);
+                    let _: () = msg0(timg, c"release");
+                }
+            }
+            if self.eye_custom_open {
+                let mut hbuf = vec![0u8; 256 * 22 * 4];
+                draw_hue_bar_bgra(&mut hbuf, 256, 6.0, 5.0, 244.0, 12.0, self.eye_hue);
+                let himg = nsimage_from_bgra(256, 22, &hbuf, 256.0, 22.0);
+                if !himg.is_null() {
+                    let _: () = msg1(self.eye_hue_view, c"setImage:", himg);
+                    let _: () = msg0(himg, c"release");
+                }
+                let mut tbuf = vec![0u8; 256 * 22 * 4];
+                draw_tone_bar_bgra(&mut tbuf, 256, 6.0, 5.0, 244.0, 12.0, self.eye_hue, self.eye_tone);
+                let timg = nsimage_from_bgra(256, 22, &tbuf, 256.0, 22.0);
+                if !timg.is_null() {
+                    let _: () = msg1(self.eye_tone_view, c"setImage:", timg);
+                    let _: () = msg0(timg, c"release");
+                }
+            }
+        }
+    }
+
+    fn refresh_drawer_grid(&self, _w: f64, _h: f64) {
+        unsafe {
+            let sr: CGRect = msg0(self.drawer_scroll, c"bounds");
+            let sw = (sr.size.width - 16.0).max(240.0);
+            let cw = ((sw - 18.0) / 3.0).max(74.0);
+            let list = self.drawer_cat.species();
+            let rows = (list.len() + 2) / 3;
+            let doc_h = ((rows as f64) * 88.0 + 8.0).max(sr.size.height);
+            let _: () = msg1(self.drawer_doc, c"setFrame:", CGRect::new(0.0, 0.0, sw, doc_h));
+            for slot in 0..13 {
+                let cv = self.drawer_card_views[slot];
+                if slot < list.len() {
+                    let col = (slot % 3) as f64;
+                    let row = (slot / 3) as f64;
+                    let cx = 4.0 + col * (cw + 5.0);
+                    let cy = 4.0 + row * 88.0;
+                    let _: () = msg1(cv, c"setHidden:", NO);
+                    let _: () = msg1(cv, c"setFrame:", CGRect::new(cx, cy, cw, 82.0));
+                    let _: () = msg1(self.drawer_card_imgs[slot], c"setFrame:", CGRect::new((cw - 62.0) * 0.5, 4.0, 62.0, 52.0));
+                    let _: () = msg1(self.drawer_card_badges[slot], c"setFrame:", CGRect::new(6.0, 58.0, cw - 12.0, 18.0));
+                    let _: () = msg1(self.drawer_card_btns[slot], c"setFrame:", CGRect::new(0.0, 0.0, cw, 82.0));
+                } else {
+                    let _: () = msg1(cv, c"setHidden:", YES);
+                }
             }
         }
     }
@@ -2145,7 +2835,7 @@ impl StudioWindow {
     fn refresh_sheet_controls(&mut self) {
         let meta = self.sheet_clip.meta();
         let n_frames = meta.frames.max(1);
-        let animal = self.coat.animal();
+        let animal = self.appearance.animal();
         unsafe {
             for (i, &clip) in ClipId::ALL.iter().enumerate() {
                 let name = clip.sheet_label(animal);
@@ -2243,6 +2933,15 @@ impl StudioWindow {
                 let _: () = msg1(self.dock_btns[i], c"setAttributedTitle:", astr);
                 let _: () = msg0(astr, c"release");
             }
+            for (fi, &(flbl, dock_idx)) in FEATURED_DOCK.iter().enumerate() {
+                let active = self.play_demo.active_btn == Some(dock_idx);
+                let bg = if active { [0.995, 0.955, 0.820, 1.0] } else { [0.972, 0.972, 0.964, 1.0] };
+                let bd = if active { [0.914, 0.710, 0.227, 1.0] } else { [0.86, 0.86, 0.84, 1.0] };
+                style_view(self.featured_btns[fi], bg, 14.0, if active { 2.0 } else { 1.0 }, bd);
+                let astr = make_attributed(flbl, 12.5, true, [0.14, 0.14, 0.14], 0);
+                let _: () = msg1(self.featured_btns[fi], c"setAttributedTitle:", astr);
+                let _: () = msg0(astr, c"release");
+            }
             if self.play_demo.mode == 3 && self.play_demo.timer > 0.0 {
                 let bframe: CGRect = msg0(self.dock_btns[5], c"frame");
                 let frac = (1.0 - (self.play_demo.timer / 3.0)).clamp(0.0, 1.0) as f64;
@@ -2259,20 +2958,24 @@ impl StudioWindow {
         }
     }
 
-    unsafe fn rebuild_pet_avatars(&mut self, metal: &MetalContext) {
-        for old in self.avatar_imgs.drain(..) {
-            let _: () = msg0(old, c"release");
+    fn rebuild_species_thumbnails(&mut self, metal: &MetalContext) {
+        if self.cached_grid_shading == Some(self.appearance.shading) && !self.species_imgs.is_empty() {
+            return;
         }
-        let mut f = Box::new(GpuFrame::default());
-        for (i, &c) in CoatId::ALL.iter().enumerate() {
-            let mut pose = eval_clip(c.animal(), ClipId::Sit, 0.1, -0.58);
-            pose.root.yaw += -0.58;
-            pack_gpu_frame_opts(&mut f, c, &pose, 0.78, 64.0, 64.0, 32.0, 48.0, None, false);
-            let bgra = metal.render_pet_offscreen_bgra(&f, 64, 64);
-            let img = nsimage_from_bgra(64, 64, &bgra, 28.0, 28.0);
-            if !img.is_null() {
-                let _: () = msg1(self.pet_avatar_btns[i], c"setImage:", img);
-                self.avatar_imgs.push(img);
+        self.cached_grid_shading = Some(self.appearance.shading);
+        unsafe {
+            for old in self.species_imgs.drain(..) {
+                let _: () = msg0(old, c"release");
+            }
+            let mut f = Box::new(GpuFrame::default());
+            for &sp in &SpeciesId::ALL {
+                let app = PetAppearance::from_species(sp).with_shading(self.appearance.shading);
+                let mut pose = eval_clip(app.animal(), ClipId::Sit, 0.1, -0.58);
+                pose.root.yaw += -0.58;
+                pack_appearance_frame_opts(&mut f, app, &pose, 0.78, 84.0, 72.0, 42.0, 56.0, None, false);
+                let bgra = metal.render_pet_offscreen_bgra(&f, 84, 72);
+                let img = nsimage_from_bgra(84, 72, &bgra, 48.0, 42.0);
+                self.species_imgs.push(img);
             }
         }
     }
@@ -2280,19 +2983,19 @@ impl StudioWindow {
     unsafe fn render_dock_btn_img(
         metal: &MetalContext,
         frame: &mut GpuFrame,
-        coat: CoatId,
+        appearance: PetAppearance,
         clip: ClipId,
         phase: f32,
         yu: Option<(&crate::yarn::GpuYarnUniforms, [f32; 4])>,
     ) -> Id {
-        let mut pose = eval_clip(coat.animal(), clip, phase, -0.78);
+        let mut pose = eval_clip(appearance.animal(), clip, phase, -0.78);
         pose.root.yaw += -0.78;
         if clip == ClipId::Meow {
             pose.fx.loud = 1.0;
             pose.fx.boil = 1.0;
         }
         let ay = if clip == ClipId::Meow { 68.0 } else { 64.0 };
-        pack_gpu_frame_opts(frame, coat, &pose, 0.56, 96.0, 84.0, 50.0, ay, None, false);
+        pack_appearance_frame_opts(frame, appearance, &pose, 0.56, 96.0, 84.0, 50.0, ay, None, false);
         let yarns: &[(&crate::yarn::GpuYarnUniforms, [f32; 4])] = if let Some(ref pair) = yu {
             std::slice::from_ref(pair)
         } else {
@@ -2311,11 +3014,11 @@ impl StudioWindow {
         nsimage_from_bgra(128, 112, &bgra, 48.0, 42.0)
     }
 
-    fn rebuild_dock_icons(&mut self, metal: &MetalContext, coat: CoatId) {
-        if self.cached_thumb_coat == Some(coat) {
+    fn rebuild_dock_icons(&mut self, metal: &MetalContext, appearance: PetAppearance) {
+        if self.cached_thumb_app == Some(appearance) {
             return;
         }
-        self.cached_thumb_coat = Some(coat);
+        self.cached_thumb_app = Some(appearance);
         unsafe {
             if !self.dock_live_img.is_null() {
                 let _: () = msg0(self.dock_live_img, c"release");
@@ -2332,21 +3035,28 @@ impl StudioWindow {
             yarn.z = 54.0 / SIN_E;
             let yu = yarn.pack_uniforms(96.0, 84.0, 0.0, 0.0);
 
-            let mut badge_pose = eval_clip(coat.animal(), ClipId::Sit, 0.1, -0.62);
+            let mut badge_pose = eval_clip(appearance.animal(), ClipId::Sit, 0.1, -0.62);
             badge_pose.root.yaw += -0.62;
-            pack_gpu_frame_opts(&mut frame, coat, &badge_pose, 0.68, 64.0, 64.0, 32.0, 48.0, None, false);
+            pack_appearance_frame_opts(&mut frame, appearance, &badge_pose, 0.68, 64.0, 64.0, 32.0, 48.0, None, false);
             let h_bgra = metal.render_pet_offscreen_bgra(&frame, 64, 64);
             let h_img = nsimage_from_bgra(64, 64, &h_bgra, 28.0, 28.0);
             if !h_img.is_null() {
                 let _: () = msg1(self.logo_iv, c"setImage:", h_img);
+                let _: () = msg1(self.animals_btn, c"setImage:", h_img);
+                let _: () = msg1(self.lock_icon_iv, c"setImage:", h_img);
                 self.dock_imgs.push(h_img);
             }
 
             for (i, &(_, clip, phase)) in DOCK_SPECS.iter().enumerate() {
                 let y_pair = if i == 4 { Some((&yu, [0.0, 0.0, 96.0, 84.0])) } else { None };
-                let img = Self::render_dock_btn_img(metal, &mut frame, coat, clip, phase, y_pair);
+                let img = Self::render_dock_btn_img(metal, &mut frame, appearance, clip, phase, y_pair);
                 if !img.is_null() {
                     let _: () = msg1(self.dock_btns[i], c"setImage:", img);
+                    for (fi, &(_, fd_idx)) in FEATURED_DOCK.iter().enumerate() {
+                        if fd_idx == i {
+                            let _: () = msg1(self.featured_btns[fi], c"setImage:", img);
+                        }
+                    }
                     self.dock_imgs.push(img);
                 }
             }
@@ -2364,68 +3074,138 @@ impl StudioWindow {
             let _: () = msg1(self.tab_play_btn, c"setFrame:", CGRect::new(156.0, 17.0, 60.0, 32.0));
             let _: () = msg1(self.tab_sheet_btn, c"setFrame:", CGRect::new(222.0, 17.0, 98.0, 32.0));
 
-            let right = w - 18.0;
+            let right = w - 16.0;
             let _: () = msg1(self.sound_btn, c"setFrame:", CGRect::new(right - 36.0, 17.0, 36.0, 32.0));
-            let _: () = msg1(self.update_btn, c"setFrame:", CGRect::new(right - 104.0, 17.0, 62.0, 32.0));
-            let _: () = msg1(self.coffee_btn, c"setFrame:", CGRect::new(right - 190.0, 17.0, 80.0, 32.0));
-            let _: () = msg1(self.replace_btn, c"setFrame:", CGRect::new(right - 300.0, 17.0, 104.0, 32.0));
-            let _: () = msg1(self.desktop_mode_btn, c"setFrame:", CGRect::new(right - 404.0, 17.0, 98.0, 32.0));
-            let _: () = msg1(self.scroll_unlock_btn, c"setFrame:", CGRect::new(right - 500.0, 17.0, 90.0, 32.0));
+            let _: () = msg1(self.update_btn, c"setFrame:", CGRect::new(right - 106.0, 17.0, 64.0, 32.0));
+            let _: () = msg1(self.coffee_btn, c"setFrame:", CGRect::new(right - 254.0, 17.0, 142.0, 32.0));
+            let _: () = msg1(self.replace_btn, c"setFrame:", CGRect::new(right - 364.0, 17.0, 104.0, 32.0));
+            let _: () = msg1(self.desktop_mode_btn, c"setFrame:", CGRect::new(right - 468.0, 17.0, 98.0, 32.0));
+            let _: () = msg1(self.animals_btn, c"setFrame:", CGRect::new(right - 582.0, 17.0, 108.0, 32.0));
+            let _: () = msg1(self.scroll_unlock_btn, c"setFrame:", CGRect::new(right - 676.0, 17.0, 88.0, 32.0));
 
-            let avatars_end = if self.listen_ok { right - 412.0 } else { right - 508.0 };
-            let avail = (avatars_end - 328.0).max(196.0);
-            let step = (avail / 7.0).min(40.0);
-            let sz = (step - 4.0).clamp(26.0, 38.0);
-            let ay = 14.0 + (38.0 - sz) * 0.5;
-            let mut ax = avatars_end - step * 7.0;
-            for &b in &self.pet_avatar_btns {
-                let _: () = msg1(b, c"setFrame:", CGRect::new(ax, ay, sz, sz));
-                let _: () = msg1(b, c"setWantsLayer:", YES);
-                let l: Id = msg0(b, c"layer");
-                if !l.is_null() {
-                    let _: () = msg1(l, c"setCornerRadius:", sz * 0.5);
+            // Right Drawer Layout
+            let lw = self.left_stage_w();
+            if self.drawer_open {
+                let dw = (w - lw - 16.0).max(340.0);
+                let dh = (h - 80.0).max(400.0);
+                let _: () = msg1(self.drawer_view, c"setFrame:", CGRect::new(lw + 4.0, 72.0, dw, dh));
+                let _: () = msg1(self.drawer_title_lbl, c"setFrame:", CGRect::new(14.0, 14.0, dw - 54.0, 22.0));
+                let _: () = msg1(self.drawer_close_btn, c"setFrame:", CGRect::new(dw - 38.0, 11.0, 26.0, 26.0));
+
+                let mut cx = 12.0;
+                let cat_w = (dw - 24.0 - 16.0) / 5.0;
+                for &b in &self.drawer_cat_btns {
+                    let _: () = msg1(b, c"setFrame:", CGRect::new(cx, 44.0, cat_w, 26.0));
+                    cx += cat_w + 4.0;
                 }
-                ax += step;
+
+                let custom_h = 152.0
+                    + if self.coat_custom_open { 48.0 } else { 0.0 }
+                    + if self.eye_custom_open { 48.0 } else { 0.0 };
+                let grid_h = (dh - 84.0 - custom_h).max(120.0);
+                let _: () = msg1(self.drawer_scroll, c"setFrame:", CGRect::new(10.0, 78.0, dw - 20.0, grid_h));
+                self.refresh_drawer_grid(w, h);
+
+                let cy0 = 80.0 + grid_h;
+                let pw = dw - 20.0;
+                let _: () = msg1(self.drawer_custom_panel, c"setFrame:", CGRect::new(10.0, cy0, pw, custom_h));
+                let _: () = msg1(self.drawer_div_layer, c"setFrame:", CGRect::new(0.0, 0.0, pw, 1.0));
+                let _: () = msg1(self.shade_lbl, c"setFrame:", CGRect::new(4.0, 8.0, 120.0, 16.0));
+                let _: () = msg1(self.shade_sub_lbl, c"setFrame:", CGRect::new(4.0, 24.0, pw - 74.0, 14.0));
+                let _: () = msg1(self.shade_toggle_btn, c"setFrame:", CGRect::new(pw - 60.0, 10.0, 56.0, 26.0));
+
+                let mut yy = 46.0;
+                let _: () = msg1(self.coat_sec_lbl, c"setFrame:", CGRect::new(4.0, yy, pw - 8.0, 16.0));
+                yy += 20.0;
+                let mut sx = 4.0;
+                let n_cp = self.appearance.species.coat_presets().len().min(self.coat_swatch_btns.len());
+                for i in 0..n_cp {
+                    let _: () = msg1(self.coat_swatch_btns[i], c"setFrame:", CGRect::new(sx, yy, 22.0, 22.0));
+                    sx += 28.0;
+                }
+                let _: () = msg1(self.coat_custom_btn, c"setFrame:", CGRect::new(sx, yy, 22.0, 22.0));
+                yy += 28.0;
+                if self.coat_custom_open {
+                    let _: () = msg1(self.coat_hue_view, c"setFrame:", CGRect::new(4.0, yy, pw - 8.0, 18.0));
+                    let _: () = msg1(self.coat_tone_view, c"setFrame:", CGRect::new(4.0, yy + 22.0, pw - 8.0, 18.0));
+                    yy += 48.0;
+                }
+
+                let _: () = msg1(self.eye_sec_lbl, c"setFrame:", CGRect::new(4.0, yy, pw - 8.0, 16.0));
+                yy += 20.0;
+                let mut ex = 4.0;
+                for &b in &self.eye_swatch_btns {
+                    let _: () = msg1(b, c"setFrame:", CGRect::new(ex, yy, 22.0, 22.0));
+                    ex += 28.0;
+                }
+                let _: () = msg1(self.eye_custom_btn, c"setFrame:", CGRect::new(ex, yy, 22.0, 22.0));
+                yy += 28.0;
+                if self.eye_custom_open {
+                    let _: () = msg1(self.eye_hue_view, c"setFrame:", CGRect::new(4.0, yy, pw - 8.0, 18.0));
+                    let _: () = msg1(self.eye_tone_view, c"setFrame:", CGRect::new(4.0, yy + 22.0, pw - 8.0, 18.0));
+                }
             }
 
             // Play Tab
             let ch = (h - 66.0).max(200.0);
-            let _: () = msg1(self.play_container, c"setFrame:", CGRect::new(0.0, 66.0, w, ch));
-            let arena_h = (ch - 118.0).max(120.0);
-            let _: () = msg1(self.play_arena_view, c"setFrame:", CGRect::new(0.0, 0.0, w, arena_h));
-            let _: () = msg1(self.play_metal_view, c"setFrame:", CGRect::new(0.0, 0.0, w, ch));
-            self.play_surface.resize(w, ch, self.backing);
-            self.play_ctrl.set_bounds(w as f32, arena_h as f32);
-            self.play_yarn.set_bounds(76.0, w as f32 - 26.0, 26.0, arena_h as f32 - 24.0, 1.25, false);
+            let _: () = msg1(self.play_container, c"setFrame:", CGRect::new(0.0, 66.0, lw, ch));
+            let dock_reserve = if self.all_moves_open { 114.0 } else { 154.0 };
+            let arena_h = (ch - dock_reserve).max(120.0);
+            let _: () = msg1(self.play_arena_view, c"setFrame:", CGRect::new(0.0, 0.0, lw, arena_h));
+            let _: () = msg1(self.play_metal_view, c"setFrame:", CGRect::new(0.0, 0.0, lw, ch));
+            self.play_surface.resize(lw, ch, self.backing);
+            self.play_ctrl.set_bounds(lw as f32, arena_h as f32);
+            self.play_yarn.set_bounds(76.0, (lw as f32 - 26.0).max(120.0), 26.0, (arena_h as f32 - 24.0).max(80.0), 1.25, false);
 
             let vy = ((arena_h - 230.0) * 0.45).max(18.0);
-            let _: () = msg1(self.vol_view, c"setFrame:", CGRect::new(26.0, vy, 40.0, 230.0));
+            let _: () = msg1(self.vol_view, c"setFrame:", CGRect::new(22.0, vy, 40.0, 230.0));
 
-            self.meow_card.x = self.meow_card.x.clamp(74.0, (w as f32 - 84.0).max(74.0));
+            self.meow_card.x = self.meow_card.x.clamp(74.0, (lw as f32 - 84.0).max(74.0));
             self.meow_card.y = self.meow_card.y.clamp(16.0, (arena_h as f32 - 96.0).max(16.0));
             let _: () = msg1(
                 self.meow_card_view,
                 c"setFrame:",
                 CGRect::new(self.meow_card.x as f64, self.meow_card.y as f64, 72.0, 82.0),
             );
-            let _: () = msg1(self.restore_meow_btn, c"setFrame:", CGRect::new(w - 148.0, 20.0, 128.0, 28.0));
+            let _: () = msg1(self.restore_meow_btn, c"setFrame:", CGRect::new((lw - 148.0).max(80.0), 20.0, 128.0, 28.0));
 
-            let dock_w = (w - 36.0).min(1040.0);
-            let dock_x = (w - dock_w) * 0.5;
-            let _: () = msg1(self.dock_bg, c"setFrame:", CGRect::new(dock_x, ch - 116.0, dock_w, 102.0));
-            let cell_w = ((dock_w - 24.0) / 11.0).max(58.0);
-            for (i, &b) in self.dock_btns.iter().enumerate() {
-                let bx = 12.0 + i as f64 * cell_w;
-                let _: () = msg1(b, c"setFrame:", CGRect::new(bx, 6.0, cell_w - 2.0, 90.0));
-                let _: () = msg1(self.dock_halos[i], c"setFrame:", CGRect::new(bx + (cell_w - 58.0) * 0.5, 48.0, 56.0, 18.0));
+            if self.all_moves_open {
+                let _: () = msg1(self.dock_bg, c"setHidden:", NO);
+                for &fb in &self.featured_btns {
+                    let _: () = msg1(fb, c"setHidden:", YES);
+                }
+                let dock_w = (lw - 108.0).max(380.0);
+                let _: () = msg1(self.dock_bg, c"setFrame:", CGRect::new(10.0, ch - 108.0, dock_w, 98.0));
+                let cell_w = (dock_w / 11.0).max(34.0);
+                for (i, &b) in self.dock_btns.iter().enumerate() {
+                    let bx = i as f64 * cell_w;
+                    let _: () = msg1(b, c"setFrame:", CGRect::new(bx, 4.0, cell_w - 2.0, 90.0));
+                    let _: () = msg1(self.dock_halos[i], c"setFrame:", CGRect::new(bx + (cell_w - 48.0) * 0.5, 32.0, 46.0, 16.0));
+                }
+                paint_pill(self.moves_toggle_btn, "Less", 11.0, true, false, 14.0);
+                let _: () = msg1(self.moves_toggle_btn, c"setFrame:", CGRect::new(lw - 92.0, ch - 44.0, 78.0, 28.0));
+            } else {
+                let _: () = msg1(self.dock_bg, c"setHidden:", YES);
+                let grid_w = (lw - 120.0).min(460.0).max(280.0);
+                let gx = (lw - grid_w) * 0.5;
+                let gy = ch - 146.0;
+                let cw = (grid_w - 16.0) * 0.5;
+                for (fi, &fb) in self.featured_btns.iter().enumerate() {
+                    let _: () = msg1(fb, c"setHidden:", NO);
+                    let col = (fi % 2) as f64;
+                    let row = (fi / 2) as f64;
+                    let _: () = msg1(fb, c"setFrame:", CGRect::new(gx + col * (cw + 16.0), gy + row * 68.0, cw, 60.0));
+                }
+                paint_pill(self.moves_toggle_btn, "All moves", 11.0, true, false, 14.0);
+                let _: () = msg1(self.moves_toggle_btn, c"setFrame:", CGRect::new((lw - 102.0).max(gx + grid_w + 8.0), ch - 44.0, 88.0, 28.0));
             }
 
-            // Sprite Sheet Tab
-            let _: () = msg1(self.sheet_container, c"setFrame:", CGRect::new(0.0, 66.0, w, ch));
-            let insp_w = 344.0;
-            let stage_w = (w - insp_w - 50.0).max(300.0);
+            // Sprite Sheet Tab (resizes cleanly alongside right drawer)
+            let _: () = msg1(self.sheet_container, c"setFrame:", CGRect::new(0.0, 66.0, lw, ch));
+            let insp_w = if self.drawer_open { 290.0 } else { 344.0 };
+            let stage_w = (lw - insp_w - 44.0).max(240.0);
             let top_h = (ch - 134.0).max(260.0);
-            let _: () = msg1(self.turntable_stage, c"setFrame:", CGRect::new(18.0, 10.0, stage_w, top_h));
+            let _: () = msg1(self.turntable_stage, c"setFrame:", CGRect::new(16.0, 10.0, stage_w, top_h));
             let tm_w = stage_w.min(420.0);
             let tm_h = top_h.min(390.0);
             let tm_x = (stage_w - tm_w) * 0.5;
@@ -2456,7 +3236,7 @@ impl StudioWindow {
                 let _: () = msg1(dot, c"setFrame:", CGRect::new(dx, dy, 8.0, 8.0));
             }
 
-            let _: () = msg1(self.inspector_card, c"setFrame:", CGRect::new(stage_w + 32.0, 10.0, insp_w, top_h));
+            let _: () = msg1(self.inspector_card, c"setFrame:", CGRect::new(stage_w + 28.0, 10.0, insp_w, top_h));
             let col_w = (insp_w - 40.0) / 3.0;
             for (i, &b) in self.clip_btns.iter().enumerate() {
                 let col = (i % 3) as f64;
@@ -2464,10 +3244,10 @@ impl StudioWindow {
                 let _: () = msg1(b, c"setFrame:", CGRect::new(14.0 + col * (col_w + 5.0), 14.0 + row * 33.0, col_w, 28.0));
             }
             let y_ctrl = 14.0 + 6.0 * 33.0 + 6.0;
-            let _: () = msg1(self.play_pause_btn, c"setFrame:", CGRect::new(14.0, y_ctrl, 88.0, 30.0));
-            let _: () = msg1(self.prev_btn, c"setFrame:", CGRect::new(108.0, y_ctrl, 32.0, 30.0));
-            let _: () = msg1(self.next_btn, c"setFrame:", CGRect::new(144.0, y_ctrl, 32.0, 30.0));
-            let _: () = msg1(self.frame_lbl, c"setFrame:", CGRect::new(182.0, y_ctrl + 6.0, 148.0, 18.0));
+            let _: () = msg1(self.play_pause_btn, c"setFrame:", CGRect::new(14.0, y_ctrl, 82.0, 30.0));
+            let _: () = msg1(self.prev_btn, c"setFrame:", CGRect::new(100.0, y_ctrl, 30.0, 30.0));
+            let _: () = msg1(self.next_btn, c"setFrame:", CGRect::new(134.0, y_ctrl, 30.0, 30.0));
+            let _: () = msg1(self.frame_lbl, c"setFrame:", CGRect::new(168.0, y_ctrl + 6.0, insp_w - 180.0, 18.0));
             let _: () = msg1(self.scrubber, c"setFrame:", CGRect::new(14.0, y_ctrl + 36.0, insp_w - 28.0, 22.0));
 
             let spd_w = (insp_w - 46.0) / 4.0;
@@ -2479,20 +3259,39 @@ impl StudioWindow {
             for (i, &b) in self.compass_btns.iter().enumerate() {
                 let col = (i % 3) as f64;
                 let row = (i / 3) as f64;
-                let _: () = msg1(b, c"setFrame:", CGRect::new(14.0 + col * 40.0, c_y + row * 34.0, 35.0, 29.0));
+                let _: () = msg1(b, c"setFrame:", CGRect::new(14.0 + col * 38.0, c_y + row * 34.0, 34.0, 29.0));
             }
-            let _: () = msg1(self.bones_btn, c"setFrame:", CGRect::new(152.0, c_y + 34.0, insp_w - 166.0, 32.0));
+            let _: () = msg1(self.bones_btn, c"setFrame:", CGRect::new(138.0, c_y + 34.0, insp_w - 152.0, 32.0));
 
             let strip_y = ch - 114.0;
-            let _: () = msg1(self.strip_card, c"setFrame:", CGRect::new(18.0, strip_y, w - 36.0, 102.0));
-            let _: () = msg1(self.strip_view, c"setFrame:", CGRect::new(8.0, 6.0, w - 52.0, 90.0));
-            let _: () = msg1(self.strip_metal_view, c"setFrame:", CGRect::new(0.0, 0.0, w - 52.0, 90.0));
-            self.strip_surface.resize(w - 52.0, 90.0, self.backing);
+            let _: () = msg1(self.strip_card, c"setFrame:", CGRect::new(16.0, strip_y, lw - 32.0, 102.0));
+            let _: () = msg1(self.strip_view, c"setFrame:", CGRect::new(8.0, 6.0, lw - 48.0, 90.0));
+            let _: () = msg1(self.strip_metal_view, c"setFrame:", CGRect::new(0.0, 0.0, lw - 48.0, 90.0));
+            self.strip_surface.resize(lw - 48.0, 90.0, self.backing);
+
+            // Mandatory Update Lock Modal Overlay
+            let _: () = msg1(self.lock_view, c"setFrame:", CGRect::new(0.0, 0.0, w, h));
+            let mw = 440.0;
+            let mh = 240.0;
+            let _: () = msg1(self.lock_card, c"setFrame:", CGRect::new((w - mw) * 0.5, (h - mh) * 0.5, mw, mh));
+            let _: () = msg1(self.lock_icon_iv, c"setFrame:", CGRect::new((mw - 56.0) * 0.5, 16.0, 56.0, 56.0));
+            let _: () = msg1(self.lock_title_lbl, c"setFrame:", CGRect::new(20.0, 76.0, mw - 40.0, 26.0));
+            let _: () = msg1(self.lock_body_lbl, c"setFrame:", CGRect::new(24.0, 106.0, mw - 48.0, 44.0));
+            let _: () = msg1(self.lock_install_btn, c"setFrame:", CGRect::new(28.0, mh - 58.0, 224.0, 38.0));
+            let _: () = msg1(self.lock_coffee_btn, c"setFrame:", CGRect::new(264.0, mh - 58.0, 148.0, 38.0));
         }
     }
 
     pub fn tick(&mut self, dt: f32, now_ms: f64, metal: &MetalContext, audio: &mut AudioEngine, active_audio: bool) {
         if !self.is_on_screen() {
+            return;
+        }
+        let locked = is_update_locked();
+        if locked != self.was_lock_shown || locked {
+            self.was_lock_shown = locked;
+            self.refresh_lock_overlay();
+        }
+        if locked {
             return;
         }
         match self.tab {
@@ -2621,9 +3420,9 @@ impl StudioWindow {
 
                 let vw = self.play_surface.width_pt as f32;
                 let vh = self.play_surface.height_pt as f32;
-                pack_gpu_frame_opts(
+                pack_appearance_frame_opts(
                     &mut self.gpu_frame,
-                    self.coat,
+                    self.appearance,
                     &out.pose,
                     out.scale,
                     vw,
@@ -2701,7 +3500,7 @@ impl StudioWindow {
                             let next_img = Self::render_dock_btn_img(
                                 metal,
                                 &mut self.gpu_frame,
-                                self.coat,
+                                self.appearance,
                                 clip,
                                 self.dock_anim_phase,
                                 y_pair,
@@ -2712,6 +3511,11 @@ impl StudioWindow {
                                 }
                                 self.dock_live_img = next_img;
                                 let _: () = msg1(self.dock_btns[idx], c"setImage:", next_img);
+                                for (fi, &(_, fd_idx)) in FEATURED_DOCK.iter().enumerate() {
+                                    if fd_idx == idx {
+                                        let _: () = msg1(self.featured_btns[fi], c"setImage:", next_img);
+                                    }
+                                }
                             }
                         }
                     }
@@ -2739,16 +3543,16 @@ impl StudioWindow {
                     self.turntable_dirty = false;
                     let tw = self.turntable_surface.width_pt as f32;
                     let th = self.turntable_surface.height_pt as f32;
-                    let mut pose = eval_clip(self.coat.animal(), self.sheet_clip, self.sheet_phase, yaw);
+                    let mut pose = eval_clip(self.appearance.animal(), self.sheet_clip, self.sheet_phase, yaw);
                     pose.root.yaw += yaw;
                     if self.sheet_clip == ClipId::Meow {
                         pose.fx.loud = 1.0;
                         pose.fx.boil = 1.0;
                     }
                     let scale = (self.win_h as f32 / 340.0).clamp(1.6, 2.35);
-                    pack_gpu_frame_opts(
+                    pack_appearance_frame_opts(
                         &mut self.gpu_frame,
-                        self.coat,
+                        self.appearance,
                         &pose,
                         scale,
                         tw,
@@ -2774,7 +3578,7 @@ impl StudioWindow {
                 let n_cells = n_frames.min(16);
                 let cell_w = sw / n_cells as f32;
                 let strip_key = (
-                    self.coat,
+                    self.appearance,
                     self.sheet_clip,
                     (yaw * 100.0).round() as i32,
                     self.sheet_show_bones,
@@ -2787,14 +3591,14 @@ impl StudioWindow {
                     let mut pet_draws: Vec<(&GpuFrame, [f32; 4])> = Vec::with_capacity(n_cells);
                     for i in 0..n_cells {
                         let ph = i as f32 / n_cells as f32;
-                        let mut p = eval_clip(self.coat.animal(), self.sheet_clip, ph, yaw);
+                        let mut p = eval_clip(self.appearance.animal(), self.sheet_clip, ph, yaw);
                         p.root.yaw += yaw;
                         if self.sheet_clip == ClipId::Meow {
                             p.fx.loud = 1.0;
                         }
-                        pack_gpu_frame_opts(
+                        pack_appearance_frame_opts(
                             &mut self.strip_frames[i],
-                            self.coat,
+                            self.appearance,
                             &p,
                             f_scale,
                             sw,

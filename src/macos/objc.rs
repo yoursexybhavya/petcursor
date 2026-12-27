@@ -359,6 +359,48 @@ pub unsafe fn audio_output_is_running() -> bool {
         && running != 0
 }
 
+pub unsafe fn audio_output_volume_and_mute() -> Option<(f32, bool)> {
+    let mut dev_id = 0u32;
+    let mut sz = std::mem::size_of::<u32>() as u32;
+    let addr = AudioObjectPropertyAddress {
+        m_selector: 0x644f_7574, // kAudioHardwarePropertyDefaultOutputDevice
+        m_scope: 0x676c_6f62,
+        m_element: 0,
+    };
+    if AudioObjectGetPropertyData(1, &addr, 0, null_mut(), &mut sz, (&mut dev_id as *mut u32).cast()) != 0
+        || dev_id == 0
+    {
+        return None;
+    }
+    let mut vol = 0.0f32;
+    let mut got_vol = false;
+    for (sel_id, elem) in [(0x766d_7663u32, 0u32), (0x766f_6c6du32, 1u32), (0x766f_6c6du32, 0u32)] {
+        let mut vsz = std::mem::size_of::<f32>() as u32;
+        let vaddr = AudioObjectPropertyAddress {
+            m_selector: sel_id,
+            m_scope: 0x6f75_7470, // kAudioDevicePropertyScopeOutput
+            m_element: elem,
+        };
+        if AudioObjectGetPropertyData(dev_id, &vaddr, 0, null_mut(), &mut vsz, (&mut vol as *mut f32).cast()) == 0 {
+            got_vol = true;
+            break;
+        }
+    }
+    let mut muted = 0u32;
+    let mut msz = std::mem::size_of::<u32>() as u32;
+    let maddr = AudioObjectPropertyAddress {
+        m_selector: 0x6d75_7465, // kAudioDevicePropertyMute
+        m_scope: 0x6f75_7470,
+        m_element: 0,
+    };
+    let has_mute = AudioObjectGetPropertyData(dev_id, &maddr, 0, null_mut(), &mut msz, (&mut muted as *mut u32).cast()) == 0;
+    if got_vol || has_mute {
+        Some((vol, muted != 0))
+    } else {
+        None
+    }
+}
+
 #[repr(C)]
 pub struct BlockDescriptor {
     pub reserved: usize,

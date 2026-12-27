@@ -6,11 +6,13 @@ use crate::controller::{
     app_is_excluded_fullscreen, is_browser, is_dedicated_video_player, title_indicates_video,
     MediaRetreatTracker, PetController, PetState, SwatSide,
 };
-use crate::pose::CoatId;
+use crate::pose::PetAppearance;
 use crate::raster::{dot_tight_rect, pet_tight_rect, render_scene_bgra, yarn_tight_rect, GpuDotUniforms};
-use crate::rig::{pack_gpu_frame_opts, GpuFrame};
+use crate::rig::{pack_appearance_frame_opts, GpuFrame};
 use crate::studio_ui::{StudioCommand, StudioUi};
-use crate::updater::{check_for_updates_async, current_state, UpdateState};
+use crate::updater::{
+    check_for_updates_async, current_state, is_update_locked, maybe_recheck_updates, UpdateState,
+};
 use crate::yarn::YarnBall;
 use std::env;
 use std::fs::{self, File, OpenOptions};
@@ -71,7 +73,7 @@ fn acquire_single_instance_lock() -> Option<File> {
 
 #[derive(Clone)]
 struct Prefs {
-    coat: CoatId,
+    appearance: PetAppearance,
     scale: f32,
     volume: f32,
     sound: bool,
@@ -82,7 +84,7 @@ struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Self {
-            coat: CoatId::BlackCat,
+            appearance: PetAppearance::default(),
             scale: 1.25,
             volume: 0.72,
             sound: true,
@@ -144,19 +146,16 @@ impl Prefs {
             let Some((k, v)) = line.split_once('=') else {
                 continue;
             };
-            match k.trim() {
-                "coat" => {
-                    if let Ok(idx) = v.trim().parse::<usize>() {
-                        if let Some(&c) = CoatId::ALL.get(idx) {
-                            p.coat = c;
-                        }
-                    }
-                }
-                "scale" => p.scale = v.trim().parse().unwrap_or(p.scale).clamp(0.7, 2.0),
-                "volume" => p.volume = v.trim().parse().unwrap_or(p.volume).clamp(0.0, 1.0),
-                "sound" => p.sound = v.trim() != "false" && v.trim() != "0",
-                "cursor_replace" => p.cursor_replace = v.trim() != "false" && v.trim() != "0",
-                "yarn" => p.yarn = v.trim() != "false" && v.trim() != "0",
+            let (k, v) = (k.trim(), v.trim());
+            if p.appearance.apply_ini_kv(k, v) {
+                continue;
+            }
+            match k {
+                "scale" => p.scale = v.parse().unwrap_or(p.scale).clamp(0.7, 2.0),
+                "volume" => p.volume = v.parse().unwrap_or(p.volume).clamp(0.0, 1.0),
+                "sound" => p.sound = v != "false" && v != "0",
+                "cursor_replace" => p.cursor_replace = v != "false" && v != "0",
+                "yarn" => p.yarn = v != "false" && v != "0",
                 _ => {}
             }
         }
@@ -169,8 +168,8 @@ impl Prefs {
             let _ = fs::create_dir_all(dir);
         }
         let body = format!(
-            "coat={}\nscale={:.3}\nvolume={:.3}\nsound={}\ncursor_replace={}\nyarn={}\n",
-            self.coat as usize,
+            "{}\nscale={:.3}\nvolume={:.3}\nsound={}\ncursor_replace={}\nyarn={}\n",
+            self.appearance.format_ini(),
             self.scale,
             self.volume,
             self.sound,
@@ -183,9 +182,10 @@ impl Prefs {
 
 fn build_icon_argb() -> [u32; 32 * 32] {
     let mut frame = Box::new(GpuFrame::default());
-    let mut pose = eval_clip(CoatId::BlackCat.animal(), ClipId::Sit, 0.1, -0.58);
+    let app = PetAppearance::default();
+    let mut pose = eval_clip(app.animal(), ClipId::Sit, 0.1, -0.58);
     pose.root.yaw += -0.58;
-    pack_gpu_frame_opts(&mut frame, CoatId::BlackCat, &pose, 0.56, 32.0, 32.0, 16.0, 24.0, None, false);
+    pack_appearance_frame_opts(&mut frame, app, &pose, 0.56, 32.0, 32.0, 16.0, 24.0, None, false);
     let mut bgra = vec![0u8; 32 * 32 * 4];
     render_scene_bgra(&mut bgra, 32, 32.0, 32.0, 1.0, Some([0.0; 4]), &[], &[(&frame, [0.0, 0.0, 32.0, 32.0])], None);
     let mut out = [0u32; 32 * 32];
@@ -236,12 +236,12 @@ pub fn run_app() {
     let _ = dpy.map_window(st_win);
 
     let (gx0, gy0, _, _, mask0) = dpy.query_pointer(dpy.root).unwrap_or((400, 300, 400, 300, 0));
-    let mut ctrl = PetController::new(prefs.coat, gx0 as f32, gy0 as f32, prefs.scale, false);
+    let mut ctrl = PetController::new_pet(prefs.appearance, gx0 as f32, gy0 as f32, prefs.scale, false);
     ctrl.set_bounds(0.0, 0.0);
     let mut yarn = YarnBall::new();
     yarn.set_bounds(0.0, dpy.screen_w.max(800) as f32, 38.0, dpy.screen_h.max(600) as f32 - 28.0, prefs.scale, true);
-    let mut audio = AudioEngine::new(prefs.coat, prefs.sound, prefs.volume);
-    let mut studio = StudioUi::new(prefs.coat, st_w as f32, st_h as f32, prefs.volume, prefs.sound);
+    let mut audio = AudioEngine::new_pet(prefs.appearance, prefs.sound, prefs.volume);
+    let mut studio = StudioUi::new_pet(prefs.appearance, st_w as f32, st_h as f32, prefs.volume, prefs.sound);
     let mut studio_buf = vec![0u8; st_w * st_h * 4];
     let mut ov_buf = vec![0u8; OVERLAY_SZ * OVERLAY_SZ * 4];
     let mut yarn_buf = vec![0u8; YARN_SZ * YARN_SZ * 4];
@@ -273,6 +273,7 @@ pub fn run_app() {
     let mut cached_cursor_blank = false;
     let mut cached_media_playback = false;
     let mut had_raw_action = false;
+    let mut was_upd_locked = false;
 
     while !QUIT_REQ.load(Ordering::Relaxed) {
         if SHOW_STUDIO_REQ.swap(false, Ordering::SeqCst) {
@@ -285,6 +286,17 @@ pub fn run_app() {
         }
         let now = Instant::now();
         let now_ms = now.duration_since(start).as_secs_f64() * 1000.0;
+        maybe_recheck_updates(now_ms);
+        let upd_locked = is_update_locked();
+        if upd_locked && !was_upd_locked {
+            if !studio_visible {
+                studio_visible = true;
+                let _ = dpy.map_window(st_win);
+            }
+            let _ = dpy.configure_pos_above(st_win, studio_rect.0, studio_rect.1, true);
+            studio_dirty = true;
+        }
+        was_upd_locked = upd_locked;
         let dt = now.duration_since(last_tick).as_secs_f32().clamp(1.0 / 240.0, 0.05);
         last_tick = now;
 
@@ -355,12 +367,12 @@ pub fn run_app() {
                     studio_dirty = true;
                 }
                 XEvent::RawMotion => {
-                    if !inside_studio && !paused {
+                    if !upd_locked && !inside_studio && !paused {
                         ctrl.pointer_move(gx as f32, gy as f32, now_ms);
                     }
                 }
                 XEvent::RawButtonPress { detail } => {
-                    if !inside_studio && !paused {
+                    if !upd_locked && !inside_studio && !paused {
                         had_raw_action = true;
                         let px = gx as f32;
                         let py = gy as f32;
@@ -391,6 +403,16 @@ pub fn run_app() {
                         yarn_held = false;
                         ctrl.drop();
                         yarn.release_throw();
+                    }
+                }
+                XEvent::RawVolumeKey(loud) => {
+                    if !upd_locked {
+                        if inside_studio {
+                            studio.trigger_volume_key(loud);
+                            studio_dirty = true;
+                        } else if !paused {
+                            ctrl.meow(loud);
+                        }
                     }
                 }
                 _ => {}
@@ -456,7 +478,7 @@ pub fn run_app() {
                     StudioCommand::ToggleSound => {
                         prefs.sound = !prefs.sound;
                         audio.set_enabled(prefs.sound);
-                        studio.sync_external(prefs.coat, prefs.volume, prefs.sound);
+                        studio.sync_external_appearance(prefs.appearance, prefs.volume, prefs.sound);
                         prefs.save();
                     }
                     StudioCommand::SetVolume(v) => {
@@ -464,13 +486,13 @@ pub fn run_app() {
                         prefs.sound = v > 0.01;
                         audio.set_enabled(prefs.sound);
                         audio.set_volume(v);
-                        studio.sync_external(prefs.coat, v, prefs.sound);
+                        studio.sync_external_appearance(prefs.appearance, v, prefs.sound);
                         prefs.save();
                     }
-                    StudioCommand::SelectCoat(c) => {
-                        prefs.coat = c;
-                        ctrl.set_coat(c);
-                        audio.set_coat(c);
+                    StudioCommand::SetAppearance(app) => {
+                        prefs.appearance = app;
+                        ctrl.set_appearance(app);
+                        audio.set_appearance(app);
                         prefs.save();
                     }
                     StudioCommand::CheckUpdates => match current_state() {
@@ -496,7 +518,7 @@ pub fn run_app() {
             }
         }
 
-        let external_desktop = !paused && !inside_studio;
+        let external_desktop = !paused && !upd_locked && !inside_studio;
         if external_desktop {
             if (now_ms - last_media_probe_ms) >= 220.0 {
                 last_media_probe_ms = now_ms;
@@ -528,7 +550,7 @@ pub fn run_app() {
         had_raw_action = false;
         ctrl.set_media_retreat(want_retreat, 0.0, 0.0, dpy.screen_w.max(800) as f32, dpy.screen_h.max(600) as f32);
 
-        let show_desktop = !paused && !inside_studio;
+        let show_desktop = !paused && !upd_locked && !inside_studio;
         let hide_cursor = if inside_studio {
             studio.wants_hidden_os_cursor()
         } else {
@@ -634,9 +656,9 @@ pub fn run_app() {
                 && dlx <= OVERLAY_SZ as f32 - 10.0
                 && dly >= 10.0
                 && dly <= OVERLAY_SZ as f32 - 10.0;
-            pack_gpu_frame_opts(
+            pack_appearance_frame_opts(
                 &mut gpu_frame,
-                prefs.coat,
+                prefs.appearance,
                 &out.pose,
                 out.scale,
                 OVERLAY_SZ as f32,

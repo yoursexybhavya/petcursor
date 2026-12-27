@@ -6,7 +6,7 @@
 
 [![Website](https://img.shields.io/badge/Website-petcursor.vercel.app-e9b53a?style=for-the-badge&logo=vercel&logoColor=000)](https://petcursor.vercel.app/)
 [![Playground](https://img.shields.io/badge/Try_Online-Web_Playground-050505?style=for-the-badge)](https://petcursor.vercel.app/playground.html)
-[![Download v0.3.3](https://img.shields.io/badge/Download-v0.3.3-2ea44f?style=for-the-badge)](https://github.com/yoursexybhavya/petcursor/releases/latest)
+[![Download v2.0.0](https://img.shields.io/badge/Download-v2.0.0-2ea44f?style=for-the-badge)](https://github.com/yoursexybhavya/petcursor/releases/latest)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=050505)](https://buymeacoffee.com/yoursexybhavya)
 
 [**Download from Website**](https://petcursor.vercel.app/) · [**Try in Browser**](https://petcursor.vercel.app/playground.html) · [**Buy Me a Coffee**](https://buymeacoffee.com/yoursexybhavya) · [**Watch HD Demo Video & Releases**](https://github.com/yoursexybhavya/petcursor/releases/latest)
@@ -29,7 +29,7 @@ Get the app for your computer directly from **[petcursor.vercel.app](https://pet
 | **Windows** | [**Pet-cursor-windows-x64.zip**](https://petcursor.vercel.app/downloads/Pet-cursor-windows-x64.zip) | Windows 10 / 11 (64-bit) |
 | **Linux** | [**Pet-cursor-linux-x64.tar.gz**](https://petcursor.vercel.app/downloads/Pet-cursor-linux-x64.tar.gz) | Linux (64-bit, X11 / XWayland) |
 
-> **Automatic Updates:** Click **`Update!`** inside the app anytime a new version appears — it downloads, updates, and restarts on its own without making you re-download from the website.
+> **Automatic In-App Updates:** When an online update arrives, Pet cursor prompts inside the app and downloads, installs, and restarts on its own without making you re-download from the website.
 
 <div align="center">
 <a href="https://petcursor.vercel.app/">
@@ -41,12 +41,14 @@ Get the app for your computer directly from **[petcursor.vercel.app](https://pet
 
 ## What Your Pet Can Do
 
+- **37 Free Animals Across 5 Categories:** Switch anytime between **11 Cats**, **7 Dogs**, **3 Spiders**, **3 Small pets**, and **13 Wild animals** — all free in the `Choose your animal` drawer.
+- **Custom Colors & Soft 3D Shading:** Pick preset coats, custom rainbow Coat & Eye ring hue/tone sliders, and toggle `Shading: Soft light and shadow` on macOS Metal, Windows, and Linux.
 - **Follows Your Cursor Everywhere:** Walks, runs, and dashes behind your pointer over browsers, study PDFs, documents, and any app on your screen.
-- **Reacts to Clicks & Scrolling:** Swats left, right, and middle clicks, and rolls smoothly forward or backward when you scroll.
+- **Reacts to Clicks, Scrolling & Volume Keys:** Swats left, right, and middle clicks, rolls proportionally when you scroll, and vocalizes with comic speech bubbles (`MEOW!`, `ROAR!`, `AWOO!`, `RIBBIT!`) when you press hardware Volume keys.
 - **Carries Dragged Files:** Pick up a file on your desktop (or drag `meow.txt` inside the app) and your pet reaches out and carries it with both front paws.
 - **Purrs, Spins & Naps:** Shake the mouse gently to make your pet purr with hearts, shake fast for a funny dizzy spin, or stop moving for a moment so it curls up to sleep.
 - **Interactive 3D Yarn Ball:** Turn on the desktop yarn ball for your pet to chase and bat across your screen.
-- **43 Real Pet Sounds:** Includes real meows, purrs, dog barks, hamster squeaks, rabbit thumps, paw pats, and sleepy breathing.
+- **79 Real Wildlife & Foley Sounds:** Authentic cat, dog, wolf, tiger, lion, fox, frog, duck, penguin, crab, rabbit, hamster, and spider audio clips plus paw pats and sleepy breathing.
 - **Stays Out of the Way Automatically:**
   - **Watching Videos:** When YouTube, Netflix, QuickTime, VLC, or fullscreen videos hide your cursor, the cursor dot disappears and your pet politely walks off the edge of the screen — then trots right back the moment you move the mouse.
   - **Taking Screenshots:** Automatically hides during screenshots (`⌘ ⇧ 5` on Mac or Snipping Tool on Windows) so it never gets in the way of window captures.
@@ -105,14 +107,14 @@ Use the built-in Studio window (or the menu bar / system tray icon) to switch pe
 
 ---
 
-## Meet All 7 Pets
+## Meet All 37 Animals (All Free)
 
-Pick your favorite companion anytime: **Black Cat**, **Orange Striped Cat**, **Brown Dog**, **Pug**, **Dachshund**, **Golden Hamster**, or **Grey Rabbit**.
+Pick your favorite companion anytime from **5 categories** inside the `Choose your animal` drawer — **Cats** (`11`), **Dogs** (`7`), **Spiders** (`3`), **Small pets** (`3`), and **Wild** (`13`) — and customize coats, eye rings, and soft 3D shading live.
 
 <div align="center">
-<img src="docs/media/pets-roster.png" alt="All 7 Pet cursor pets and the 3D yarn ball" width="820">
+<img src="docs/media/pets-roster.png" alt="All 37 Pet cursor 2.0 animals across Cats, Dogs, Spiders, Small pets, and Wild" width="820">
 <br><br>
-<img src="docs/media/actions-roster.png" alt="Different pet expressions, speech bubbles, sleep, spin-fall, and bones view" width="820">
+<img src="docs/media/actions-roster.png" alt="Custom colors, speech bubbles, flat vs volumetric shading, and bones view" width="820">
 </div>
 
 ---
@@ -124,7 +126,7 @@ Pick your favorite companion anytime: **Black Cat**, **Orange Striped Cat**, **B
 | Pause / Resume desktop pet | `⌘ ⌥ C` | `Ctrl + Alt + P` |
 | Switch Arrow / Minimal Dot cursor | `⌘ ⌥ M` | `Ctrl + Alt + M` |
 | Show / Hide 3D Yarn Ball | `⌘ ⌥ Y` | `Ctrl + Alt + Y` |
-| Make pet speak right away | Volume Up / Down / Mute keys | Tray or Studio |
+| Make pet speak right away | Volume Up / Down / Mute keys | Volume Up / Down / Mute keys |
 | Play Purr / Spin-Fall reaction | Gentle or fast mouse shake | Gentle or fast mouse shake |
 
 ---
@@ -153,7 +155,7 @@ Pet cursor is built in pure Rust with zero third-party crates, using Metal on ma
 ./build_app.sh
 open "Pet cursor.app"
 
-# Run full unit test suite (15 tests)
+# Run full unit test suite (18 tests)
 cargo test --release
 
 # Run simulation + GPU uniform packing benchmark
@@ -164,6 +166,6 @@ cargo build --release --target x86_64-pc-windows-gnu
 RUSTFLAGS="-C linker=rust-lld" cargo build --release --target x86_64-unknown-linux-musl
 ```
 
-Key folders: `src/` (core animation, IK, physics, audio sampler, self-updater, platform backends), `shaders/pet.metal` (macOS GPU shader), `assets/sounds.pak` (43 recorded 44.1 kHz pet sounds), `web/` (website & downloads), and `docs/media/` (README images & GIFs).
+Key folders: `src/` (core animation, IK, physics, audio sampler, self-updater, platform backends), `shaders/pet.metal` (macOS GPU shader), `assets/sounds.pak` (79 curated 44.1 kHz wildlife & foley sounds), `web/` (website & downloads), and `docs/media/` (README images & GIFs).
 
 </details>

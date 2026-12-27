@@ -1,23 +1,32 @@
 use crate::math::{
     clamp, mix, project, qbez, rot_axis, smoothstep, wrap_angle, Vec3, COS_E, DEG, SIN_E,
 };
-use crate::pose::{AnimalKind, CoatId, EarPose, Pose, RootPose};
+use crate::pose::{srgb_rgba, AnimalKind, CoatId, EarPose, PetAppearance, Pose, RootPose, SpeciesId};
 
-pub const MAX_ELLIPSOIDS: usize = 192;
-pub const MAX_DECALS: usize = 256;
+pub const MAX_ELLIPSOIDS: usize = 224;
+pub const MAX_DECALS: usize = 320;
 
 pub const PART_BODY: u32 = 0;
 pub const PART_LEG_FL: u32 = 1;
+pub const PART_LEG_BL: u32 = 3;
+pub const PART_LEG_FR: u32 = 2;
+pub const PART_LEG_BR: u32 = 4;
 pub const PART_TAIL: u32 = 5;
 pub const PART_SKULL: u32 = 6;
 pub const PART_EAR_L: u32 = 7;
 pub const PART_EAR_R: u32 = 8;
-pub const FLAG_ACCENT_MASK: u32 = 1 << 8; // Snout tan/mask or Hamster pink paw
-pub const FLAG_TAN_SOCK: u32 = 1 << 9;    // Dachshund tan sock with fur separation collar
-pub const FLAG_NOSE_PART: u32 = 1 << 10;  // 3D nose volume (Dogs/Pug/Dachshund)
+pub const PART_PROP_A: u32 = 9;
+pub const PART_PROP_B: u32 = 10;
+pub const PART_EXTRA: u32 = 11;
+pub const FLAG_ACCENT_MASK: u32 = 1 << 8;  // Snout tan/mask, belly, or accent prop
+pub const FLAG_TAN_SOCK: u32 = 1 << 9;     // Dachshund/Fox sock with separation collar
+pub const FLAG_NOSE_PART: u32 = 1 << 10;   // 3D nose volume
+pub const FLAG_MARK_COLOR: u32 = 1 << 11;  // Secondary coat/mane/patch/band color
+pub const FLAG_EAR_COLOR: u32 = 1 << 12;   // Inner/dark ear color override
+pub const FLAG_TONGUE_COLOR: u32 = 1 << 13; // Leaf / tongue prop override
 
 #[inline]
-fn pack_rim(rim_type: u32, next_idx: Option<usize>) -> u32 {
+pub(crate) fn pack_rim(rim_type: u32, next_idx: Option<usize>) -> u32 {
     let nxt = next_idx.map_or(0u32, |i| ((i + 1) as u32).min(255));
     (rim_type & 0xF) | (nxt << 8)
 }
@@ -55,7 +64,7 @@ pub struct SolvedRig {
     pub tail_r1: f32,
 }
 
-struct RootFrame {
+pub(crate) struct RootFrame {
     x: f32,
     y: f32,
     z: f32,
@@ -105,17 +114,17 @@ impl RootFrame {
     }
 
     #[inline]
-    fn dir(&self, p: Vec3) -> Vec3 {
+    pub(crate) fn dir(&self, p: Vec3) -> Vec3 {
         self.rot(p)
     }
 
     #[inline]
-    fn vec(&self, p: Vec3) -> Vec3 {
+    pub(crate) fn vec(&self, p: Vec3) -> Vec3 {
         self.rot(Vec3::new(p.x * self.kx, p.y * self.sq, p.z * self.kx))
     }
 
     #[inline]
-    fn pt(&self, p: Vec3) -> Vec3 {
+    pub(crate) fn pt(&self, p: Vec3) -> Vec3 {
         let t = self.rot(Vec3::new(
             p.x * self.kx,
             p.y * self.sq - self.pivot_y,
@@ -306,6 +315,7 @@ pub fn animal_dims(kind: AnimalKind) -> AnimalDims {
             foot_r: [4.3, 6.8, 4.9],
             ..base
         },
+        _ => base,
     }
 }
 
@@ -320,8 +330,8 @@ pub fn adjust_pose(kind: AnimalKind, mut p: Pose) -> Pose {
             p.head.y -= 10.0 * s;
             p.head.z += 8.0 * s;
         }
-        AnimalKind::Cat | AnimalKind::Dog | AnimalKind::Pug => {}
-        AnimalKind::Hamster => {
+        AnimalKind::Cat | AnimalKind::Dog | AnimalKind::Pug | AnimalKind::Tiger | AnimalKind::Lion | AnimalKind::Wolf | AnimalKind::Fox | AnimalKind::RedPanda | AnimalKind::Panda | AnimalKind::Capybara => {}
+        AnimalKind::Hamster | AnimalKind::Mouse => {
             let t = p.chest.y - p.pelvis.y;
             let n = p.head.x - p.chest.x;
             let y = p.head.y - p.chest.y;
@@ -403,10 +413,11 @@ pub fn adjust_pose(kind: AnimalKind, mut p: Pose) -> Pose {
             p.tail.phase = 0.0;
             p.tail.ground = 0.0;
         }
+        _ => {}
     }
-    if matches!(kind, AnimalKind::Dog | AnimalKind::Pug | AnimalKind::Dachshund) {
+    if matches!(kind, AnimalKind::Dog | AnimalKind::Pug | AnimalKind::Dachshund | AnimalKind::Wolf | AnimalKind::Fox) {
         let lift = clamp((p.tail.lift - 0.2) / 0.5, 0.0, 1.0);
-        let sickle = if kind == AnimalKind::Dog { 0.45 } else { 0.0 };
+        let sickle = if matches!(kind, AnimalKind::Dog | AnimalKind::Wolf) { 0.45 } else { 0.0 };
         p.tail.curl_up += sickle * lift;
     }
     p
@@ -474,8 +485,11 @@ fn cat_ear_sample(side: f32, ear: EarPose, y: f32) -> (f32, f32, f32, f32, f32, 
 }
 
 pub fn solve_skeleton(kind: AnimalKind, pose_in: &Pose) -> (Pose, SolvedRig) {
+    solve_skeleton_dims(kind, animal_dims(kind), pose_in)
+}
+
+pub(crate) fn solve_skeleton_dims(kind: AnimalKind, dims: AnimalDims, pose_in: &Pose) -> (Pose, SolvedRig) {
     let q = adjust_pose(kind, *pose_in);
-    let dims = animal_dims(kind);
     let mut frame = RootFrame::new(&q.root);
 
     let f = Vec3::new(q.pelvis.x, q.pelvis.y, q.pelvis.z);
@@ -830,6 +844,9 @@ pub struct GpuUniforms {
     pub chest_proj: [f32; 4],  // x, y, z, radius
     pub nose_proj: [f32; 4],   // x, y, z, radius
     pub bbox: [f32; 4],        // min_x, min_y, max_x, max_y (pet-local unscaled)
+    pub mark_col: [f32; 4],    // Secondary coat / stripe / shell band / patch color
+    pub render_opts: [f32; 4], // [shading, species_id, 0, suppress_quad_face]
+    pub speech_packed: [u32; 4], // [word0..3, word4..7, word_len, flags]
 }
 
 #[repr(C)]
@@ -850,152 +867,8 @@ impl Default for GpuFrame {
     }
 }
 
-#[inline]
-fn srgb_rgba(hex: u32, a: f32) -> [f32; 4] {
-    [
-        ((hex >> 16) & 0xFF) as f32 / 255.0,
-        ((hex >> 8) & 0xFF) as f32 / 255.0,
-        (hex & 0xFF) as f32 / 255.0,
-        a,
-    ]
-}
-
-struct CoatPalette {
-    fur: [f32; 4],
-    rim: [f32; 4],
-    eye: [f32; 4],
-    lid: [f32; 4],
-    pupil: [f32; 4],
-    accent: [f32; 4],
-    ear: [f32; 4],
-    nose: [f32; 4],
-    mouth: [f32; 4],
-    tongue: [f32; 4],
-    spin0: [f32; 4],
-    spin1: [f32; 4],
-    has_pupil: bool,
-    has_stripe: bool,
-}
-
-fn palette(coat: CoatId) -> CoatPalette {
-    match coat {
-        CoatId::BlackCat => CoatPalette {
-            fur: srgb_rgba(0x050505, 1.0),
-            rim: srgb_rgba(0x414141, 1.0),
-            eye: srgb_rgba(0xEAB73C, 1.0),
-            lid: srgb_rgba(0xEAB73C, 1.0),
-            pupil: [0.0, 0.0, 0.0, 0.0],
-            accent: srgb_rgba(0x050505, 1.0),
-            ear: srgb_rgba(0x050505, 1.0),
-            nose: srgb_rgba(0x050505, 1.0),
-            mouth: srgb_rgba(0xA32A38, 1.0),
-            tongue: srgb_rgba(0xF2878C, 1.0),
-            spin0: [1.0, 1.0, 1.0, 1.0],
-            spin1: [62.0 / 255.0, 62.0 / 255.0, 62.0 / 255.0, 1.0],
-            has_pupil: false,
-            has_stripe: false,
-        },
-        CoatId::OrangeCat => CoatPalette {
-            fur: srgb_rgba(0xEE8E35, 1.0),
-            rim: srgb_rgba(0xB4520F, 1.0),
-            eye: srgb_rgba(0xFFF3D6, 1.0),
-            lid: srgb_rgba(0x4A1F06, 1.0),
-            pupil: srgb_rgba(0x1D0D04, 1.0),
-            accent: srgb_rgba(0xC55F14, 1.0),
-            ear: srgb_rgba(0xEE8E35, 1.0),
-            nose: srgb_rgba(0xB4520F, 1.0),
-            mouth: srgb_rgba(0x6B1420, 1.0),
-            tongue: srgb_rgba(0xF2878C, 1.0),
-            spin0: [1.0, 1.0, 1.0, 1.0],
-            spin1: [190.0 / 255.0, 92.0 / 255.0, 20.0 / 255.0, 1.0],
-            has_pupil: true,
-            has_stripe: true,
-        },
-        CoatId::BrownDog => CoatPalette {
-            fur: srgb_rgba(0x93603C, 1.0),
-            rim: srgb_rgba(0x56331E, 1.0),
-            eye: srgb_rgba(0xFFE9C6, 1.0),
-            lid: srgb_rgba(0x2B1509, 1.0),
-            pupil: srgb_rgba(0x1D0D04, 1.0),
-            accent: srgb_rgba(0xEFCB99, 1.0),
-            ear: srgb_rgba(0x56331E, 1.0),
-            nose: srgb_rgba(0x17100D, 1.0),
-            mouth: srgb_rgba(0x701B27, 1.0),
-            tongue: srgb_rgba(0xF08C91, 1.0),
-            spin0: [1.0, 1.0, 1.0, 1.0],
-            spin1: [84.0 / 255.0, 48.0 / 255.0, 25.0 / 255.0, 1.0],
-            has_pupil: true,
-            has_stripe: false,
-        },
-        CoatId::Pug => CoatPalette {
-            fur: srgb_rgba(0xD8C2A0, 1.0),
-            rim: srgb_rgba(0x46362F, 1.0),
-            eye: srgb_rgba(0xFFE9C6, 1.0),
-            lid: srgb_rgba(0x2B1509, 1.0),
-            pupil: srgb_rgba(0x1D0D04, 1.0),
-            accent: srgb_rgba(0x46362F, 1.0),
-            ear: srgb_rgba(0x46362F, 1.0),
-            nose: srgb_rgba(0x120C0B, 1.0),
-            mouth: srgb_rgba(0xB4384A, 1.0),
-            tongue: srgb_rgba(0xF08C91, 1.0),
-            spin0: [1.0, 1.0, 1.0, 1.0],
-            spin1: [128.0 / 255.0, 102.0 / 255.0, 68.0 / 255.0, 1.0],
-            has_pupil: true,
-            has_stripe: false,
-        },
-        CoatId::Dachshund => CoatPalette {
-            fur: srgb_rgba(0x2D221E, 1.0),
-            rim: srgb_rgba(0x584336, 1.0),
-            eye: srgb_rgba(0xFFE9C6, 1.0),
-            lid: srgb_rgba(0xF0CB98, 1.0),
-            pupil: srgb_rgba(0x1D0D04, 1.0),
-            accent: srgb_rgba(0xCB8742, 1.0),
-            ear: srgb_rgba(0x584336, 1.0),
-            nose: srgb_rgba(0x17100D, 1.0),
-            mouth: srgb_rgba(0x701B27, 1.0),
-            tongue: srgb_rgba(0xF08C91, 1.0),
-            spin0: [1.0, 1.0, 1.0, 1.0],
-            spin1: [90.0 / 255.0, 76.0 / 255.0, 70.0 / 255.0, 1.0],
-            has_pupil: true,
-            has_stripe: false,
-        },
-        CoatId::GoldenHamster => CoatPalette {
-            fur: srgb_rgba(0xEDBB72, 1.0),
-            rim: srgb_rgba(0xD99F52, 1.0),
-            eye: srgb_rgba(0xFFF6E2, 1.0),
-            lid: srgb_rgba(0x5A3512, 1.0),
-            pupil: srgb_rgba(0x1D0D04, 1.0),
-            accent: srgb_rgba(0xFFF3DC, 1.0),
-            ear: srgb_rgba(0xF2A79B, 1.0),
-            nose: srgb_rgba(0xD9695F, 1.0),
-            mouth: srgb_rgba(0x7A1E2A, 1.0),
-            tongue: srgb_rgba(0xF2878C, 1.0),
-            spin0: [1.0, 1.0, 1.0, 1.0],
-            spin1: [176.0 / 255.0, 112.0 / 255.0, 42.0 / 255.0, 1.0],
-            has_pupil: true,
-            has_stripe: false,
-        },
-        CoatId::GreyRabbit => CoatPalette {
-            fur: srgb_rgba(0x98A2AF, 1.0),
-            rim: srgb_rgba(0x78828F, 1.0),
-            eye: [1.0, 1.0, 1.0, 1.0],
-            lid: srgb_rgba(0x2E343C, 1.0),
-            pupil: srgb_rgba(0x14171B, 1.0),
-            accent: srgb_rgba(0xEDEFF2, 1.0),
-            ear: srgb_rgba(0xF0A9AC, 1.0),
-            nose: srgb_rgba(0xE07C86, 1.0),
-            mouth: srgb_rgba(0x7A1E2A, 1.0),
-            tongue: srgb_rgba(0xF2878C, 1.0),
-            spin0: [1.0, 1.0, 1.0, 1.0],
-            spin1: [92.0 / 255.0, 101.0 / 255.0, 112.0 / 255.0, 1.0],
-            has_pupil: true,
-            has_stripe: false,
-        },
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
-fn push_ellipsoid(
+pub(crate) fn push_ellipsoid(
     out: &mut [GpuEllipsoid; MAX_ELLIPSOIDS],
     n: &mut usize,
     part: u32,
@@ -1087,7 +960,7 @@ fn push_ellipsoid(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn push_oriented(
+pub(crate) fn push_oriented(
     out: &mut [GpuEllipsoid; MAX_ELLIPSOIDS],
     n: &mut usize,
     part: u32,
@@ -1121,7 +994,7 @@ fn push_oriented(
 }
 
 #[inline]
-fn link_chain(ell: &mut [GpuEllipsoid; MAX_ELLIPSOIDS], start: usize, end: usize, rim_type: u32) {
+pub(crate) fn link_chain(ell: &mut [GpuEllipsoid; MAX_ELLIPSOIDS], start: usize, end: usize, rim_type: u32) {
     if end <= start + 1 {
         return;
     }
@@ -1131,7 +1004,7 @@ fn link_chain(ell: &mut [GpuEllipsoid; MAX_ELLIPSOIDS], start: usize, end: usize
 }
 
 #[allow(clippy::too_many_arguments)]
-fn push_decal(
+pub(crate) fn push_decal(
     decals: &mut [GpuDecalSeg; MAX_DECALS],
     cnt: &mut usize,
     p0: [f32; 2],
@@ -1279,10 +1152,44 @@ pub fn pack_gpu_frame_opts(
     ripple: Option<(f32, f32, f32, f32)>,
     debug_bones: bool,
 ) {
-    let kind = coat.animal();
-    let dims = animal_dims(kind);
-    let (q, solved) = solve_skeleton(kind, pose_raw);
-    let pal = palette(coat);
+    pack_appearance_frame_opts(
+        frame,
+        coat.to_appearance(),
+        pose_raw,
+        scale,
+        vp_w,
+        vp_h,
+        anchor_x,
+        anchor_y,
+        ripple,
+        debug_bones,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn pack_appearance_frame_opts(
+    frame: &mut GpuFrame,
+    appearance: PetAppearance,
+    pose_raw: &Pose,
+    scale: f32,
+    vp_w: f32,
+    vp_h: f32,
+    anchor_x: f32,
+    anchor_y: f32,
+    ripple: Option<(f32, f32, f32, f32)>,
+    debug_bones: bool,
+) {
+    let species = appearance.species;
+    let kind = species.animal();
+    let dims = crate::species_rig::apply_species_dims(species, animal_dims(kind));
+    let (mut q, mut solved) = solve_skeleton_dims(kind, dims, pose_raw);
+    if species == SpeciesId::Spitz {
+        // Spitz signature curled feather plume over the back
+        q.tail.lift = (q.tail.lift + 0.65).max(0.75);
+        q.tail.curl_up = 2.65;
+        (_, solved) = solve_skeleton_dims(kind, dims, &q);
+    }
+    let pal = appearance.resolve_colors();
 
     let rf = RootFrame::new(&q.root);
     let ax_x = rf.vec(Vec3::new(1.0, 0.0, 0.0));
@@ -1298,6 +1205,7 @@ pub fn pack_gpu_frame_opts(
     ];
 
     let mut count = 0usize;
+    let mut decal_count = 0usize;
     let push_iso = |out: &mut [GpuEllipsoid; MAX_ELLIPSOIDS], cnt: &mut usize, part: u32, rim: u32, pos: Vec3, r: f32, fl: Option<f32>| {
         let r2 = r * r;
         push_ellipsoid(
@@ -1323,233 +1231,299 @@ pub fn pack_gpu_frame_opts(
     let rc = mix(dims.body_chest[0], dims.body_chest[1], solved.up) * q_stretch;
     let rn = mix(dims.body_neck[0], dims.body_neck[1], solved.up);
 
-    // Torso & neck (7 + 4 capsules chained continuously)
-    let torso_start = count;
-    for i in 0..=6 {
-        let u = i as f32 / 6.0;
-        let rad = (1.0 - u) * (1.0 - u) * rp + 2.0 * u * (1.0 - u) * rm + u * u * rc;
-        push_iso(&mut frame.ellipsoids, &mut count, PART_BODY, 0, qbez(solved.pelvis, solved.mid, solved.chest, u), rad, fy);
-    }
-    for i in 1..=4 {
-        let u = i as f32 / 4.0;
-        push_iso(&mut frame.ellipsoids, &mut count, PART_BODY, 0, qbez(solved.chest, solved.neck_ctl, solved.head, u), mix(rc, rn, u.sqrt()), fy);
-    }
-    link_chain(&mut frame.ellipsoids, torso_start, count, 0);
+    let mut ear_tips = [solved.ear_l_tip, solved.ear_r_tip];
+    let mut custom_head = solved.head;
+    let mut custom_haxes = solved.head_axes;
+    let mut custom_pel = solved.pelvis;
+    let mut custom_che = solved.chest;
+    let mut custom_nose = solved.head;
 
-    // 4 Legs + feet (chained continuously into foot)
-    let mut paw_ell = [(Vec3::default(), 0.0f32); 4];
-    for (idx, leg) in solved.legs.iter().enumerate() {
-        let part = PART_LEG_FL + idx as u32;
-        let leg_start = count;
-        let hip_in = leg.hip.lerp(if leg.front { solved.chest } else { solved.pelvis }, 0.22);
-        let knee_ctrl = leg.knee.scale(1.7).sub(leg.hip.add(leg.paw).scale(0.35));
-        let r0 = if leg.front { dims.body_front[0] } else { mix(dims.body_back0[0], dims.body_back0[1], solved.up) };
-        let r1 = if leg.front { dims.body_front[1] } else { mix(dims.body_back1[0], dims.body_back1[1], solved.up) };
-        for s in 0..=4 {
-            let u = s as f32 / 4.0;
-            let rad = (1.0 - u) * (1.0 - u) * r0 + 2.0 * u * (1.0 - u) * r1 + u * u * dims.paw_r;
-            let leg_flags = if kind == AnimalKind::Dachshund && s == 4 {
-                part | FLAG_TAN_SOCK
-            } else {
-                part
-            };
-            push_iso(&mut frame.ellipsoids, &mut count, leg_flags, 1, qbez(hip_in, knee_ctrl, leg.paw, u), rad, fy);
-        }
-        paw_ell[idx] = (leg.paw, dims.paw_r);
-        let f_dir = rf.vec(leg.dir);
-        let f_side = rf.vec(Vec3::new(0.0, 1.0, 0.0).cross(leg.dir).nrm(Vec3::new(1.0, 0.0, 0.0)));
-        let k0 = dims.foot_r[0] * dims.foot_r[0];
-        let kd = dims.foot_r[1] * dims.foot_r[1] - k0;
-        let ks = dims.foot_r[2] * dims.foot_r[2] - k0;
-        let foot_part = match kind {
-            AnimalKind::Hamster => part | FLAG_ACCENT_MASK,
-            AnimalKind::Dachshund => part | FLAG_TAN_SOCK,
-            _ => part,
-        };
-        push_ellipsoid(
-            &mut frame.ellipsoids,
-            &mut count,
-            foot_part,
-            1,
-            leg.foot,
-            p_cov[0] * k0 + f_dir.x * f_dir.x * kd + f_side.x * f_side.x * ks,
-            p_cov[1] * k0 + f_dir.x * f_dir.y * kd + f_side.x * f_side.y * ks,
-            p_cov[2] * k0 + f_dir.y * f_dir.y * kd + f_side.y * f_side.y * ks,
-            p_cov[3] * k0 + f_dir.x * f_dir.z * kd + f_side.x * f_side.z * ks,
-            p_cov[4] * k0 + f_dir.y * f_dir.z * kd + f_side.y * f_side.z * ks,
-            p_cov[5] * k0 + f_dir.z * f_dir.z * kd + f_side.z * f_side.z * ks,
-            fy,
-        );
-        link_chain(&mut frame.ellipsoids, leg_start, count, 1);
-        if kind == AnimalKind::Rabbit && !leg.front {
-            let rs = count;
-            push_iso(&mut frame.ellipsoids, &mut count, PART_BODY, 0, leg.foot.add_scaled(leg.dir, -1.0), 4.4, fy);
-            push_iso(&mut frame.ellipsoids, &mut count, PART_BODY, 0, leg.foot.add_scaled(leg.dir, 7.0), 3.9, fy);
-            link_chain(&mut frame.ellipsoids, rs, count, 0);
-        }
+    let (ear_l_slice, ear_r_slice) = ear_tips.split_at_mut(1);
+    let is_custom = crate::species_rig::pack_special_body(
+        frame,
+        &mut count,
+        &mut decal_count,
+        species,
+        &q,
+        &dims,
+        &pal,
+        &rf,
+        &p_cov,
+        &mut custom_head,
+        &mut custom_haxes,
+        &mut ear_l_slice[0],
+        &mut ear_r_slice[0],
+        &mut custom_pel,
+        &mut custom_che,
+        &mut custom_nose,
+    );
+    if is_custom {
+        solved.head = custom_head;
+        solved.head_axes = custom_haxes;
+        solved.pelvis = custom_pel;
+        solved.chest = custom_che;
     }
 
-    // Lying-down leg-to-torso bridges matching Aq (playground_pretty.js:1114)
-    let lie_e = (1.0 - smoothstep(17.0, 24.0, solved.pelvis.y - q.root.y))
-        * (1.0 - smoothstep(0.2, 0.6, q.root.roll.abs()));
-    if lie_e > 0.02 {
-        let up_pt = |p: Vec3| (p.y - q.root.y - 5.0).max(0.0);
-        for i in 0..4 {
-            for j in (i + 1)..4 {
-                let g = 14.0 * (1.0 - lie_e) + 1.2 * up_pt(paw_ell[i].0).max(up_pt(paw_ell[j].0));
-                let r_eff = dims.paw_r - g;
-                if r_eff > 0.6 {
-                    let bs = count;
-                    push_iso(&mut frame.ellipsoids, &mut count, PART_BODY, 0, paw_ell[i].0, r_eff, fy);
-                    push_iso(&mut frame.ellipsoids, &mut count, PART_BODY, 0, paw_ell[j].0, r_eff, fy);
-                    link_chain(&mut frame.ellipsoids, bs, count, 0);
-                }
-            }
-            if i < 2 && solved.up > 0.05 {
-                let g = 14.0 * (1.0 - lie_e * solved.up) + 1.2 * up_pt(paw_ell[i].0);
-                let r0 = rc - g;
-                let r1 = dims.paw_r - g;
-                if r0 > 0.6 && r1 > 0.6 {
-                    let bs = count;
-                    push_iso(&mut frame.ellipsoids, &mut count, PART_BODY, 0, solved.chest, r0, fy);
-                    push_iso(&mut frame.ellipsoids, &mut count, PART_BODY, 0, paw_ell[i].0, r1, fy);
-                    link_chain(&mut frame.ellipsoids, bs, count, 0);
-                }
-            }
-        }
-    }
-
-    // Tail (chained continuously with Catmull-Rom midpoint spheres for smooth spiral curl)
-    let tail_start = count;
-    for i in 0..=solved.tail_n {
-        let rad = mix(solved.tail_r0, solved.tail_r1, (i as f32 / solved.tail_n as f32).powf(0.9));
-        push_iso(&mut frame.ellipsoids, &mut count, PART_TAIL, 1, solved.tail[i], rad, fy);
-        if i < solved.tail_n {
-            let p0 = solved.tail[i.saturating_sub(1)];
-            let p1 = solved.tail[i];
-            let p2 = solved.tail[i + 1];
-            let p3 = solved.tail[(i + 2).min(solved.tail_n)];
-            let mid = Vec3::new(
-                (9.0 * (p1.x + p2.x) - p0.x - p3.x) / 16.0,
-                (9.0 * (p1.y + p2.y) - p0.y - p3.y) / 16.0,
-                (9.0 * (p1.z + p2.z) - p0.z - p3.z) / 16.0,
-            );
-            let rm = mix(dims.tail_r0, dims.tail_r1, ((i as f32 + 0.5) / solved.tail_n as f32).powf(0.9));
-            push_iso(&mut frame.ellipsoids, &mut count, PART_TAIL, 1, mid, rm, fy);
-        }
-    }
-    link_chain(&mut frame.ellipsoids, tail_start, count, 1);
-
-    // Head & Animal-specific skull/snout/jaw/cheeks
     let [hx, hy, hz] = solved.head_axes;
     let hp = |lx: f32, ly: f32, lz: f32| solved.head.add_scaled(hx, lx).add_scaled(hy, ly).add_scaled(hz, lz);
-    push_oriented(&mut frame.ellipsoids, &mut count, PART_SKULL, 2, solved.head, hx, hy, hz, dims.skull[0], dims.skull[1], dims.skull[2], None);
+    let mut nose_world = if is_custom { custom_nose } else { hp(0.0, -2.0, dims.skull[2]) };
+    let (rx, ry, rs, wlen) = ripple.unwrap_or((0.0, 0.0, 0.0, (species.word().len() + 1) as f32));
+    let cam_f = Vec3::new(0.0, SIN_E, COS_E);
 
-    let mut nose_world = hp(0.0, -2.0, dims.skull[2]);
-    if matches!(kind, AnimalKind::Dog | AnimalKind::Pug | AnimalKind::Dachshund) {
-        let (snouts, nose_y, nose_z, nose_r, jaw_hy, jaw_hz, jaw_y, jaw_z, jaw_r, jaw_lip) = match kind {
-            AnimalKind::Pug => (
-                [(-5.8, 9.0, [13.6, 9.0, 8.5]), (-6.8, 11.8, [15.4, 9.4, 8.6]), (-7.0, 19.6, [11.4, 8.0, 6.2])],
-                -1.6, 24.8, [4.4, 3.0, 2.4], -9.0, 6.0, -2.0, 12.4, 8.8, 6.8,
-            ),
-            AnimalKind::Dachshund => (
-                [(-5.8, 11.0, [11.0, 8.0, 9.0]), (-6.8, 25.0, [8.4, 6.6, 9.0]), (-7.4, 38.0, [6.6, 5.2, 6.0])],
-                -4.4, 42.4, [3.9, 3.1, 2.8], -8.0, 12.0, -2.0, 22.0, 5.8, 4.3,
-            ),
-            _ => (
-                [(-6.8, 11.0, [13.0, 8.4, 9.0]), (-7.2, 20.5, [10.6, 7.6, 8.0]), (-7.4, 27.8, [8.8, 6.4, 6.4])],
-                -3.6, 32.2, [4.4, 3.4, 3.1], -8.5, 11.0, -2.0, 14.0, 7.4, 5.6,
-            ),
-        };
-        let sn_start = count;
-        for (si, (sy, sz, sr)) in snouts.into_iter().enumerate() {
-            let pflag = if si >= 1 { PART_SKULL | FLAG_ACCENT_MASK } else { PART_SKULL };
-            push_oriented(&mut frame.ellipsoids, &mut count, pflag, 0, hp(0.0, sy, sz), hx, hy, hz, sr[0], sr[1], sr[2], None);
+    if !is_custom {
+        // Torso & neck (7 + 4 capsules chained continuously)
+        let torso_start = count;
+        for i in 0..=6 {
+            let u = i as f32 / 6.0;
+            let rad = (1.0 - u) * (1.0 - u) * rp + 2.0 * u * (1.0 - u) * rm + u * u * rc;
+            push_iso(&mut frame.ellipsoids, &mut count, PART_BODY, 0, qbez(solved.pelvis, solved.mid, solved.chest, u), rad, fy);
         }
-        link_chain(&mut frame.ellipsoids, sn_start, count, 0);
-        nose_world = hp(0.0, nose_y, nose_z);
-        push_oriented(&mut frame.ellipsoids, &mut count, PART_SKULL | FLAG_NOSE_PART, 0, nose_world, hx, hy, hz, nose_r[0], nose_r[1], nose_r[2], None);
-        let d_open = q.mouth_open.clamp(0.0, 1.1);
-        if d_open > 0.02 {
-            let xa = 0.95 * d_open;
-            let jy = jaw_hy + jaw_y * xa.cos() - jaw_z * xa.sin();
-            let jz = jaw_hz + jaw_y * xa.sin() + jaw_z * xa.cos();
-            let j_start = count;
-            push_oriented(&mut frame.ellipsoids, &mut count, PART_SKULL | FLAG_ACCENT_MASK, 0, hp(0.0, snouts[1].0, snouts[1].1), hx, hy, hz, snouts[1].2[0], snouts[1].2[1], snouts[1].2[2], None);
-            push_oriented(&mut frame.ellipsoids, &mut count, PART_SKULL | FLAG_ACCENT_MASK, 0, hp(0.0, jy, jz), hx, hy, hz, jaw_r, 3.5, 5.0, None);
-            push_oriented(&mut frame.ellipsoids, &mut count, PART_SKULL | FLAG_ACCENT_MASK, 0, hp(0.0, jy + 2.7, jz + 0.2), hx, hy, hz, jaw_lip, 1.8, 3.8, None);
-            link_chain(&mut frame.ellipsoids, j_start, count, 0);
+        for i in 1..=4 {
+            let u = i as f32 / 4.0;
+            push_iso(&mut frame.ellipsoids, &mut count, PART_BODY, 0, qbez(solved.chest, solved.neck_ctl, solved.head, u), mix(rc, rn, u.sqrt()), fy);
         }
-    } else if kind == AnimalKind::Hamster {
-        let ch = q.cheek;
-        for sx in [1.0f32, -1.0] {
-            push_oriented(
+        link_chain(&mut frame.ellipsoids, torso_start, count, 0);
+
+        // 4 Legs + feet (chained continuously into foot)
+        let mut paw_ell = [(Vec3::default(), 0.0f32); 4];
+        for (idx, leg) in solved.legs.iter().enumerate() {
+            let part = PART_LEG_FL + idx as u32;
+            let leg_start = count;
+            let hip_in = leg.hip.lerp(if leg.front { solved.chest } else { solved.pelvis }, 0.22);
+            let knee_ctrl = leg.knee.scale(1.7).sub(leg.hip.add(leg.paw).scale(0.35));
+            let r0 = if leg.front { dims.body_front[0] } else { mix(dims.body_back0[0], dims.body_back0[1], solved.up) };
+            let r1 = if leg.front { dims.body_front[1] } else { mix(dims.body_back1[0], dims.body_back1[1], solved.up) };
+            for s in 0..=4 {
+                let u = s as f32 / 4.0;
+                let rad = (1.0 - u) * (1.0 - u) * r0 + 2.0 * u * (1.0 - u) * r1 + u * u * dims.paw_r;
+                let leg_flags = if kind == AnimalKind::Dachshund && s == 4 {
+                    part | FLAG_TAN_SOCK
+                } else {
+                    part
+                };
+                push_iso(&mut frame.ellipsoids, &mut count, leg_flags, 1, qbez(hip_in, knee_ctrl, leg.paw, u), rad, fy);
+            }
+            paw_ell[idx] = (leg.paw, dims.paw_r);
+            let f_dir = rf.vec(leg.dir);
+            let f_side = rf.vec(Vec3::new(0.0, 1.0, 0.0).cross(leg.dir).nrm(Vec3::new(1.0, 0.0, 0.0)));
+            let k0 = dims.foot_r[0] * dims.foot_r[0];
+            let kd = dims.foot_r[1] * dims.foot_r[1] - k0;
+            let ks = dims.foot_r[2] * dims.foot_r[2] - k0;
+            let foot_part = match kind {
+                AnimalKind::Hamster => part | FLAG_ACCENT_MASK,
+                AnimalKind::Dachshund => part | FLAG_TAN_SOCK,
+                _ => part,
+            };
+            push_ellipsoid(
                 &mut frame.ellipsoids,
                 &mut count,
-                PART_SKULL,
-                0,
-                hp(sx * (15.0 + 2.5 * ch), -8.5, 6.0),
-                hx,
-                hy,
-                hz,
-                12.0 + 3.4 * ch,
-                10.0 + 2.6 * ch,
-                11.0 + 2.0 * ch,
-                None,
+                foot_part,
+                1,
+                leg.foot,
+                p_cov[0] * k0 + f_dir.x * f_dir.x * kd + f_side.x * f_side.x * ks,
+                p_cov[1] * k0 + f_dir.x * f_dir.y * kd + f_side.x * f_side.y * ks,
+                p_cov[2] * k0 + f_dir.y * f_dir.y * kd + f_side.y * f_side.y * ks,
+                p_cov[3] * k0 + f_dir.x * f_dir.z * kd + f_side.x * f_side.z * ks,
+                p_cov[4] * k0 + f_dir.y * f_dir.z * kd + f_side.y * f_side.z * ks,
+                p_cov[5] * k0 + f_dir.z * f_dir.z * kd + f_side.z * f_side.z * ks,
+                fy,
             );
+            link_chain(&mut frame.ellipsoids, leg_start, count, 1);
+            if kind == AnimalKind::Rabbit && !leg.front {
+                let rs = count;
+                push_iso(&mut frame.ellipsoids, &mut count, PART_BODY, 0, leg.foot.add_scaled(leg.dir, -1.0), 4.4, fy);
+                push_iso(&mut frame.ellipsoids, &mut count, PART_BODY, 0, leg.foot.add_scaled(leg.dir, 7.0), 3.9, fy);
+                link_chain(&mut frame.ellipsoids, rs, count, 0);
+            }
         }
-        nose_world = hp(0.0, -3.5, dims.skull[2] * 0.96);
-    } else if kind == AnimalKind::Rabbit {
-        for sx in [1.0f32, -1.0] {
-            push_oriented(&mut frame.ellipsoids, &mut count, PART_SKULL, 0, hp(sx * 12.0, -8.0, 8.0), hx, hy, hz, 9.0, 8.5, 9.5, None);
+
+        // Lying-down leg-to-torso bridges
+        let lie_e = (1.0 - smoothstep(17.0, 24.0, solved.pelvis.y - q.root.y))
+            * (1.0 - smoothstep(0.2, 0.6, q.root.roll.abs()));
+        if lie_e > 0.02 {
+            let up_pt = |p: Vec3| (p.y - q.root.y - 5.0).max(0.0);
+            for i in 0..4 {
+                for j in (i + 1)..4 {
+                    let g = 14.0 * (1.0 - lie_e) + 1.2 * up_pt(paw_ell[i].0).max(up_pt(paw_ell[j].0));
+                    let r_eff = dims.paw_r - g;
+                    if r_eff > 0.6 {
+                        let bs = count;
+                        push_iso(&mut frame.ellipsoids, &mut count, PART_BODY, 0, paw_ell[i].0, r_eff, fy);
+                        push_iso(&mut frame.ellipsoids, &mut count, PART_BODY, 0, paw_ell[j].0, r_eff, fy);
+                        link_chain(&mut frame.ellipsoids, bs, count, 0);
+                    }
+                }
+                if i < 2 && solved.up > 0.05 {
+                    let g = 14.0 * (1.0 - lie_e * solved.up) + 1.2 * up_pt(paw_ell[i].0);
+                    let r0 = rc - g;
+                    let r1 = dims.paw_r - g;
+                    if r0 > 0.6 && r1 > 0.6 {
+                        let bs = count;
+                        push_iso(&mut frame.ellipsoids, &mut count, PART_BODY, 0, solved.chest, r0, fy);
+                        push_iso(&mut frame.ellipsoids, &mut count, PART_BODY, 0, paw_ell[i].0, r1, fy);
+                        link_chain(&mut frame.ellipsoids, bs, count, 0);
+                    }
+                }
+            }
         }
-        nose_world = hp(0.0, -3.2, dims.skull[2] * 0.98);
-    }
 
-    // Gravity vector in head local coordinates for floppy ears (Dogs)
-    let rot_v = |mut t: f32, mut l: f32, mut zv: f32, yaw: f32, pitch: f32, roll: f32| -> (f32, f32, f32) {
-        let (cy, sy) = (yaw.cos(), yaw.sin());
-        let v = t * cy - zv * sy;
-        zv = t * sy + zv * cy;
-        t = v;
-        let (cp, sp) = (pitch.cos(), pitch.sin());
-        let v = l * cp + zv * sp;
-        zv = -l * sp + zv * cp;
-        l = v;
-        let (cr, sr) = (roll.cos(), roll.sin());
-        let v = t * cr + l * sr;
-        l = -t * sr + l * cr;
-        t = v;
-        (t, l, zv)
-    };
-    let (gx0, gy0, gz0) = rot_v(0.0, -1.0, 0.0, q.root.yaw, q.root.pitch, q.root.roll);
-    let (gx1, gy1, gz1) = rot_v(gx0, gy0, gz0, q.head.yaw, q.head.pitch, q.head.roll);
-    let grav_head = Vec3::new(gx1, gy1, gz1);
-    let g_len = (grav_head.x * dims.skull[0]).hypot(grav_head.y * dims.skull[1]).hypot(grav_head.z * dims.skull[2]);
-    let zq_map = |v: Vec3| -> f32 {
-        let kx = 1.0 / clamp(q.root.squash, 0.4, 2.0).sqrt();
-        let py = q.root.pivot_y;
-        (v.x * kx * q.root.roll.sin() + (v.y * clamp(q.root.squash, 0.4, 2.0) - py) * q.root.roll.cos()) * q.root.pitch.cos()
-            - v.z * kx * q.root.pitch.sin()
-            + py
-    };
-    let sv_floor = (8.0 - zq_map(Vec3::new(q.pelvis.x, q.pelvis.y, q.pelvis.z)).min(zq_map(Vec3::new(q.chest.x, q.chest.y, q.chest.z)))).max(0.0);
-    let head_pull_pt = Vec3::new(q.chest.x, q.chest.y, q.chest.z).lerp(Vec3::new(q.head.x, q.head.y, q.head.z), dims.head_pull);
-    let dog_ear_floor = (zq_map(head_pull_pt) + sv_floor).max(g_len) / dims.head_scale;
+        // Tail (chained continuously with Catmull-Rom midpoint spheres)
+        let tail_start = count;
+        for i in 0..=solved.tail_n {
+            let rad = mix(solved.tail_r0, solved.tail_r1, (i as f32 / solved.tail_n as f32).powf(0.9));
+            push_iso(&mut frame.ellipsoids, &mut count, PART_TAIL, 1, solved.tail[i], rad, fy);
+            if i < solved.tail_n {
+                let p0 = solved.tail[i.saturating_sub(1)];
+                let p1 = solved.tail[i];
+                let p2 = solved.tail[i + 1];
+                let p3 = solved.tail[(i + 2).min(solved.tail_n)];
+                let mid = Vec3::new(
+                    (9.0 * (p1.x + p2.x) - p0.x - p3.x) / 16.0,
+                    (9.0 * (p1.y + p2.y) - p0.y - p3.y) / 16.0,
+                    (9.0 * (p1.z + p2.z) - p0.z - p3.z) / 16.0,
+                );
+                let rm = mix(dims.tail_r0, dims.tail_r1, ((i as f32 + 0.5) / solved.tail_n as f32).powf(0.9));
+                push_iso(&mut frame.ellipsoids, &mut count, PART_TAIL, 1, mid, rm, fy);
+            }
+        }
+        link_chain(&mut frame.ellipsoids, tail_start, count, 1);
 
-    // Ears (left & right chained continuously)
-    let mut ear_tips = [solved.ear_l_tip, solved.ear_r_tip];
-    let mut dog_ear_pts: [Vec<(f32, f32, f32, f32, f32, f32, f32, f32)>; 2] = [Vec::new(), Vec::new()];
-    let mut rabbit_ear_pts: [Vec<(f32, f32, f32, f32, f32, f32, f32, f32)>; 2] = [Vec::new(), Vec::new()];
+        // Head & Animal-specific skull/snout/jaw/cheeks
+        push_oriented(&mut frame.ellipsoids, &mut count, PART_SKULL, 2, solved.head, hx, hy, hz, dims.skull[0], dims.skull[1], dims.skull[2], None);
 
-    for (ear_idx, (part, side, ear)) in [(PART_EAR_L, 1.0f32, q.ear_l), (PART_EAR_R, -1.0f32, q.ear_r)].into_iter().enumerate() {
-        let ear_start = count;
-        match kind {
-            AnimalKind::Cat => {
+        if matches!(kind, AnimalKind::Dog | AnimalKind::Pug | AnimalKind::Dachshund) {
+            let (snouts, nose_y, nose_z, nose_r, jaw_hy, jaw_hz, jaw_y, jaw_z, jaw_r, jaw_lip) = match kind {
+                AnimalKind::Pug => (
+                    [(-5.8, 9.0, [13.6, 9.0, 8.5]), (-6.8, 11.8, [15.4, 9.4, 8.6]), (-7.0, 19.6, [11.4, 8.0, 6.2])],
+                    -1.6, 24.8, [4.4, 3.0, 2.4], -9.0, 6.0, -2.0, 12.4, 8.8, 6.8,
+                ),
+                AnimalKind::Dachshund => (
+                    [(-5.8, 11.0, [11.0, 8.0, 9.0]), (-6.8, 25.0, [8.4, 6.6, 9.0]), (-7.4, 38.0, [6.6, 5.2, 6.0])],
+                    -4.4, 42.4, [3.9, 3.1, 2.8], -8.0, 12.0, -2.0, 22.0, 5.8, 4.3,
+                ),
+                _ => (
+                    [(-6.8, 11.0, [13.0, 8.4, 9.0]), (-7.2, 20.5, [10.6, 7.6, 8.0]), (-7.4, 27.8, [8.8, 6.4, 6.4])],
+                    -3.6, 32.2, [4.4, 3.4, 3.1], -8.5, 11.0, -2.0, 14.0, 7.4, 5.6,
+                ),
+            };
+            let sn_start = count;
+            for (si, (sy, sz, sr)) in snouts.into_iter().enumerate() {
+                let pflag = if si >= 1 { PART_SKULL | FLAG_ACCENT_MASK } else { PART_SKULL };
+                push_oriented(&mut frame.ellipsoids, &mut count, pflag, 0, hp(0.0, sy, sz), hx, hy, hz, sr[0], sr[1], sr[2], None);
+            }
+            link_chain(&mut frame.ellipsoids, sn_start, count, 0);
+            nose_world = hp(0.0, nose_y, nose_z);
+            push_oriented(&mut frame.ellipsoids, &mut count, PART_SKULL | FLAG_NOSE_PART, 0, nose_world, hx, hy, hz, nose_r[0], nose_r[1], nose_r[2], None);
+            let d_open = q.mouth_open.clamp(0.0, 1.1);
+            if d_open > 0.02 {
+                let xa = 0.95 * d_open;
+                let jy = jaw_hy + jaw_y * xa.cos() - jaw_z * xa.sin();
+                let jz = jaw_hz + jaw_y * xa.sin() + jaw_z * xa.cos();
+                let j_start = count;
+                push_oriented(&mut frame.ellipsoids, &mut count, PART_SKULL | FLAG_ACCENT_MASK, 0, hp(0.0, snouts[1].0, snouts[1].1), hx, hy, hz, snouts[1].2[0], snouts[1].2[1], snouts[1].2[2], None);
+                push_oriented(&mut frame.ellipsoids, &mut count, PART_SKULL | FLAG_ACCENT_MASK, 0, hp(0.0, jy, jz), hx, hy, hz, jaw_r, 3.5, 5.0, None);
+                push_oriented(&mut frame.ellipsoids, &mut count, PART_SKULL | FLAG_ACCENT_MASK, 0, hp(0.0, jy + 2.7, jz + 0.2), hx, hy, hz, jaw_lip, 1.8, 3.8, None);
+                link_chain(&mut frame.ellipsoids, j_start, count, 0);
+            }
+        } else if matches!(kind, AnimalKind::Hamster | AnimalKind::Mouse) {
+            let ch = q.cheek;
+            for sx in [1.0f32, -1.0] {
+                push_oriented(
+                    &mut frame.ellipsoids,
+                    &mut count,
+                    PART_SKULL,
+                    0,
+                    hp(sx * (15.0 + 2.5 * ch), -8.5, 6.0),
+                    hx,
+                    hy,
+                    hz,
+                    12.0 + 3.4 * ch,
+                    10.0 + 2.6 * ch,
+                    11.0 + 2.0 * ch,
+                    None,
+                );
+            }
+            nose_world = hp(0.0, -3.5, dims.skull[2] * 0.96);
+        } else if kind == AnimalKind::Rabbit {
+            for sx in [1.0f32, -1.0] {
+                push_oriented(&mut frame.ellipsoids, &mut count, PART_SKULL, 0, hp(sx * 12.0, -8.0, 8.0), hx, hy, hz, 9.0, 8.5, 9.5, None);
+            }
+            nose_world = hp(0.0, -3.2, dims.skull[2] * 0.98);
+        }
+
+        // Gravity vector in head local coordinates for floppy ears (Dogs)
+        let rot_v = |mut t: f32, mut l: f32, mut zv: f32, yaw: f32, pitch: f32, roll: f32| -> (f32, f32, f32) {
+            let (cy, sy) = (yaw.cos(), yaw.sin());
+            let v = t * cy - zv * sy;
+            zv = t * sy + zv * cy;
+            t = v;
+            let (cp, sp) = (pitch.cos(), pitch.sin());
+            let v = l * cp + zv * sp;
+            zv = -l * sp + zv * cp;
+            l = v;
+            let (cr, sr) = (roll.cos(), roll.sin());
+            let v = t * cr + l * sr;
+            l = -t * sr + l * cr;
+            t = v;
+            (t, l, zv)
+        };
+        let (gx0, gy0, gz0) = rot_v(0.0, -1.0, 0.0, q.root.yaw, q.root.pitch, q.root.roll);
+        let (gx1, gy1, gz1) = rot_v(gx0, gy0, gz0, q.head.yaw, q.head.pitch, q.head.roll);
+        let grav_head = Vec3::new(gx1, gy1, gz1);
+        let g_len = (grav_head.x * dims.skull[0]).hypot(grav_head.y * dims.skull[1]).hypot(grav_head.z * dims.skull[2]);
+        let zq_map = |v: Vec3| -> f32 {
+            let kx = 1.0 / clamp(q.root.squash, 0.4, 2.0).sqrt();
+            let py = q.root.pivot_y;
+            (v.x * kx * q.root.roll.sin() + (v.y * clamp(q.root.squash, 0.4, 2.0) - py) * q.root.roll.cos()) * q.root.pitch.cos()
+                - v.z * kx * q.root.pitch.sin()
+                + py
+        };
+        let sv_floor = (8.0 - zq_map(Vec3::new(q.pelvis.x, q.pelvis.y, q.pelvis.z)).min(zq_map(Vec3::new(q.chest.x, q.chest.y, q.chest.z)))).max(0.0);
+        let head_pull_pt = Vec3::new(q.chest.x, q.chest.y, q.chest.z).lerp(Vec3::new(q.head.x, q.head.y, q.head.z), dims.head_pull);
+        let dog_ear_floor = (zq_map(head_pull_pt) + sv_floor).max(g_len) / dims.head_scale;
+
+        // Ears (left & right chained continuously)
+        let mut dog_ear_pts: [Vec<(f32, f32, f32, f32, f32, f32, f32, f32)>; 2] = [Vec::new(), Vec::new()];
+        let mut rabbit_ear_pts: [Vec<(f32, f32, f32, f32, f32, f32, f32, f32)>; 2] = [Vec::new(), Vec::new()];
+
+        let pointed_ear_species = matches!(species, SpeciesId::Spitz | SpeciesId::BorderCollie)
+            || matches!(kind, AnimalKind::Cat | AnimalKind::Wolf | AnimalKind::Fox);
+        let round_ear_species = matches!(
+            kind,
+            AnimalKind::Hamster | AnimalKind::Mouse | AnimalKind::Lion | AnimalKind::Tiger | AnimalKind::Panda | AnimalKind::RedPanda | AnimalKind::Capybara
+        );
+
+        for (ear_idx, (part, side, ear)) in [(PART_EAR_L, 1.0f32, q.ear_l), (PART_EAR_R, -1.0f32, q.ear_r)].into_iter().enumerate() {
+            let ear_start = count;
+            let ear_color_flag = match species {
+                SpeciesId::Panda | SpeciesId::Siamese | SpeciesId::Ragdoll | SpeciesId::BorderCollie => FLAG_MARK_COLOR,
+                SpeciesId::Sphynx if ear_idx == 0 => FLAG_MARK_COLOR,
+                SpeciesId::JapaneseBobtail if ear_idx == 1 => FLAG_MARK_COLOR,
+                SpeciesId::JapaneseBobtail if ear_idx == 0 => FLAG_EAR_COLOR,
+                SpeciesId::Fox | SpeciesId::RedPanda | SpeciesId::Capybara => FLAG_EAR_COLOR,
+                _ => 0,
+            };
+            if pointed_ear_species {
+                let is_sphynx = species == SpeciesId::Sphynx;
+                let is_fold = species == SpeciesId::ScottishFold;
+                let e_scl = if is_sphynx { 1.18 } else if matches!(kind, AnimalKind::Wolf | AnimalKind::Fox) { 1.05 } else { 1.0 };
+                let e_adj = EarPose {
+                    pitch: ear.pitch + if is_fold { 0.35 } else { 0.0 },
+                    splay: ear.splay + if is_sphynx { 0.16 } else if is_fold { 0.25 } else { 0.0 },
+                };
                 for step in 0..8 {
                     let g = step as f32 / 7.0;
-                    let ty = 25.0 * (0.4 * g + 0.6 * g * g);
-                    let (ex, ey, ez, hw, th, a_ang, b_ang) = cat_ear_sample(side, ear, ty);
+                    let ty = (if is_fold { 14.5 } else { 25.0 }) * (0.4 * g + 0.6 * g * g);
+                    let (mut ex, mut ey, mut ez, hw, th, a_ang, b_ang) = cat_ear_sample(side, e_adj, ty);
+                    if is_fold {
+                        let fold = (6 - step.min(6)) as f32 / 6.0;
+                        ey -= 12.8 * fold * fold;
+                        ez += 11.2 * fold;
+                        ex += side * 2.8 * fold;
+                    }
+                    ex *= e_scl;
+                    ey *= e_scl;
+                    let tip_dark = if species == SpeciesId::Fox && step <= 2 { FLAG_MARK_COLOR } else { ear_color_flag };
                     let (ca, sa) = (a_ang.cos(), a_ang.sin());
                     let (cb, sb) = (b_ang.cos(), b_ang.sin());
                     let rot_e = |kx: f32, ky: f32, kz: f32| {
@@ -1559,22 +1533,31 @@ pub fn pack_gpu_frame_opts(
                         let ck = kx * sb + qy * cb;
                         hx.scale(yk).add_scaled(hy, ck).add_scaled(hz, qz)
                     };
-                    push_oriented(&mut frame.ellipsoids, &mut count, part, 3, hp(ex, ey, ez), rot_e(1.0, 0.0, 0.0), rot_e(0.0, 1.0, 0.0), rot_e(0.0, 0.0, 1.0), hw, 1.0 + 0.03 * ty, th, None);
+                    push_oriented(&mut frame.ellipsoids, &mut count, part | tip_dark, 3, hp(ex, ey, ez), rot_e(1.0, 0.0, 0.0), rot_e(0.0, 1.0, 0.0), rot_e(0.0, 0.0, 1.0), hw * e_scl, 1.0 + 0.03 * ty, th, None);
                 }
-            }
-            AnimalKind::Hamster => {
+                let (tx, ty, tz, ..) = cat_ear_sample(side, e_adj, 0.0);
+                ear_tips[ear_idx] = hp(tx * e_scl, ty * e_scl, tz);
+            } else if round_ear_species {
                 let h_ang = -clamp(ear.pitch, -0.5, 1.7) * 0.8;
                 let d_ang = -0.52 - 0.5 * clamp(ear.splay, -0.6, 1.0);
-                let r = 7.2f32;
-                let cx = side * (15.0 - r * 0.95 * h_ang.cos() * d_ang.sin());
-                let cy = 11.0 + r * 0.95 * h_ang.cos() * d_ang.cos();
-                let cz = -2.0 + r * 0.95 * h_ang.sin();
+                let r = match kind {
+                    AnimalKind::Mouse => 11.6,
+                    AnimalKind::Panda => 9.2,
+                    AnimalKind::RedPanda => 8.4,
+                    AnimalKind::Lion => 8.2,
+                    AnimalKind::Tiger => 7.8,
+                    AnimalKind::Capybara => 5.6,
+                    _ => 7.2,
+                };
+                let cx = side * (15.5 - r * 0.88 * h_ang.cos() * d_ang.sin());
+                let cy = (if kind == AnimalKind::Lion || kind == AnimalKind::Mouse { 14.5 } else { 12.0 }) + r * 0.88 * h_ang.cos() * d_ang.cos();
+                let cz = -2.0 + r * 0.88 * h_ang.sin();
                 for s in 0..3 {
                     let k = 1.0 - s as f32 * 0.18;
-                    push_oriented(&mut frame.ellipsoids, &mut count, part, 3, hp(cx * k + side * 13.0 * (1.0 - k), cy * k + 9.0 * (1.0 - k), cz * k - 2.0 * (1.0 - k)), hx, hy, hz, r, r * 0.9, r * 0.55, None);
+                    push_oriented(&mut frame.ellipsoids, &mut count, part | ear_color_flag, 3, hp(cx * k + side * 13.0 * (1.0 - k), cy * k + 9.0 * (1.0 - k), cz * k - 2.0 * (1.0 - k)), hx, hy, hz, r, r * 0.9, r * 0.55, None);
                 }
-            }
-            AnimalKind::Rabbit => {
+                ear_tips[ear_idx] = hp(cx, cy + r * 0.6, cz);
+            } else if kind == AnimalKind::Rabbit {
                 let ear_len = 35.0f32;
                 let segs = 7;
                 let step_len = ear_len / segs as f32;
@@ -1606,9 +1589,9 @@ pub fn pack_gpu_frame_opts(
                     ey += l_ang.cos() * w_ang.cos() * step_len;
                     ez += w_ang.sin() * step_len;
                 }
-            }
-            AnimalKind::Dog | AnimalKind::Pug | AnimalKind::Dachshund => {
-                let chain = eval_dog_ear_chain(kind, side, ear, dims.skull, grav_head, dog_ear_floor);
+            } else {
+                let ear_k = if species == SpeciesId::JackRussell { AnimalKind::Pug } else { kind };
+                let chain = eval_dog_ear_chain(ear_k, side, ear, dims.skull, grav_head, dog_ear_floor);
                 for &(ex, ey, ez, hw, hh, th, a_ang, b_ang) in &chain {
                     let (ca, sa) = (a_ang.cos(), a_ang.sin());
                     let (cb, sb) = (b_ang.cos(), b_ang.sin());
@@ -1618,37 +1601,297 @@ pub fn pack_gpu_frame_opts(
                         let ez = ky * sa + kz * ca;
                         hx.scale(ex).add_scaled(hy, ey).add_scaled(hz, ez)
                     };
-                    push_oriented(&mut frame.ellipsoids, &mut count, part, 3, hp(ex, ey, ez), rot_e(1.0, 0.0, 0.0), rot_e(0.0, 1.0, 0.0), rot_e(0.0, 0.0, 1.0), hw, hh, th, None);
+                    push_oriented(&mut frame.ellipsoids, &mut count, part | ear_color_flag, 3, hp(ex, ey, ez), rot_e(1.0, 0.0, 0.0), rot_e(0.0, 1.0, 0.0), rot_e(0.0, 0.0, 1.0), hw, hh, th, None);
                 }
                 if let Some(tip) = chain.first() {
                     ear_tips[ear_idx] = hp(tip.0, tip.1, tip.2);
                 }
                 dog_ear_pts[ear_idx] = chain;
             }
-        }
-        link_chain(&mut frame.ellipsoids, ear_start, count, 3);
-        if kind == AnimalKind::Cat && count > ear_start {
-            // Flare the cat ear base smoothly into the rounded skull sides (matches JS ear-to-skull bridge)
-            let base_idx = count - 1;
-            let skull_bridge_idx = count;
-            push_oriented(
-                &mut frame.ellipsoids,
-                &mut count,
-                part,
-                0,
-                solved.head,
-                hx,
-                hy,
-                hz,
-                dims.skull[0] * 0.995,
-                dims.skull[1] * 0.995,
-                dims.skull[2] * 0.995,
-                None,
-            );
-            if count > skull_bridge_idx {
-                frame.ellipsoids[base_idx].rim_mode = pack_rim(0, Some(skull_bridge_idx));
+            link_chain(&mut frame.ellipsoids, ear_start, count, 3);
+            if pointed_ear_species && count > ear_start {
+                let base_idx = count - 1;
+                let skull_bridge_idx = count;
+                push_oriented(
+                    &mut frame.ellipsoids,
+                    &mut count,
+                    part,
+                    0,
+                    solved.head,
+                    hx,
+                    hy,
+                    hz,
+                    dims.skull[0] * 0.995,
+                    dims.skull[1] * 0.995,
+                    dims.skull[2] * 0.995,
+                    None,
+                );
+                if count > skull_bridge_idx {
+                    frame.ellipsoids[base_idx].rim_mode = pack_rim(0, Some(skull_bridge_idx));
+                }
             }
         }
+
+        // Populate coat decals (stripes + breed traits)
+        let decals = &mut frame.decals;
+        if pal.has_stripe {
+            let stripe_col = pal.mark;
+            let q_stretch = clamp((28.0 / solved.sl.max(8.0)).powf(0.25), 0.93, 1.13);
+            let rp_s = mix(dims.body_pelvis[0], dims.body_pelvis[1], solved.up) * q_stretch;
+            let rm_s = mix(dims.body_mid[0], dims.body_mid[1], solved.up) * q_stretch;
+            let rc_s = mix(dims.body_chest[0], dims.body_chest[1], solved.up) * q_stretch;
+
+            let push_band = |decals: &mut [GpuDecalSeg; MAX_DECALS],
+                             decal_count: &mut usize,
+                             pts: &[(Vec3, Vec3, f32)],
+                             mask: u32,
+                             tol_x4: u32,
+                             col: [f32; 4]| {
+                let mut prev: Option<(crate::math::Projected, f32)> = None;
+                for &(wp, wn, wr) in pts {
+                    let fn_v = wn.y * SIN_E + wn.z * COS_E;
+                    if fn_v < -0.12 {
+                        prev = None;
+                        continue;
+                    }
+                    let q = project(wp);
+                    if let Some((pq, pr)) = prev {
+                        let fl = (mask & 0xFFF) | ((tol_x4 & 0x3F) << 12);
+                        push_decal(decals, decal_count, [pq.x, pq.y], [q.x, q.y], pr, wr, 0.5 * (pq.depth + q.depth), fl, col);
+                    }
+                    prev = Some((q, wr));
+                }
+            };
+
+            let sample_arc = |m: Vec3, d: Vec3, back: Vec3, rad: f32, half_ang: f32, hw: f32, n: usize| -> Vec<(Vec3, Vec3, f32)> {
+                let v = back.add_scaled(d, -back.dot(d)).nrm(Vec3::new(0.0, 1.0, 0.0));
+                let ba = d.cross(v);
+                (0..=n)
+                    .map(|k| {
+                        let u = (k as f32 / n as f32) * 2.0 - 1.0;
+                        let aa = u * half_ang;
+                        let nv = v.scale(aa.cos()).add_scaled(ba, aa.sin());
+                        let w = hw * (1.0 - u * u).max(0.0).powf(0.6);
+                        (m.add_scaled(nv, rad), nv, w)
+                    })
+                    .collect()
+            };
+
+            for &(m, f_ang, hw) in &[(-0.02, 1.5, 1.9), (0.24, 1.95, 2.1), (0.49, 1.5, 2.1), (0.74, 1.95, 2.1), (0.98, 1.45, 1.9)] {
+                let mc = clamp(m, 0.0, 1.0);
+                let k = qbez(solved.pelvis, solved.mid, solved.chest, m);
+                let k0 = qbez(solved.pelvis, solved.mid, solved.chest, (mc - 0.05).max(0.0));
+                let k1 = qbez(solved.pelvis, solved.mid, solved.chest, (mc + 0.05).min(1.0));
+                let tang = k1.sub(k0).nrm(Vec3::new(0.0, 0.0, 1.0));
+                let rad = (1.0 - m) * (1.0 - m) * rp_s + 2.0 * m * (1.0 - m) * rm_s + m * m * rc_s;
+                let arc = sample_arc(k, tang, solved.back_dir, rad, f_ang, hw, 8);
+                push_band(decals, &mut decal_count, &arc, 1 << PART_BODY, 16, stripe_col);
+            }
+
+            for (lidx, leg) in solved.legs.iter().enumerate() {
+                let mask = 1u32 << (PART_LEG_FL + lidx as u32);
+                let u_pt = leg.hip.lerp(if leg.front { solved.chest } else { solved.pelvis }, 0.22);
+                let k_ctrl = leg.knee.scale(1.7).sub(leg.hip.add(leg.paw).scale(0.35));
+                let l_dir = rf.dir(Vec3::new(if lidx % 2 == 0 { 1.0 } else { -1.0 }, 0.0, 0.35));
+                let r0_l = if leg.front { 7.4 } else { mix(8.6, 12.0, solved.up) };
+                let r1_l = if leg.front { 6.4 } else { mix(7.2, 9.5, solved.up) };
+                for &ua in &[0.56f32, 0.86] {
+                    let p = qbez(u_pt, k_ctrl, leg.paw, ua);
+                    let p0 = qbez(u_pt, k_ctrl, leg.paw, (ua - 0.05).max(0.0));
+                    let p1 = qbez(u_pt, k_ctrl, leg.paw, (ua + 0.05).min(1.0));
+                    let tang = p1.sub(p0).nrm(Vec3::new(0.0, -1.0, 0.0));
+                    let rad = (1.0 - ua) * (1.0 - ua) * r0_l + 2.0 * ua * (1.0 - ua) * r1_l + ua * ua * 5.1;
+                    let arc = sample_arc(p, tang, l_dir, rad, 1.35, 1.35, 5);
+                    push_band(decals, &mut decal_count, &arc, mask, 10, stripe_col);
+                }
+            }
+
+            let tmask = 1u32 << PART_TAIL;
+            for &m in &[2.5f32, 4.7, 6.9, 9.1] {
+                let idx = (m.floor() as usize).min(solved.tail_n - 1);
+                let p = solved.tail[idx].lerp(solved.tail[idx + 1], m - idx as f32);
+                let tang = solved.tail[idx + 1].sub(solved.tail[idx]).nrm(Vec3::new(0.0, 1.0, 0.0));
+                let rad = mix(solved.tail_r0, solved.tail_r1, (m / solved.tail_n as f32).powf(0.9));
+                let arc = sample_arc(p, tang, cam_f, rad, 1.75, 1.25, 5);
+                push_band(decals, &mut decal_count, &arc, tmask, 8, stripe_col);
+            }
+            for &m in &[10.9f32, 11.4, 12.0] {
+                let idx = (m.floor() as usize).min(solved.tail_n - 1);
+                let p = project(solved.tail[idx].lerp(solved.tail[idx + 1], m - idx as f32));
+                let rad = mix(solved.tail_r0, solved.tail_r1, (m / solved.tail_n as f32).powf(0.9)) + 0.9;
+                push_decal(decals, &mut decal_count, [p.x, p.y], [p.x, p.y], rad, rad, p.depth, tmask | (6 << 12), stripe_col);
+            }
+
+            let hx_u = hx.nrm(Vec3::new(1.0, 0.0, 0.0));
+            let hy_u = hy.nrm(Vec3::new(0.0, 1.0, 0.0));
+            let hz_u = hz.nrm(Vec3::new(0.0, 0.0, 1.0));
+            let sk_pt = |az: f32, el: f32| -> (Vec3, Vec3) {
+                let lx = dims.skull[0] * az.sin();
+                let ly = dims.skull[1] * az.cos() * el.sin();
+                let lz = dims.skull[2] * az.cos() * el.cos();
+                let wp = hp(lx, ly, lz);
+                let nx = lx / (dims.skull[0] * dims.skull[0]);
+                let ny = ly / (dims.skull[1] * dims.skull[1]);
+                let nz = lz / (dims.skull[2] * dims.skull[2]);
+                let wn = hx_u.scale(nx).add_scaled(hy_u, ny).add_scaled(hz_u, nz).nrm(hz_u);
+                (wp, wn)
+            };
+            let emit_sk = |decals: &mut [GpuDecalSeg; MAX_DECALS], decal_count: &mut usize, az0: f32, el0: f32, az1: f32, el1: f32, hw: f32, col: [f32; 4]| {
+                let steps = 5;
+                let mut pts = Vec::with_capacity(steps + 1);
+                for k in 0..=steps {
+                    let u = k as f32 / steps as f32;
+                    let (wp, wn) = sk_pt(mix(az0, az1, u), mix(el0, el1, u));
+                    let t_u = (u * 2.0 - 1.0).abs();
+                    pts.push((wp, wn, hw * (1.0 - t_u * t_u).max(0.0).powf(0.6)));
+                }
+                push_band(decals, decal_count, &pts, 1 << PART_SKULL, 6, col);
+            };
+            for &m in &[1.0f32, -1.0] {
+                emit_sk(decals, &mut decal_count, m * 0.98, 0.02, m * 1.5, -0.25, 1.25, stripe_col);
+                emit_sk(decals, &mut decal_count, m * 0.94, -0.42, m * 1.42, -0.95, 1.2, stripe_col);
+                emit_sk(decals, &mut decal_count, m * 0.36, 1.85, m * 0.42, 2.75, 1.5, stripe_col);
+            }
+            emit_sk(decals, &mut decal_count, 0.0, 1.75, 0.0, 2.95, 1.7, stripe_col);
+            let m_alpha = (1.0 - clamp(q.spinner_alpha, 0.0, 1.0)).clamp(0.0, 1.0);
+            if m_alpha > 0.02 {
+                let m_col = [stripe_col[0], stripe_col[1], stripe_col[2], m_alpha];
+                for &(az0, el0, az1, el1, hw) in &[
+                    (0.0f32, 0.62, 0.0, 1.6, 1.7),
+                    (0.27, 0.68, 0.3, 1.5, 1.5),
+                    (-0.27, 0.68, -0.3, 1.5, 1.5),
+                ] {
+                    emit_sk(decals, &mut decal_count, az0, el0, az1, el1, hw, m_col);
+                }
+            }
+        } else if matches!(kind, AnimalKind::Dog | AnimalKind::Pug | AnimalKind::Dachshund) {
+            let head_mask = 1 << PART_SKULL;
+            if kind == AnimalKind::Pug {
+                let n_v = solved.tail[1].sub(solved.tail[0]).cross(solved.tail[4].sub(solved.tail[3])).nrm(Vec3::new(1.0, 0.0, 0.0));
+                let swirl_a = smoothstep(0.2, 0.5, (n_v.y * SIN_E + n_v.z * COS_E).abs());
+                if swirl_a > 0.08 {
+                    let mut prev_sw: Option<crate::math::Projected> = None;
+                    let swirl_col = [pal.rim[0], pal.rim[1], pal.rim[2], swirl_a];
+                    for i in 2..solved.tail_n {
+                        let d0 = solved.tail[i].sub(solved.tail[i - 1]);
+                        let d1 = solved.tail[i + 1].sub(solved.tail[i]);
+                        let nv = d1.sub(d0);
+                        let nl = nv.len().max(1e-4);
+                        let ev = mix(solved.tail_r0, solved.tail_r1, (i as f32 / solved.tail_n as f32).powf(0.9))
+                            * mix(0.4, 0.95, i as f32 / solved.tail_n as f32);
+                        let qp = project(solved.tail[i].add_scaled(nv, ev / nl));
+                        if let Some(pq) = prev_sw {
+                            push_decal(
+                                decals,
+                                &mut decal_count,
+                                [pq.x, pq.y],
+                                [qp.x, qp.y],
+                                0.72,
+                                0.72,
+                                0.5 * (pq.depth + qp.depth) + 10.0,
+                                (1 << PART_TAIL) | (24 << 12),
+                                swirl_col,
+                            );
+                        }
+                        prev_sw = Some(qp);
+                    }
+                }
+            }
+            if kind == AnimalKind::Dachshund {
+                for &sx in &[1.0f32, -1.0] {
+                    let bp = hp(
+                        sx * dims.skull[0] * (0.34f32).sin() * (0.64f32).cos(),
+                        dims.skull[1] * (0.64f32).sin(),
+                        dims.skull[2] * (0.34f32).cos() * (0.64f32).cos(),
+                    );
+                    let qb = project(bp);
+                    push_decal(decals, &mut decal_count, [qb.x, qb.y], [qb.x, qb.y], 2.1, 2.1, qb.depth + 2.0, head_mask | (10 << 12), pal.accent);
+                }
+                let cp = project(solved.chest.add_scaled(hz, 4.0).add_scaled(hy, -4.0));
+                push_decal(decals, &mut decal_count, [cp.x, cp.y], [cp.x, cp.y], 6.0, 6.0, cp.depth + 1.0, (1 << PART_BODY) | (14 << 12), pal.accent);
+            } else if species == SpeciesId::BrownDog {
+                let tp = project(solved.tail[solved.tail_n]);
+                push_decal(decals, &mut decal_count, [tp.x, tp.y], [tp.x, tp.y], 4.8, 4.8, tp.depth + 4.0, (1 << PART_TAIL) | (24 << 12), pal.accent);
+            }
+            let d_open = q.mouth_open.clamp(0.0, 1.1);
+            if d_open > 0.03 {
+                let mp = project(hp(0.0, -9.2, if kind == AnimalKind::Dachshund { 33.0 } else { 22.0 }));
+                push_decal(decals, &mut decal_count, [mp.x, mp.y], [mp.x, mp.y], 5.4 * d_open, 5.4 * d_open, mp.depth + 2.5, head_mask | (16 << 12), pal.mouth);
+                let tp0 = project(hp(0.0, -9.8 - 2.0 * d_open, if kind == AnimalKind::Dachshund { 35.0 } else { 24.0 }));
+                let tp1 = project(hp(0.0, -11.5 - 5.0 * d_open, if kind == AnimalKind::Dachshund { 37.5 } else { 26.5 }));
+                push_decal(decals, &mut decal_count, [tp0.x, tp0.y], [tp1.x, tp1.y], 3.6 * d_open, 3.0 * d_open, tp1.depth + 3.0, head_mask | (16 << 12), pal.tongue);
+            }
+            let _ = dog_ear_pts;
+        } else if kind == AnimalKind::Hamster {
+            for &sx in &[1.0f32, -1.0] {
+                let h_ang = -clamp(if sx > 0.0 { q.ear_l.pitch } else { q.ear_r.pitch }, -0.5, 1.7) * 0.8;
+                let d_ang = -0.52 - 0.5 * clamp(if sx > 0.0 { q.ear_l.splay } else { q.ear_r.splay }, -0.6, 1.0);
+                let r = 7.2f32;
+                let cx = sx * (15.0 - r * 0.95 * h_ang.cos() * d_ang.sin());
+                let cy = 11.0 + r * 0.95 * h_ang.cos() * d_ang.cos();
+                let cz = -2.0 + r * 0.95 * h_ang.sin();
+                let e_dir = hx.scale(sx * 0.6).add_scaled(hy, 0.05).add_scaled(hz, 1.0).nrm(hz);
+                if e_dir.dot(cam_f) > 0.05 {
+                    let p_center = project(hp(cx, cy, cz).add_scaled(e_dir, 2.2));
+                    let pid = PART_EAR_L + if sx > 0.0 { 0 } else { 1 };
+                    push_decal(decals, &mut decal_count, [p_center.x, p_center.y], [p_center.x, p_center.y], 3.5, 3.5, p_center.depth + 4.0, (1 << pid) | (16 << 12), pal.ear);
+                }
+            }
+        } else if kind == AnimalKind::Rabbit {
+            for (ear_idx, ch) in rabbit_ear_pts.iter().enumerate() {
+                let side = if ear_idx == 0 { 1.0f32 } else { -1.0f32 };
+                let mask = 1u32 << (PART_EAR_L + ear_idx as u32);
+                let b_ang = 0.5 * side;
+                let hx_u = hx.nrm(Vec3::new(1.0, 0.0, 0.0));
+                let hy_u = hy.nrm(Vec3::new(0.0, 1.0, 0.0));
+                let hz_u = hz.nrm(Vec3::new(0.0, 0.0, 1.0));
+                let mut prev_in: Option<(crate::math::Projected, f32)> = None;
+                let n_pts = ch.len();
+                for (k, &(ex, ey, ez, hw, _hh, th, a_ang, l_ang)) in ch.iter().enumerate() {
+                    if k <= 1 || k + 1 >= n_pts {
+                        prev_in = None;
+                        continue;
+                    }
+                    let (ca, sa) = (a_ang.cos(), a_ang.sin());
+                    let (cb, sb) = (l_ang.cos(), l_ang.sin());
+                    let tq = hx_u.scale(cb).add_scaled(hy_u, sb);
+                    let ma_e = hx_u.scale(sb * sa).add_scaled(hy_u, -cb * sa).add_scaled(hz_u, ca);
+                    let face_n = ma_e.scale(b_ang.cos()).add_scaled(tq, b_ang.sin()).nrm(hz_u);
+                    let zq = face_n.dot(cam_f);
+                    if zq <= 0.02 {
+                        prev_in = None;
+                        continue;
+                    }
+                    let t_u = clamp((k as f32 - 1.0) / 11.4, 0.0, 1.0);
+                    let nq = ((std::f32::consts::PI * t_u).sin().max(0.0)).powf(0.7) * 0.56 * smoothstep(0.02, 0.4, zq);
+                    let pos = hp(ex, ey, ez)
+                        .add_scaled(ma_e, th * b_ang.cos() * 0.9)
+                        .add_scaled(tq, hw * b_ang.sin() * 0.65);
+                    let q = project(pos);
+                    let wr = hw * nq * 0.95;
+                    if let Some((pq, pr)) = prev_in {
+                        push_decal(decals, &mut decal_count, [pq.x, pq.y], [q.x, q.y], pr, wr, q.depth.max(pq.depth) + 8.0, mask | (24 << 12), pal.ear);
+                    }
+                    prev_in = Some((q, wr));
+                }
+            }
+            let tp = project(solved.tail[solved.tail_n]);
+            push_decal(decals, &mut decal_count, [tp.x, tp.y], [tp.x, tp.y], 5.4, 5.4, tp.depth + 8.0, (1 << PART_TAIL) | (30 << 12), pal.accent);
+        }
+
+        // Species props & breed coat markings across all 37 species
+        crate::species_rig::decorate_quadruped_species(
+            frame,
+            &mut count,
+            &mut decal_count,
+            species,
+            &q,
+            &dims,
+            &solved,
+            &pal,
+            &rf,
+            &p_cov,
+        );
     }
 
     let head_p = project(solved.head);
@@ -1660,269 +1903,7 @@ pub fn pack_gpu_frame_opts(
     let che_p = project(solved.chest);
     let nose_p = project(nose_world);
     let fwd = rf.dir(Vec3::new(0.0, 0.0, 1.0));
-    let (rx, ry, rs, wlen) = ripple.unwrap_or((0.0, 0.0, 0.0, coat.word().len() as f32));
-
-    // Populate surface coat decals & optional skeleton debug overlay
-    let mut decal_count = 0usize;
     let decals = &mut frame.decals;
-    let cam_f = Vec3::new(0.0, SIN_E, COS_E);
-
-    if pal.has_stripe {
-        // Orange Tabby Cat 3D Stripes (nV in playground_pretty.js)
-        let stripe_col = pal.accent;
-        let q_stretch = clamp((28.0 / solved.sl.max(8.0)).powf(0.25), 0.93, 1.13);
-        let rp_s = mix(dims.body_pelvis[0], dims.body_pelvis[1], solved.up) * q_stretch;
-        let rm_s = mix(dims.body_mid[0], dims.body_mid[1], solved.up) * q_stretch;
-        let rc_s = mix(dims.body_chest[0], dims.body_chest[1], solved.up) * q_stretch;
-
-        let push_band = |decals: &mut [GpuDecalSeg; MAX_DECALS],
-                         decal_count: &mut usize,
-                         pts: &[(Vec3, Vec3, f32)],
-                         mask: u32,
-                         tol_x4: u32,
-                         col: [f32; 4]| {
-            let mut prev: Option<(crate::math::Projected, f32)> = None;
-            for &(wp, wn, wr) in pts {
-                let fn_v = wn.y * SIN_E + wn.z * COS_E;
-                if fn_v < -0.12 {
-                    prev = None;
-                    continue;
-                }
-                let q = project(wp);
-                if let Some((pq, pr)) = prev {
-                    let fl = (mask & 0x1FF) | ((tol_x4 & 0x3F) << 9);
-                    push_decal(decals, decal_count, [pq.x, pq.y], [q.x, q.y], pr, wr, 0.5 * (pq.depth + q.depth), fl, col);
-                }
-                prev = Some((q, wr));
-            }
-        };
-
-        let sample_arc = |m: Vec3, d: Vec3, back: Vec3, rad: f32, half_ang: f32, hw: f32, n: usize| -> Vec<(Vec3, Vec3, f32)> {
-            let v = back.add_scaled(d, -back.dot(d)).nrm(Vec3::new(0.0, 1.0, 0.0));
-            let ba = d.cross(v);
-            (0..=n)
-                .map(|k| {
-                    let u = (k as f32 / n as f32) * 2.0 - 1.0;
-                    let aa = u * half_ang;
-                    let nv = v.scale(aa.cos()).add_scaled(ba, aa.sin());
-                    let w = hw * (1.0 - u * u).max(0.0).powf(0.6);
-                    (m.add_scaled(nv, rad), nv, w)
-                })
-                .collect()
-        };
-
-        // Torso 5 stripes
-        for &(m, f_ang, hw) in &[(-0.02, 1.5, 1.9), (0.24, 1.95, 2.1), (0.49, 1.5, 2.1), (0.74, 1.95, 2.1), (0.98, 1.45, 1.9)] {
-            let mc = clamp(m, 0.0, 1.0);
-            let k = qbez(solved.pelvis, solved.mid, solved.chest, m);
-            let k0 = qbez(solved.pelvis, solved.mid, solved.chest, (mc - 0.05).max(0.0));
-            let k1 = qbez(solved.pelvis, solved.mid, solved.chest, (mc + 0.05).min(1.0));
-            let tang = k1.sub(k0).nrm(Vec3::new(0.0, 0.0, 1.0));
-            let rad = (1.0 - m) * (1.0 - m) * rp_s + 2.0 * m * (1.0 - m) * rm_s + m * m * rc_s;
-            let arc = sample_arc(k, tang, solved.back_dir, rad, f_ang, hw, 8);
-            push_band(decals, &mut decal_count, &arc, 1 << PART_BODY, 16, stripe_col);
-        }
-
-        // Leg 8 bands
-        for (lidx, leg) in solved.legs.iter().enumerate() {
-            let mask = 1u32 << (PART_LEG_FL + lidx as u32);
-            let u_pt = leg.hip.lerp(if leg.front { solved.chest } else { solved.pelvis }, 0.22);
-            let k_ctrl = leg.knee.scale(1.7).sub(leg.hip.add(leg.paw).scale(0.35));
-            let l_dir = rf.dir(Vec3::new(if lidx % 2 == 0 { 1.0 } else { -1.0 }, 0.0, 0.35));
-            let r0_l = if leg.front { 7.4 } else { mix(8.6, 12.0, solved.up) };
-            let r1_l = if leg.front { 6.4 } else { mix(7.2, 9.5, solved.up) };
-            for &ua in &[0.56f32, 0.86] {
-                let p = qbez(u_pt, k_ctrl, leg.paw, ua);
-                let p0 = qbez(u_pt, k_ctrl, leg.paw, (ua - 0.05).max(0.0));
-                let p1 = qbez(u_pt, k_ctrl, leg.paw, (ua + 0.05).min(1.0));
-                let tang = p1.sub(p0).nrm(Vec3::new(0.0, -1.0, 0.0));
-                let rad = (1.0 - ua) * (1.0 - ua) * r0_l + 2.0 * ua * (1.0 - ua) * r1_l + ua * ua * 5.1;
-                let arc = sample_arc(p, tang, l_dir, rad, 1.35, 1.35, 5);
-                push_band(decals, &mut decal_count, &arc, mask, 10, stripe_col);
-            }
-        }
-
-        // Tail rings & tip
-        let tmask = 1u32 << PART_TAIL;
-        for &m in &[2.5f32, 4.7, 6.9, 9.1] {
-            let idx = (m.floor() as usize).min(solved.tail_n - 1);
-            let p = solved.tail[idx].lerp(solved.tail[idx + 1], m - idx as f32);
-            let tang = solved.tail[idx + 1].sub(solved.tail[idx]).nrm(Vec3::new(0.0, 1.0, 0.0));
-            let rad = mix(solved.tail_r0, solved.tail_r1, (m / solved.tail_n as f32).powf(0.9));
-            let arc = sample_arc(p, tang, cam_f, rad, 1.75, 1.25, 5);
-            push_band(decals, &mut decal_count, &arc, tmask, 8, stripe_col);
-        }
-        for &m in &[10.9f32, 11.4, 12.0] {
-            let idx = (m.floor() as usize).min(solved.tail_n - 1);
-            let p = project(solved.tail[idx].lerp(solved.tail[idx + 1], m - idx as f32));
-            let rad = mix(solved.tail_r0, solved.tail_r1, (m / solved.tail_n as f32).powf(0.9)) + 0.9;
-            push_decal(decals, &mut decal_count, [p.x, p.y], [p.x, p.y], rad, rad, p.depth, tmask | (6 << 9), stripe_col);
-        }
-
-        // Head skull stripes (Cheeks, Whiskers, Crown, Nape, Forehead M)
-        let hx_u = hx.nrm(Vec3::new(1.0, 0.0, 0.0));
-        let hy_u = hy.nrm(Vec3::new(0.0, 1.0, 0.0));
-        let hz_u = hz.nrm(Vec3::new(0.0, 0.0, 1.0));
-        let sk_pt = |az: f32, el: f32| -> (Vec3, Vec3) {
-            let lx = dims.skull[0] * az.sin();
-            let ly = dims.skull[1] * az.cos() * el.sin();
-            let lz = dims.skull[2] * az.cos() * el.cos();
-            let wp = hp(lx, ly, lz);
-            let nx = lx / (dims.skull[0] * dims.skull[0]);
-            let ny = ly / (dims.skull[1] * dims.skull[1]);
-            let nz = lz / (dims.skull[2] * dims.skull[2]);
-            let wn = hx_u.scale(nx).add_scaled(hy_u, ny).add_scaled(hz_u, nz).nrm(hz_u);
-            (wp, wn)
-        };
-        let emit_sk = |decals: &mut [GpuDecalSeg; MAX_DECALS], decal_count: &mut usize, az0: f32, el0: f32, az1: f32, el1: f32, hw: f32, col: [f32; 4]| {
-            let steps = 5;
-            let mut pts = Vec::with_capacity(steps + 1);
-            for k in 0..=steps {
-                let u = k as f32 / steps as f32;
-                let (wp, wn) = sk_pt(mix(az0, az1, u), mix(el0, el1, u));
-                let t_u = (u * 2.0 - 1.0).abs();
-                pts.push((wp, wn, hw * (1.0 - t_u * t_u).max(0.0).powf(0.6)));
-            }
-            push_band(decals, decal_count, &pts, 1 << PART_SKULL, 6, col);
-        };
-        for &m in &[1.0f32, -1.0] {
-            emit_sk(decals, &mut decal_count, m * 0.98, 0.02, m * 1.5, -0.25, 1.25, stripe_col);
-            emit_sk(decals, &mut decal_count, m * 0.94, -0.42, m * 1.42, -0.95, 1.2, stripe_col);
-            emit_sk(decals, &mut decal_count, m * 0.36, 1.85, m * 0.42, 2.75, 1.5, stripe_col);
-        }
-        emit_sk(decals, &mut decal_count, 0.0, 1.75, 0.0, 2.95, 1.7, stripe_col);
-        let m_alpha = (1.0 - clamp(q.spinner_alpha, 0.0, 1.0)).clamp(0.0, 1.0);
-        if m_alpha > 0.02 {
-            let m_col = [stripe_col[0], stripe_col[1], stripe_col[2], m_alpha];
-            for &(az0, el0, az1, el1, hw) in &[
-                (0.0f32, 0.62, 0.0, 1.6, 1.7),
-                (0.27, 0.68, 0.3, 1.5, 1.5),
-                (-0.27, 0.68, -0.3, 1.5, 1.5),
-            ] {
-                emit_sk(decals, &mut decal_count, az0, el0, az1, el1, hw, m_col);
-            }
-        }
-    } else if matches!(kind, AnimalKind::Dog | AnimalKind::Pug | AnimalKind::Dachshund) {
-        let head_mask = 1 << PART_SKULL;
-        // Exact Pug cinnamon-bun tail interior swirl stroke (FA / SWIRL=2 in playground_pretty.js)
-        if kind == AnimalKind::Pug {
-            let n_v = solved.tail[1].sub(solved.tail[0]).cross(solved.tail[4].sub(solved.tail[3])).nrm(Vec3::new(1.0, 0.0, 0.0));
-            let swirl_a = smoothstep(0.2, 0.5, (n_v.y * SIN_E + n_v.z * COS_E).abs());
-            if swirl_a > 0.08 {
-                let mut prev_sw: Option<crate::math::Projected> = None;
-                let swirl_col = [pal.rim[0], pal.rim[1], pal.rim[2], swirl_a];
-                for i in 2..solved.tail_n {
-                    let d0 = solved.tail[i].sub(solved.tail[i - 1]);
-                    let d1 = solved.tail[i + 1].sub(solved.tail[i]);
-                    let nv = d1.sub(d0);
-                    let nl = nv.len().max(1e-4);
-                    let ev = mix(solved.tail_r0, solved.tail_r1, (i as f32 / solved.tail_n as f32).powf(0.9))
-                        * mix(0.4, 0.95, i as f32 / solved.tail_n as f32);
-                    let qp = project(solved.tail[i].add_scaled(nv, ev / nl));
-                    if let Some(pq) = prev_sw {
-                        push_decal(
-                            decals,
-                            &mut decal_count,
-                            [pq.x, pq.y],
-                            [qp.x, qp.y],
-                            0.72,
-                            0.72,
-                            0.5 * (pq.depth + qp.depth) + 10.0,
-                            (1 << PART_TAIL) | (24 << 9),
-                            swirl_col,
-                        );
-                    }
-                    prev_sw = Some(qp);
-                }
-            }
-        }
-        // Dachshund subtle eyebrow pips + tan chest mark (legs/snout handled via exact 3D ellipsoid flags)
-        if kind == AnimalKind::Dachshund {
-            for &sx in &[1.0f32, -1.0] {
-                let bp = hp(
-                    sx * dims.skull[0] * (0.34f32).sin() * (0.64f32).cos(),
-                    dims.skull[1] * (0.64f32).sin(),
-                    dims.skull[2] * (0.34f32).cos() * (0.64f32).cos(),
-                );
-                let qb = project(bp);
-                push_decal(decals, &mut decal_count, [qb.x, qb.y], [qb.x, qb.y], 2.1, 2.1, qb.depth + 2.0, head_mask | (10 << 9), pal.accent);
-            }
-            let cp = project(solved.chest.add_scaled(hz, 4.0).add_scaled(hy, -4.0));
-            push_decal(decals, &mut decal_count, [cp.x, cp.y], [cp.x, cp.y], 6.0, 6.0, cp.depth + 1.0, (1 << PART_BODY) | (14 << 9), pal.accent);
-        } else if kind == AnimalKind::Dog {
-            // Brown dog pale tan tail tip
-            let tp = project(solved.tail[solved.tail_n]);
-            push_decal(decals, &mut decal_count, [tp.x, tp.y], [tp.x, tp.y], 4.8, 4.8, tp.depth + 4.0, (1 << PART_TAIL) | (24 << 9), pal.accent);
-        }
-        // Open mouth interior & pink tongue
-        let d_open = q.mouth_open.clamp(0.0, 1.1);
-        if d_open > 0.03 {
-            let mp = project(hp(0.0, -9.2, if kind == AnimalKind::Dachshund { 33.0 } else { 22.0 }));
-            push_decal(decals, &mut decal_count, [mp.x, mp.y], [mp.x, mp.y], 5.4 * d_open, 5.4 * d_open, mp.depth + 2.5, head_mask | (16 << 9), pal.mouth);
-            let tp0 = project(hp(0.0, -9.8 - 2.0 * d_open, if kind == AnimalKind::Dachshund { 35.0 } else { 24.0 }));
-            let tp1 = project(hp(0.0, -11.5 - 5.0 * d_open, if kind == AnimalKind::Dachshund { 37.5 } else { 26.5 }));
-            push_decal(decals, &mut decal_count, [tp0.x, tp0.y], [tp1.x, tp1.y], 3.6 * d_open, 3.0 * d_open, tp1.depth + 3.0, head_mask | (16 << 9), pal.tongue);
-        }
-        let _ = dog_ear_pts;
-    } else if kind == AnimalKind::Hamster {
-        // Pink inner ear centers oriented in head space (belly + 3-lobe cream face + pink paws handled analytically in pet.metal)
-        for &sx in &[1.0f32, -1.0] {
-            let h_ang = -clamp(if sx > 0.0 { q.ear_l.pitch } else { q.ear_r.pitch }, -0.5, 1.7) * 0.8;
-            let d_ang = -0.52 - 0.5 * clamp(if sx > 0.0 { q.ear_l.splay } else { q.ear_r.splay }, -0.6, 1.0);
-            let r = 7.2f32;
-            let cx = sx * (15.0 - r * 0.95 * h_ang.cos() * d_ang.sin());
-            let cy = 11.0 + r * 0.95 * h_ang.cos() * d_ang.cos();
-            let cz = -2.0 + r * 0.95 * h_ang.sin();
-            let e_dir = hx.scale(sx * 0.6).add_scaled(hy, 0.05).add_scaled(hz, 1.0).nrm(hz);
-            let front_vis = e_dir.dot(cam_f);
-            if front_vis > 0.05 {
-                let p_center = project(hp(cx, cy, cz).add_scaled(e_dir, 2.2));
-                let pid = PART_EAR_L + if sx > 0.0 { 0 } else { 1 };
-                push_decal(decals, &mut decal_count, [p_center.x, p_center.y], [p_center.x, p_center.y], 3.5, 3.5, p_center.depth + 4.0, (1 << pid) | (16 << 9), pal.ear);
-            }
-        }
-    } else if kind == AnimalKind::Rabbit {
-        // Proper surface-normal aligned pink inner ears + crisp white cottontail (cheek mask + chest handled analytically in pet.metal)
-        for (ear_idx, ch) in rabbit_ear_pts.iter().enumerate() {
-            let side = if ear_idx == 0 { 1.0f32 } else { -1.0f32 };
-            let mask = 1u32 << (PART_EAR_L + ear_idx as u32);
-            let b_ang = 0.5 * side;
-            let hx_u = hx.nrm(Vec3::new(1.0, 0.0, 0.0));
-            let hy_u = hy.nrm(Vec3::new(0.0, 1.0, 0.0));
-            let hz_u = hz.nrm(Vec3::new(0.0, 0.0, 1.0));
-            let mut prev_in: Option<(crate::math::Projected, f32)> = None;
-            let n_pts = ch.len();
-            for (k, &(ex, ey, ez, hw, _hh, th, a_ang, l_ang)) in ch.iter().enumerate() {
-                if k <= 1 || k + 1 >= n_pts {
-                    prev_in = None;
-                    continue;
-                }
-                let (ca, sa) = (a_ang.cos(), a_ang.sin());
-                let (cb, sb) = (l_ang.cos(), l_ang.sin());
-                let tq = hx_u.scale(cb).add_scaled(hy_u, sb);
-                let ma_e = hx_u.scale(sb * sa).add_scaled(hy_u, -cb * sa).add_scaled(hz_u, ca);
-                let face_n = ma_e.scale(b_ang.cos()).add_scaled(tq, b_ang.sin()).nrm(hz_u);
-                let zq = face_n.dot(cam_f);
-                if zq <= 0.02 {
-                    prev_in = None;
-                    continue;
-                }
-                let t_u = clamp((k as f32 - 1.0) / 11.4, 0.0, 1.0);
-                let nq = ((std::f32::consts::PI * t_u).sin().max(0.0)).powf(0.7) * 0.56 * smoothstep(0.02, 0.4, zq);
-                let pos = hp(ex, ey, ez)
-                    .add_scaled(ma_e, th * b_ang.cos() * 0.9)
-                    .add_scaled(tq, hw * b_ang.sin() * 0.65);
-                let q = project(pos);
-                let wr = hw * nq * 0.95;
-                if let Some((pq, pr)) = prev_in {
-                    push_decal(decals, &mut decal_count, [pq.x, pq.y], [q.x, q.y], pr, wr, q.depth.max(pq.depth) + 8.0, mask | (24 << 9), pal.ear);
-                }
-                prev_in = Some((q, wr));
-            }
-        }
-        let tp = project(solved.tail[solved.tail_n]);
-        push_decal(decals, &mut decal_count, [tp.x, tp.y], [tp.x, tp.y], 5.4, 5.4, tp.depth + 8.0, (1 << PART_TAIL) | (30 << 9), pal.accent);
-    }
 
     // Skeleton Bones Overlay (Show bones mode - matching xV)
     if debug_bones {
@@ -1997,6 +1978,16 @@ pub fn pack_gpu_frame_opts(
         }
     }
 
+    let mut w_bytes = [0u8; 8];
+    let raw_w = species.word().as_bytes();
+    let w_n = raw_w.len().min(7);
+    w_bytes[..w_n].copy_from_slice(&raw_w[..w_n]);
+    w_bytes[w_n] = b'!';
+    let speech_len = (w_n + 1) as u32;
+    let sp_w0 = u32::from_le_bytes([w_bytes[0], w_bytes[1], w_bytes[2], w_bytes[3]]);
+    let sp_w1 = u32::from_le_bytes([w_bytes[4], w_bytes[5], w_bytes[6], w_bytes[7]]);
+    let suppress_quad_face = if crate::species_rig::species_suppresses_quad_skull_face(species) { 1.0 } else { 0.0 };
+
     frame.uniforms = GpuUniforms {
         viewport_w: vp_w,
         viewport_h: vp_h,
@@ -2005,7 +1996,7 @@ pub fn pack_gpu_frame_opts(
         scale,
         count: count as u32,
         animal_id: kind as u32,
-        coat_id: (coat as u32) | ((debug_bones as u32) << 8),
+        coat_id: (appearance.to_coat_fallback() as u32) | ((debug_bones as u32) << 8),
         outline_px: dims.outline,
         ear_melt: dims.ear_melt,
         leg_melt: 4.5 - 4.0 * smoothstep(17.0, 24.0, solved.pelvis.y - q.root.y) * (1.0 - smoothstep(0.2, 0.6, q.root.roll.abs())),
@@ -2061,6 +2052,14 @@ pub fn pack_gpu_frame_opts(
         chest_proj: [che_p.x, che_p.y, che_p.depth, rc],
         nose_proj: [nose_p.x, nose_p.y, nose_p.depth, wrap_angle(q.root.yaw)],
         bbox: [min_x, min_y, max_x, max_y],
+        mark_col: pal.mark,
+        render_opts: [
+            if appearance.shading { 1.0 } else { 0.0 },
+            species as u8 as f32,
+            0.0,
+            suppress_quad_face,
+        ],
+        speech_packed: [sp_w0, sp_w1, speech_len, 0],
     };
 }
 
@@ -2089,6 +2088,14 @@ pub fn scene_signature(
         mix(&mut h, qf(u.anchor_y));
         mix(&mut h, qf(u.scale));
         mix(&mut h, ((u.animal_id as u64) << 32) | (u.coat_id as u64));
+        mix(&mut h, ((u.render_opts[1] as u64) << 16) | ((u.render_opts[0] as u64) << 1) | (u.decal_count as u64));
+        for v in [
+            u.fur_col[0], u.fur_col[1], u.fur_col[2],
+            u.eye_col[0], u.eye_col[1], u.eye_col[2],
+            u.mark_col[0], u.mark_col[1], u.mark_col[2],
+        ] {
+            mix(&mut h, qf(v));
+        }
         mix(&mut h, ((u.count as u64) << 32) | (u.decal_count as u64));
         for v in [
             u.shadow_alpha, u.shadow_scale, u.root_y, u.root_z,

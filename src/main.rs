@@ -11,6 +11,7 @@ mod math;
 mod pose;
 mod raster;
 mod rig;
+mod species_rig;
 #[cfg(any(test, not(target_os = "macos")))]
 mod studio_ui;
 mod updater;
@@ -25,7 +26,9 @@ use crate::controller::{PetController, SwatSide};
 use crate::macos::metal::MetalContext;
 use crate::pose::CoatId;
 #[cfg(any(test, target_os = "macos"))]
-use crate::rig::pack_gpu_frame_opts;
+use crate::pose::{PetAppearance, SpeciesId};
+#[cfg(any(test, target_os = "macos"))]
+use crate::rig::{pack_appearance_frame_opts, pack_gpu_frame_opts};
 use crate::rig::{pack_gpu_frame, GpuFrame};
 use crate::yarn::YarnBall;
 
@@ -172,6 +175,62 @@ fn run_render_sheet(out_dir: &str) {
         blit_bgra_over_tile(&mut s3, tw * 4, (i % 4) * tw, (i / 4) * th, tw, th, &bgra, bg);
     }
     write_ppm(&std::path::Path::new(out_dir).join("roll_grid.ppm"), tw * 4, th * 2, &s3);
+
+    // Sheet 4: ALL 37 Species in 8x5 grid (Shading ON, resting/walking front-3/4 preview)
+    let cols_37 = 8usize;
+    let rows_37 = 5usize;
+    let mut s37 = vec![0xEAu8; (tw * cols_37) * (th * rows_37) * 3];
+    for (i, &sp) in SpeciesId::ALL.iter().enumerate() {
+        let app = PetAppearance::from_species(sp);
+        let mut pose = eval_clip(sp.animal(), ClipId::Sit, 0.12, -0.62);
+        pose.root.yaw += -0.62;
+        pack_appearance_frame_opts(&mut frame, app, &pose, scale, vp_w, vp_h, anchor_x, anchor_y, None, false);
+        let bgra = metal.render_pet_offscreen_bgra(&frame, tw, th);
+        blit_bgra_over_tile(&mut s37, tw * cols_37, (i % cols_37) * tw, (i / cols_37) * th, tw, th, &bgra, bg);
+    }
+    write_ppm(&std::path::Path::new(out_dir).join("pets_37_grid.ppm"), tw * cols_37, th * rows_37, &s37);
+
+    // Sheet 5: Vocal/Speech bubbles & dynamic clips across new 2.0 archetypes (6x4 grid)
+    let sp_cases = [
+        (SpeciesId::Tiger, ClipId::Meow, 0.45f32),
+        (SpeciesId::Lion, ClipId::Meow, 0.45),
+        (SpeciesId::RedPanda, ClipId::Walk, 0.25),
+        (SpeciesId::Panda, ClipId::Sit, 0.20),
+        (SpeciesId::Wolf, ClipId::Meow, 0.45),
+        (SpeciesId::Fox, ClipId::Run, 0.30),
+        (SpeciesId::Capybara, ClipId::Sit, 0.15),
+        (SpeciesId::Penguin, ClipId::Walk, 0.35),
+        (SpeciesId::Duck, ClipId::Meow, 0.45),
+        (SpeciesId::Frog, ClipId::Meow, 0.45),
+        (SpeciesId::Axolotl, ClipId::Walk, 0.28),
+        (SpeciesId::GreyMouse, ClipId::Meow, 0.45),
+        (SpeciesId::JumpingSpider, ClipId::Walk, 0.25),
+        (SpeciesId::Tarantula, ClipId::Meow, 0.45),
+        (SpeciesId::BlackWidowSpider, ClipId::Sleep, 0.35),
+        (SpeciesId::Crab, ClipId::Meow, 0.45),
+        (SpeciesId::HermitCrab, ClipId::Walk, 0.30),
+        (SpeciesId::Siamese, ClipId::Meow, 0.45),
+        (SpeciesId::Bengal, ClipId::Walk, 0.28),
+        (SpeciesId::ScottishFold, ClipId::Sit, 0.15),
+        (SpeciesId::Sphynx, ClipId::Meow, 0.45),
+        (SpeciesId::Spitz, ClipId::Walk, 0.30),
+        (SpeciesId::BorderCollie, ClipId::Run, 0.25),
+        (SpeciesId::JackRussell, ClipId::PawLeft, 0.40),
+    ];
+    let mut s_v2 = vec![0xEAu8; (tw * 6) * (th * 4) * 3];
+    for (i, &(sp, clip, ph)) in sp_cases.iter().enumerate() {
+        let app = PetAppearance::from_species(sp);
+        let mut pose = eval_clip(sp.animal(), clip, ph, -0.62);
+        pose.root.yaw += -0.62;
+        if clip == ClipId::Meow {
+            pose.fx.loud = 1.0;
+            pose.fx.boil = 1.0;
+        }
+        pack_appearance_frame_opts(&mut frame, app, &pose, scale, vp_w, vp_h, anchor_x, vp_h * 0.74, None, false);
+        let bgra = metal.render_pet_offscreen_bgra(&frame, tw, th);
+        blit_bgra_over_tile(&mut s_v2, tw * 6, (i % 6) * tw, (i / 6) * th, tw, th, &bgra, bg);
+    }
+    write_ppm(&std::path::Path::new(out_dir).join("pets_v2_actions.ppm"), tw * 6, th * 4, &s_v2);
     println!("Rendered verification sheets to {}", out_dir);
 }
 
@@ -275,15 +334,39 @@ mod tests {
         assert_eq!(ClipId::Meow.sheet_label(AnimalKind::Rabbit), "Thump");
         let clips = ClipId::ALL;
         let mut frame = Box::new(GpuFrame::default());
+        for &sp in &SpeciesId::ALL {
+            for &shading in &[false, true] {
+                let mut app = PetAppearance::from_species(sp);
+                app.shading = shading;
+                for &clip in &clips {
+                    let pose = eval_clip(sp.animal(), clip, 0.37, -0.78);
+                    pack_appearance_frame_opts(&mut frame, app, &pose, 1.0, 260.0, 260.0, 130.0, 174.0, None, false);
+                    assert!(
+                        frame.uniforms.count > 4 && frame.uniforms.count as usize <= crate::rig::MAX_ELLIPSOIDS,
+                        "{:?} {:?} count={} exceeds limits",
+                        sp,
+                        clip,
+                        frame.uniforms.count
+                    );
+                    assert!(
+                        frame.uniforms.decal_count as usize <= crate::rig::MAX_DECALS,
+                        "{:?} {:?} decals={} exceeds limits",
+                        sp,
+                        clip,
+                        frame.uniforms.decal_count
+                    );
+                    for c in pose.channels() {
+                        assert!(c.is_finite(), "NaN/Inf in {:?} {:?}", sp, clip);
+                    }
+                }
+            }
+        }
         for &coat in &CoatId::ALL {
             for &clip in &clips {
                 for step in [0.0f32, 0.37, 0.85] {
                     let pose = eval_clip(coat.animal(), clip, step, -0.78);
                     pack_gpu_frame(&mut frame, coat, &pose, 1.0, 260.0, 260.0, 130.0, 174.0, None);
-                    assert!(frame.uniforms.count > 10 && frame.uniforms.count <= 160);
-                    for c in pose.channels() {
-                        assert!(c.is_finite(), "NaN/Inf in {:?} {:?}", coat, clip);
-                    }
+                    assert!(frame.uniforms.count > 10 && frame.uniforms.count as usize <= crate::rig::MAX_ELLIPSOIDS);
                 }
             }
         }
@@ -548,12 +631,34 @@ mod tests {
             let opaque_px = buf.chunks_exact(4).filter(|c| c[3] > 200).count();
             assert!(opaque_px > 500, "{coat:?} rendered too few pixels ({opaque_px})");
         }
+        for (i, &sp) in SpeciesId::ALL.iter().enumerate() {
+            let mut app = PetAppearance::from_species(sp);
+            app.shading = i % 2 == 0;
+            let mut pose = eval_clip(sp.animal(), ClipId::Meow, 0.45, -0.62);
+            pose.root.yaw += -0.62;
+            pose.fx.loud = 1.0;
+            pack_appearance_frame_opts(&mut frame, app, &pose, 1.0, 180.0, 180.0, 90.0, 128.0, None, false);
+            let prect = crate::raster::pet_tight_rect(&frame, 180.0, 180.0);
+            crate::raster::render_scene_bgra(
+                &mut buf,
+                180,
+                180.0,
+                180.0,
+                1.0,
+                Some([0.0; 4]),
+                &[],
+                &[(&frame, prect)],
+                None,
+            );
+            let opaque_px = buf.chunks_exact(4).filter(|c| c[3] > 200).count();
+            assert!(opaque_px > 350, "{sp:?} rendered too few pixels ({opaque_px})");
+        }
     }
 
     #[test]
     fn studio_ui_carries_meow_card_and_renders_both_tabs() {
         let mut audio = crate::audio::AudioEngine::new(CoatId::BlackCat, false, 0.0);
-        let mut ui = crate::studio_ui::StudioUi::new(CoatId::BlackCat, 1104.0, 700.0, 0.72, false);
+        let mut ui = crate::studio_ui::StudioUi::new_pet(PetAppearance::default(), 1104.0, 700.0, 0.72, false);
         let mx = ui.meow_x + 36.0;
         let my = ui.meow_y + 66.0 + 30.0;
         ui.on_mouse_down(0, mx, my, false, false, 0.0);
@@ -569,16 +674,38 @@ mod tests {
         ui.render_bgra(&mut buf, 1104, false, true);
         assert!(buf.chunks_exact(4).any(|c| c[0] != 234 || c[1] != 234));
 
+        // Category switch to Wild + Tiger card + Shading toggle inside right drawer
+        ui.on_mouse_down(0, 1020.0, 122.0, false, false, 240.0);
+        assert_eq!(ui.drawer_cat, crate::pose::PetCategory::Wild);
+        ui.on_mouse_down(0, 750.0, 175.0, false, false, 245.0);
+        assert_eq!(ui.appearance.species, SpeciesId::Tiger);
+        assert!(ui.take_commands().iter().any(|c| matches!(c, crate::studio_ui::StudioCommand::SetAppearance(_))));
+        assert!(ui.appearance.shading);
+        ui.on_mouse_down(0, 900.0, 350.0, false, false, 248.0);
+        assert!(!ui.appearance.shading, "clicking Shading row must toggle shading off");
+
         ui.on_mouse_down(0, 260.0, 32.0, false, false, 250.0);
         assert!(ui.tab == crate::studio_ui::StudioTab::SpriteSheet);
-        // Header Buy coffee button (right = 1104 - 16 = 1088, coffee = [right - 190, w=80])
-        ui.on_mouse_down(0, 1088.0 - 150.0, 32.0, false, false, 260.0);
+        // Header Buy me a coffee pill (right = 1104 - 16 = 1088, coffee = [right - 262, w=148])
+        ui.on_mouse_down(0, 1088.0 - 200.0, 32.0, false, false, 260.0);
         assert!(ui.take_commands().iter().any(|c| matches!(c, crate::studio_ui::StudioCommand::OpenSupport)));
         assert_eq!(crate::updater::BUY_ME_A_COFFEE_URL, "https://buymeacoffee.com/yoursexybhavya");
         ui.tick(0.016, 270.0, &mut audio, false);
         assert!(ui.needs_repaint(false, true), "switching tab must invalidate repaint signature");
         ui.render_bgra(&mut buf, 1104, false, true);
         assert!(buf.chunks_exact(4).all(|c| c[3] == 255));
+
+        // Online-only mandatory update lock check (true ONLY when Available/Downloading/Installing, false when Failed/offline)
+        crate::updater::set_state_for_test(crate::updater::UpdateState::Failed("offline".into()));
+        assert!(!crate::updater::is_update_locked());
+        crate::updater::set_state_for_test(crate::updater::UpdateState::Available {
+            version: "9.9.9".into(),
+            url: "https://petcursor.vercel.app/downloads/Pet-cursor-mac.dmg".into(),
+        });
+        assert!(crate::updater::is_update_locked());
+        ui.render_bgra(&mut buf, 1104, false, true);
+        crate::updater::set_state_for_test(crate::updater::UpdateState::Idle);
+        assert!(!crate::updater::is_update_locked());
     }
 
     #[test]

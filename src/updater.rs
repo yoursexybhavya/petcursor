@@ -25,10 +25,15 @@ pub enum UpdateState {
 }
 
 static UPDATE_STATE: OnceLock<Mutex<UpdateState>> = OnceLock::new();
+static LAST_CHECK_MS: OnceLock<Mutex<f64>> = OnceLock::new();
 static RESTART_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 fn state_cell() -> &'static Mutex<UpdateState> {
     UPDATE_STATE.get_or_init(|| Mutex::new(UpdateState::Idle))
+}
+
+fn last_check_cell() -> &'static Mutex<f64> {
+    LAST_CHECK_MS.get_or_init(|| Mutex::new(-1e9))
 }
 
 fn set_state(next: UpdateState) {
@@ -39,6 +44,39 @@ fn set_state(next: UpdateState) {
 
 pub fn current_state() -> UpdateState {
     state_cell().lock().map(|g| g.clone()).unwrap_or(UpdateState::Idle)
+}
+
+pub fn is_update_locked() -> bool {
+    matches!(
+        current_state(),
+        UpdateState::Available { .. } | UpdateState::Downloading { .. } | UpdateState::Installing { .. }
+    )
+}
+
+pub fn maybe_recheck_updates(now_ms: f64) {
+    if matches!(
+        current_state(),
+        UpdateState::Available { .. }
+            | UpdateState::Checking
+            | UpdateState::Downloading { .. }
+            | UpdateState::Installing { .. }
+    ) {
+        return;
+    }
+    if let Ok(mut last) = last_check_cell().lock() {
+        if (now_ms - *last) < 45_000.0 {
+            return;
+        }
+        *last = now_ms;
+    } else {
+        return;
+    }
+    check_for_updates_async();
+}
+
+#[cfg(test)]
+pub fn set_state_for_test(next: UpdateState) {
+    set_state(next);
 }
 
 pub fn restart_requested() -> bool {
@@ -162,16 +200,23 @@ pub fn find_entry_named(root: &Path, exact: &str, ext_fallback: &str, want_dir: 
 }
 
 pub fn check_for_updates_async() {
-    {
-        let Ok(mut g) = state_cell().lock() else { return };
-        if matches!(
-            *g,
-            UpdateState::Checking | UpdateState::Downloading { .. } | UpdateState::Installing { .. }
-        ) {
+        let mut need_spawn = false;
+        {
+            let Ok(mut g) = state_cell().lock() else { return };
+            if matches!(
+                *g,
+                UpdateState::Checking | UpdateState::Downloading { .. } | UpdateState::Installing { .. }
+            ) {
+                return;
+            }
+            if !matches!(*g, UpdateState::Available { .. }) {
+                *g = UpdateState::Checking;
+                need_spawn = true;
+            }
+        }
+        if !need_spawn {
             return;
         }
-        *g = UpdateState::Checking;
-    }
     std::thread::spawn(|| {
         let next = match fetch_manifest() {
             Ok(body) => parse_manifest(&body),

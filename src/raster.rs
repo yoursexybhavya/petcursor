@@ -279,6 +279,75 @@ fn sd_glyph(ch: u8, px: f32, py: f32, idx: f32, boil: f32) -> f32 {
             d = d.min(seg(0.80, 0.12, 0.80, 0.45, 3.0));
             d = d.min(seg(0.80, 0.45, 0.15, 0.54, 4.0));
         }
+        b'B' => {
+            d = d.min(seg(0.16, 0.02, 0.16, 0.98, 1.0));
+            d = d.min(seg(0.16, 0.04, 0.76, 0.14, 2.0));
+            d = d.min(seg(0.76, 0.14, 0.72, 0.44, 3.0));
+            d = d.min(seg(0.72, 0.44, 0.16, 0.48, 4.0));
+            d = d.min(seg(0.74, 0.49, 0.86, 0.72, 5.0));
+            d = d.min(seg(0.86, 0.72, 0.76, 0.96, 6.0));
+            d = d.min(seg(0.76, 0.96, 0.16, 0.98, 7.0));
+        }
+        b'C' => {
+            d = d.min(seg(0.86, 0.14, 0.48, 0.03, 1.0));
+            d = d.min(seg(0.48, 0.03, 0.16, 0.28, 2.0));
+            d = d.min(seg(0.16, 0.28, 0.16, 0.74, 3.0));
+            d = d.min(seg(0.16, 0.74, 0.48, 0.97, 4.0));
+            d = d.min(seg(0.48, 0.97, 0.86, 0.86, 5.0));
+        }
+        b'D' => {
+            d = d.min(seg(0.16, 0.02, 0.16, 0.98, 1.0));
+            d = d.min(seg(0.16, 0.04, 0.78, 0.20, 2.0));
+            d = d.min(seg(0.78, 0.20, 0.84, 0.50, 3.0));
+            d = d.min(seg(0.84, 0.50, 0.78, 0.80, 4.0));
+            d = d.min(seg(0.78, 0.80, 0.16, 0.96, 5.0));
+        }
+        b'G' => {
+            d = d.min(seg(0.86, 0.14, 0.48, 0.03, 1.0));
+            d = d.min(seg(0.48, 0.03, 0.16, 0.30, 2.0));
+            d = d.min(seg(0.16, 0.30, 0.16, 0.74, 3.0));
+            d = d.min(seg(0.16, 0.74, 0.52, 0.97, 4.0));
+            d = d.min(seg(0.52, 0.97, 0.86, 0.82, 5.0));
+            d = d.min(seg(0.86, 0.82, 0.86, 0.52, 6.0));
+            d = d.min(seg(0.86, 0.52, 0.50, 0.52, 7.0));
+        }
+        b'I' => {
+            d = d.min(seg(0.24, 0.05, 0.76, 0.05, 1.0));
+            d = d.min(seg(0.50, 0.05, 0.50, 0.96, 2.0));
+            d = d.min(seg(0.24, 0.96, 0.76, 0.96, 3.0));
+        }
+        b'J' => {
+            d = d.min(seg(0.78, 0.04, 0.76, 0.80, 1.0));
+            d = d.min(seg(0.76, 0.80, 0.46, 0.97, 2.0));
+            d = d.min(seg(0.46, 0.97, 0.18, 0.78, 3.0));
+        }
+        b'L' => {
+            d = d.min(seg(0.18, 0.02, 0.18, 0.96, 1.0));
+            d = d.min(seg(0.18, 0.96, 0.88, 0.94, 2.0));
+        }
+        b'N' => {
+            d = d.min(seg(0.14, 0.98, 0.14, 0.02, 1.0));
+            d = d.min(seg(0.14, 0.02, 0.86, 0.98, 2.0));
+            d = d.min(seg(0.86, 0.98, 0.86, 0.02, 3.0));
+        }
+        b'V' => {
+            d = d.min(seg(0.08, 0.04, 0.50, 0.98, 1.0));
+            d = d.min(seg(0.50, 0.98, 0.92, 0.04, 2.0));
+        }
+        b'X' => {
+            d = d.min(seg(0.12, 0.04, 0.88, 0.96, 1.0));
+            d = d.min(seg(0.88, 0.04, 0.12, 0.96, 2.0));
+        }
+        b'Y' => {
+            d = d.min(seg(0.08, 0.04, 0.50, 0.50, 1.0));
+            d = d.min(seg(0.92, 0.04, 0.50, 0.50, 2.0));
+            d = d.min(seg(0.50, 0.50, 0.50, 0.98, 3.0));
+        }
+        b'Z' => {
+            d = d.min(seg(0.12, 0.05, 0.88, 0.05, 1.0));
+            d = d.min(seg(0.88, 0.05, 0.12, 0.95, 2.0));
+            d = d.min(seg(0.12, 0.95, 0.88, 0.95, 3.0));
+        }
         _ => {}
     }
     d
@@ -308,19 +377,25 @@ fn cov_sqrt_from_inv(ixx: f32, ixy: f32, iyy: f32) -> CovSqrt {
 }
 
 #[inline]
-fn ellipse_sdf(px: f32, py: f32, e: &GpuEllipsoid, out_depth: &mut f32) -> f32 {
+fn ellipse_sdf(px: f32, py: f32, e: &GpuEllipsoid, out_depth: &mut f32, out_nxy: &mut [f32; 2]) -> f32 {
     let dx = px - e.cx;
     let dy = py - e.cy;
     let q = dx * dx * e.inv_xx + 2.0 * dx * dy * e.inv_xy + dy * dy * e.inv_yy;
-    if q < 1.0 {
-        let d = e.depth + e.grad_x * dx + e.grad_y * dy + ((1.0 - q) * e.thick_sq).max(0.0).sqrt();
-        if d > *out_depth {
-            *out_depth = d;
-        }
-    }
     let gx = e.inv_xx * dx + e.inv_xy * dy;
     let gy = e.inv_xy * dx + e.inv_yy * dy;
     let g = (gx * gx + gy * gy).sqrt();
+    if q < 1.0 {
+        let cand = e.depth + e.grad_x * dx + e.grad_y * dy + ((1.0 - q) * e.thick_sq).max(0.0).sqrt();
+        if cand > *out_depth {
+            *out_depth = cand;
+            let rf = q.max(0.0).sqrt();
+            if g > 1e-5 {
+                *out_nxy = [(gx / g) * rf, (gy / g) * rf];
+            } else {
+                *out_nxy = [0.0, 0.0];
+            }
+        }
+    }
     let sq = q.max(1e-6).sqrt();
     if q > 1e-5 { (sq - 1.0) * sq / g.max(1e-5) } else { -e.rad_approx }
 }
@@ -365,6 +440,7 @@ fn chain_hull_sdf(
     e1: &GpuEllipsoid,
     s1: CovSqrt,
     out_depth: &mut f32,
+    out_nxy: &mut [f32; 2],
 ) -> f32 {
     let dcx = e1.cx - e0.cx;
     let dcy = e1.cy - e0.cy;
@@ -408,9 +484,20 @@ fn chain_hull_sdf(
         let gx_t = e0.grad_x + (e1.grad_x - e0.grad_x) * best_t;
         let gy_t = e0.grad_y + (e1.grad_y - e0.grad_y) * best_t;
         let th_t = e0.thick_sq + (e1.thick_sq - e0.thick_sq) * best_t;
-        let d = z_t + gx_t * best_dx + gy_t * best_dy + ((1.0 - best_q) * th_t).max(0.0).sqrt();
-        if d > *out_depth {
-            *out_depth = d;
+        let cand = z_t + gx_t * best_dx + gy_t * best_dy + ((1.0 - best_q) * th_t).max(0.0).sqrt();
+        if cand > *out_depth {
+            *out_depth = cand;
+            let sx = s0.sx + (s1.sx - s0.sx) * best_t;
+            let sy = s0.sy + (s1.sy - s0.sy) * best_t;
+            let sz = s0.sz + (s1.sz - s0.sz) * best_t;
+            let inv_s = 1.0 / (sx * sz - sy * sy).max(1e-7);
+            let ux = (sz * best_dx - sy * best_dy) * inv_s;
+            let uy = (-sy * best_dx + sx * best_dy) * inv_s;
+            let gvx = (sz * ux - sy * uy) * inv_s;
+            let gvy = (-sy * ux + sx * uy) * inv_s;
+            let gl = gvx.hypot(gvy);
+            let rf = best_q.max(0.0).sqrt();
+            *out_nxy = if gl > 1e-5 { [(gvx / gl) * rf, (gvy / gl) * rf] } else { [0.0, 0.0] };
         }
     }
     best_sd
@@ -639,46 +726,65 @@ fn eval_pet_pixel(
     }
 
     // 3. Body SDF
-    let mut d_part = [100.0f32; 9];
-    let mut z_part = [-1e8f32; 9];
+    let mut d_part = [100.0f32; 12];
+    let mut z_part = [-1e8f32; 12];
     let mut d_accent_m = 100.0f32;
     let mut z_accent_m = -1e8f32;
     let mut d_sock_m = 100.0f32;
     let mut z_sock_m = -1e8f32;
     let mut d_nose_m = 100.0f32;
     let mut z_nose_m = -1e8f32;
+    let mut d_mark_m = 100.0f32;
+    let mut z_mark_m = -1e8f32;
+    let mut d_ear_m = 100.0f32;
+    let mut z_ear_m = -1e8f32;
+    let mut d_tongue_m = 100.0f32;
+    let mut z_tongue_m = -1e8f32;
+    let mut surf_z = -1e8f32;
+    let mut surf_nxy = [0.0f32, -0.25];
 
     for (i, e) in ell.iter().enumerate() {
-        let pid = (e.part_id & 0xF) as usize;
+        let pid = ((e.part_id & 0xF) as usize).min(11);
         let pflags = e.part_id;
         let dx = px - e.cx;
         let dy = py - e.cy;
         if dx * dx + dy * dy <= e.bound_r2 {
-            let sd = ellipse_sdf(px, py, e, &mut z_part[pid]);
+            let mut tz = -1e8f32;
+            let mut tn = [0.0f32; 2];
+            let sd = ellipse_sdf(px, py, e, &mut tz, &mut tn);
             d_part[pid] = d_part[pid].min(sd);
-            if (pflags & (1 << 8)) != 0 {
-                d_accent_m = d_accent_m.min(ellipse_sdf(px, py, e, &mut z_accent_m));
+            z_part[pid] = z_part[pid].max(tz);
+            if tz > surf_z {
+                surf_z = tz;
+                surf_nxy = tn;
             }
-            if (pflags & (1 << 9)) != 0 {
-                d_sock_m = d_sock_m.min(ellipse_sdf(px, py, e, &mut z_sock_m));
-            }
-            if (pflags & (1 << 10)) != 0 {
-                d_nose_m = d_nose_m.min(ellipse_sdf(px, py, e, &mut z_nose_m));
-            }
+            if (pflags & (1 << 8)) != 0 { d_accent_m = d_accent_m.min(sd); z_accent_m = z_accent_m.max(tz); }
+            if (pflags & (1 << 9)) != 0 { d_sock_m = d_sock_m.min(sd); z_sock_m = z_sock_m.max(tz); }
+            if (pflags & (1 << 10)) != 0 { d_nose_m = d_nose_m.min(sd); z_nose_m = z_nose_m.max(tz); }
+            if (pflags & (1 << 11)) != 0 { d_mark_m = d_mark_m.min(sd); z_mark_m = z_mark_m.max(tz); }
+            if (pflags & (1 << 12)) != 0 { d_ear_m = d_ear_m.min(sd); z_ear_m = z_ear_m.max(tz); }
+            if (pflags & (1 << 13)) != 0 { d_tongue_m = d_tongue_m.min(sd); z_tongue_m = z_tongue_m.max(tz); }
         }
         let nxt = ((e.rim_mode >> 8) & 0xFF) as usize;
         if nxt > 0 && nxt - 1 < ell.len() {
             let e1 = &ell[nxt - 1];
             let r_guard = e.bound_r2.max(e1.bound_r2).sqrt() + 6.0;
             if sd_segment(px, py, e.cx, e.cy, e1.cx, e1.cy) <= r_guard {
-                let csd = chain_hull_sdf(px, py, e, cov_s[i], e1, cov_s[nxt - 1], &mut z_part[pid]);
+                let mut tz = -1e8f32;
+                let mut tn = [0.0f32; 2];
+                let csd = chain_hull_sdf(px, py, e, cov_s[i], e1, cov_s[nxt - 1], &mut tz, &mut tn);
                 d_part[pid] = d_part[pid].min(csd);
-                if ((pflags & e1.part_id) & (1 << 8)) != 0 {
-                    d_accent_m = d_accent_m.min(chain_hull_sdf(px, py, e, cov_s[i], e1, cov_s[nxt - 1], &mut z_accent_m));
+                z_part[pid] = z_part[pid].max(tz);
+                if tz > surf_z {
+                    surf_z = tz;
+                    surf_nxy = tn;
                 }
-                if ((pflags & e1.part_id) & (1 << 9)) != 0 {
-                    d_sock_m = d_sock_m.min(chain_hull_sdf(px, py, e, cov_s[i], e1, cov_s[nxt - 1], &mut z_sock_m));
-                }
+                let both_f = pflags & e1.part_id;
+                if (both_f & (1 << 8)) != 0 { d_accent_m = d_accent_m.min(csd); z_accent_m = z_accent_m.max(tz); }
+                if (both_f & (1 << 9)) != 0 { d_sock_m = d_sock_m.min(csd); z_sock_m = z_sock_m.max(tz); }
+                if (both_f & (1 << 11)) != 0 { d_mark_m = d_mark_m.min(csd); z_mark_m = z_mark_m.max(tz); }
+                if (both_f & (1 << 12)) != 0 { d_ear_m = d_ear_m.min(csd); z_ear_m = z_ear_m.max(tz); }
+                if (both_f & (1 << 13)) != 0 { d_tongue_m = d_tongue_m.min(csd); z_tongue_m = z_tongue_m.max(tz); }
             }
         }
     }
@@ -702,6 +808,9 @@ fn eval_pet_pixel(
     let d_head_ears = smin_quad(d_part[6], d_ears, ear_k);
     let mut d_whole = smin_quad(d_torso, d_head_ears, 2.2);
     d_whole = smin_quad(d_whole, d_part[5], 5.2);
+    d_whole = smin_quad(d_whole, d_part[11], 2.0);
+    d_whole = smin_quad(d_whole, d_part[9], 1.2);
+    d_whole = smin_quad(d_whole, d_part[10], 1.0);
 
     let d_bh_st = smin_quad(d_part[0], d_part[6], 6.8);
     let d_bl_st = smin_quad(d_part[0], d_legs_st, u.leg_melt.max(3.8) + 2.6);
@@ -714,6 +823,9 @@ fn eval_pet_pixel(
     let d_he_st = smin_quad(d_part[6], d_ears_st, ear_k_st);
     let mut d_sticker = smin_quad(d_torso_st, d_he_st, 4.6);
     d_sticker = smin_quad(d_sticker, d_part[5], 7.0);
+    d_sticker = smin_quad(d_sticker, d_part[11], 3.2);
+    d_sticker = smin_quad(d_sticker, d_part[9], 2.4);
+    d_sticker = smin_quad(d_sticker, d_part[10], 2.2);
 
     // 4. Sticker contour + Fur + Decals + Rim + Face
     let sticker_cov = smoothstep(u.outline_px + aa * 0.65, u.outline_px - aa * 0.65, d_sticker);
@@ -721,12 +833,13 @@ fn eval_pet_pixel(
         col = col.over(Rgba::new(0.965, 0.965, 0.953, sticker_cov));
     }
 
+    let _ = surf_z;
     let fur_cov = smoothstep(aa * 0.60, -aa * 0.60, d_whole);
     if fur_cov > 0.001 {
         let mut fur = rgb4(u.fur_col);
         let mut top_part = 0usize;
         let mut max_z = z_part[0];
-        for pid in 1..9 {
+        for pid in 1..12 {
             if d_part[pid] < 1.2 && z_part[pid] > max_z {
                 max_z = z_part[pid];
                 top_part = pid;
@@ -754,6 +867,19 @@ fn eval_pet_pixel(
             if top_part == 6 && d_nose_m < 0.8 && z_nose_m + 4.0 >= z_part[6] {
                 fur = mix3(fur, rgb4(u.nose_col), 1.0 - smoothstep(-aa * 0.55, aa * 0.55, d_nose_m));
             }
+        } else if u.animal_id == 0 || u.animal_id >= 6 {
+            let mut cur_mat_z = -1e7f32;
+            let mut apply_mat = |dm: f32, zm: f32, z_bias: f32, mc: [f32; 3]| {
+                if dm < 0.8 && zm + 3.2 >= max_z && (zm + z_bias) >= cur_mat_z {
+                    cur_mat_z = zm + z_bias;
+                    fur = mix3(fur, mc, 1.0 - smoothstep(-aa * 0.55, aa * 0.55, dm));
+                }
+            };
+            apply_mat(d_accent_m, z_accent_m, 0.0, rgb4(u.accent_col));
+            apply_mat(d_ear_m, z_ear_m, 0.0, rgb4(u.ear_col));
+            apply_mat(d_mark_m, z_mark_m, 0.0, rgb4(u.mark_col));
+            apply_mat(d_tongue_m, z_tongue_m, 0.8, rgb4(u.tongue_col));
+            apply_mat(d_nose_m, z_nose_m, 0.9, rgb4(u.nose_col));
         }
 
         if u.animal_id == 4 || u.animal_id == 5 {
@@ -834,10 +960,10 @@ fn eval_pet_pixel(
         // Coat decals
         let top_mask = 1u32 << (top_part as u32);
         for dec in decals {
-            if (dec.flags & 0xC000_0000) != 0 || (dec.flags & top_mask) == 0 {
+            if (dec.flags & 0xC000_0000) != 0 || ((dec.flags & 0xFFF) & top_mask) == 0 {
                 continue;
             }
-            let tol = ((dec.flags >> 9) & 0x3F) as f32 * 0.25;
+            let tol = ((dec.flags >> 12) & 0x3F) as f32 * 0.25;
             if dec.depth + tol < max_z {
                 continue;
             }
@@ -858,27 +984,27 @@ fn eval_pet_pixel(
         let edge_fade = smoothstep(-0.85, -2.7, d_whole);
         let mut rim_a = 0.0f32;
         if edge_fade > 0.01 {
-            for pid in 1..9 {
+            for pid in 1..12 {
                 if d_part[pid] >= 0.0 || d_part[pid] < -1.8 {
                     continue;
                 }
                 let ex_mask: u32 = if pid == 6 {
                     (1 << 6) | (1 << 7) | (1 << 8)
-                } else if pid >= 7 {
+                } else if pid == 7 || pid == 8 {
                     (1 << pid) | (1 << 6)
                 } else {
                     1 << pid
                 };
                 let mut bg_z = -1e8f32;
-                for other in 0..9 {
+                for other in 0..12 {
                     if (ex_mask & (1 << other)) == 0 && d_part[other] < 0.8 {
                         bg_z = bg_z.max(z_part[other]);
                     }
                 }
                 if bg_z > -1e7 {
-                    let (e_lo, e_hi) = if pid >= 7 { (5.5, 14.0) } else if pid == 6 { (1.2, 6.0) } else { (0.8, 4.0) };
+                    let (e_lo, e_hi) = if pid == 7 || pid == 8 { (5.5, 14.0) } else if pid == 6 { (1.2, 6.0) } else { (0.8, 4.0) };
                     let mut dz_w = smoothstep(e_lo, e_hi, z_part[pid] - bg_z) * edge_fade;
-                    if pid >= 7 {
+                    if pid == 7 || pid == 8 {
                         let (tx, ty) = if pid == 7 { (u.fx_head_proj[2], u.fx_head_proj[3]) } else { (u.fx_ear_r_proj[0], u.fx_ear_r_proj[1]) };
                         dz_w *= 1.0 - smoothstep(7.0, 15.0, (px - tx).hypot(py - ty));
                     }
@@ -894,6 +1020,31 @@ fn eval_pet_pixel(
         let rim_str = if raw_coat == 0 || u.animal_id == 0 { 0.55 } else if u.animal_id == 4 { 0.14 } else { 0.24 };
         fur = mix3(fur, rgb4(u.rim_col), rim_a * rim_str);
 
+        if u.render_opts[0] > 0.5 {
+            let nz = (1.0 - (surf_nxy[0] * surf_nxy[0] + surf_nxy[1] * surf_nxy[1])).max(0.04).sqrt();
+            let nl = (surf_nxy[0] * surf_nxy[0] + surf_nxy[1] * surf_nxy[1] + nz * nz).sqrt();
+            let sx = surf_nxy[0] / nl;
+            let sy = surf_nxy[1] / nl;
+            let sz = nz / nl;
+            let ll = (0.42f32 * 0.42 + 0.60 * 0.60 + 0.68 * 0.68).sqrt();
+            let ndotl = (sx * -0.42 + sy * -0.60 + sz * 0.68) / ll;
+            let diff = clamp(ndotl * 0.52 + 0.58, 0.0, 1.0);
+            let mut chin_ao = 1.0f32;
+            if top_part != 6 && top_part != 7 && top_part != 8 && u.render_opts[3] < 0.5 && d_part[6] < 13.0 && py > u.fx_head_proj[1] - 2.0 {
+                let head_prox = 1.0 - smoothstep(-1.0, 11.0, d_part[6]);
+                chin_ao = 1.0 - 0.20 * head_prox * smoothstep(0.0, 7.0, py - u.fx_head_proj[1]);
+            }
+            let crevice = 1.0 - 0.13 * (1.0 - smoothstep(0.0, 1.15, (d_whole - d_part[top_part]).abs()));
+            let shade = clamp(diff * chin_ao * crevice, 0.16, 1.0);
+            let max_c = fur[0].max(fur[1]).max(fur[2]);
+            let shadow_k = smoothstep(0.62, 0.20, shade);
+            let key_k = smoothstep(0.70, 0.98, shade);
+            fur = mix3(fur, [fur[0] * 0.74, fur[1] * 0.71, fur[2] * 0.76], shadow_k);
+            let dark_lift = [(fur[0] + 0.11).min(1.0), (fur[1] + 0.11).min(1.0), (fur[2] + 0.12).min(1.0)];
+            fur = mix3(fur, dark_lift, key_k * smoothstep(0.35, 0.02, max_c));
+            fur = mix3(fur, mix3(fur, [1.0, 1.0, 1.0], 0.14), key_k * smoothstep(0.12, 0.55, max_c));
+        }
+
         let mut face = Rgba::new(fur[0], fur[1], fur[2], 1.0);
         let eye_r = u.eye_params[1];
         let eye_w = u.eye_params[2];
@@ -901,6 +1052,9 @@ fn eval_pet_pixel(
 
         // Eyes
         for eye in eyes {
+            if u.render_opts[3] > 0.5 {
+                break;
+            }
             if !eye.active {
                 continue;
             }
@@ -944,10 +1098,20 @@ fn eval_pet_pixel(
                         }
                     }
                 }
-                if u.spin_geom[2] > 0.5 && eye.is_closed <= 0.5 {
+                if eye.is_closed <= 0.5 {
                     let sd_in = if winding != 0 { -d_edge } else { d_edge };
-                    let pa = eye.b_vis * smoothstep(aa * 0.45, -aa * 0.45, sd_in);
-                    face = face.over(Rgba::new(u.pupil_col[0], u.pupil_col[1], u.pupil_col[2], pa));
+                    let ia = eye.b_vis * smoothstep(aa * 0.45, -aa * 0.45, sd_in);
+                    face = face.over(Rgba::new(u.eye_col[0], u.eye_col[1], u.eye_col[2], ia));
+                    let pr_x = eye_r * 0.62;
+                    let u_open = clamp(u.eye_params[3], 0.4, 1.15);
+                    let u_y = mix(mix(1.2, 0.0, u.eye_params[3].min(1.0)), -2.0, u.eye_state[2]);
+                    let pr_y = pr_x * mix(0.62, 1.0, u_open);
+                    let d_pup = ((lx / pr_x.max(0.5)).hypot((ly - u_y * 0.25) / pr_y.max(0.5)) - 1.0) * pr_x.min(pr_y);
+                    let p_cov = ia * smoothstep(aa * 0.45, -aa * 0.45, d_pup);
+                    face = face.over(Rgba::new(u.pupil_col[0], u.pupil_col[1], u.pupil_col[2], p_cov));
+                    let gl_r = (eye_r * 0.22).max(0.85);
+                    let d_gl = (lx + eye_r * 0.28).hypot(ly - (-eye_r * 0.30 + u_y * 0.25)) - gl_r;
+                    face = face.over(Rgba::new(1.0, 1.0, 1.0, ia * smoothstep(aa * 0.45, -aa * 0.45, d_gl)));
                 }
                 let happy = u.eye_state[2];
                 let hw_st = (0.475 * aa).max(0.5 * eye_w * mix(1.0, 1.12, happy) * eye.w_mod);
@@ -958,7 +1122,7 @@ fn eval_pet_pixel(
 
         // Mouth & 3D Nose
         let m_op = u.eye_extra[1];
-        if u.animal_id == 0 && m_op > 0.03 {
+        if u.render_opts[3] < 0.5 && u.animal_id == 0 && m_op > 0.03 {
             let mdf = make_decal(u, 0.0, -0.3);
             let mv = smoothstep(0.14, 0.34, mdf.front_f);
             if mv > 0.01 {
@@ -1182,32 +1346,26 @@ fn eval_pet_pixel(
         }
     }
 
-    // Speech bubble ("MEOW!", "WOOF!", "ARF!", "SQUEAK!", "THUMP!")
+    // Speech bubble across all 37 species (decoded from u.speech_packed)
     let meow_v = u.fx_meow[0];
     if meow_v > 0.05 {
-        const WORDS: [&[u8]; 6] = [b"MEOW!", b"WOOF!", b"ARF!", b"WOOF!", b"SQUEAK!", b"THUMP!"];
+        let mut word_buf = [0u8; 8];
+        for ci in 0..8usize {
+            let raw = if ci < 4 { u.speech_packed[0] >> (ci * 8) } else { u.speech_packed[1] >> ((ci - 4) * 8) };
+            word_buf[ci] = (raw & 0xFF) as u8;
+        }
         let ch_w = |c: u8| -> f32 {
             match c {
-                b'M' => 10.6,
-                b'E' => 7.0,
-                b'O' => 9.1,
-                b'W' => 10.6,
-                b'F' => 6.4,
-                b'A' => 8.8,
-                b'R' => 7.6,
-                b'S' => 7.0,
-                b'K' => 7.4,
-                b'Q' => 10.2,
-                b'U' => 8.4,
-                b'T' => 8.0,
-                b'H' => 8.2,
-                b'P' => 7.0,
-                b'!' => 2.2,
-                _ => 8.0,
+                b'M' => 10.6, b'E' => 7.0, b'O' => 9.1, b'W' => 10.6, b'F' => 6.4,
+                b'A' => 8.8, b'R' => 7.6, b'S' => 7.0, b'K' => 7.4, b'Q' => 10.2,
+                b'U' => 8.4, b'T' => 8.0, b'H' => 8.2, b'P' => 7.0, b'!' => 2.2,
+                b'B' => 8.0, b'C' => 8.2, b'D' => 8.4, b'G' => 8.4, b'I' => 5.2,
+                b'J' => 6.2, b'L' => 6.8, b'N' => 8.6, b'V' => 8.6, b'X' => 8.4,
+                b'Y' => 8.4, b'Z' => 8.2, _ => 8.0,
             }
         };
-        let wid = (u.animal_id as usize).min(5);
-        let word = WORDS[wid];
+        let slen = (u.speech_packed[2] as usize).min(8);
+        let word = &word_buf[..slen];
         let loud = u.fx_meow[1];
         let boil = u.fx_meow[2] * 31.0;
         let ba = smoothstep(0.05, 0.4, meow_v);
@@ -1215,7 +1373,7 @@ fn eval_pet_pixel(
         let hpx = u.fx_head_proj[0];
         let hpy = u.fx_head_proj[1];
         let facing_x = clamp(u.head_ax_z[0] / u.head_center[3].max(1e-4) * 1.5, -1.0, 1.0);
-        let cnt = (u.fx_ripple[3] as usize + if loud > 0.5 { 1 } else { 0 }).min(word.len());
+        let cnt = if loud > 0.5 { slen } else { slen.saturating_sub(1).max(1) };
         let mut word_w = -3.1f32;
         for &ch in &word[..cnt] {
             word_w += ch_w(ch) + 3.1;
@@ -1892,6 +2050,9 @@ fn glyph_5x7(ch: char) -> [u8; 7] {
         '↓' => [0b00100, 0b00100, 0b00100, 0b00100, 0b10101, 0b01110, 0b00100],
         '↘' => [0b00000, 0b00000, 0b10000, 0b01001, 0b00101, 0b00011, 0b01111],
         '✕' => [0b10001, 0b01010, 0b00100, 0b00100, 0b01010, 0b10001, 0b00000],
+        '?' => [0b01110, 0b10001, 0b00010, 0b00100, 0b00100, 0b00000, 0b00100],
+        '+' => [0b00000, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00000],
+        '✓' => [0b00000, 0b00001, 0b00010, 0b10100, 0b01000, 0b00000, 0b00000],
         _ => [0; 7],
     }
 }
@@ -1935,4 +2096,145 @@ pub fn draw_text_bgra(
         }
         cx += adv;
     }
+}
+
+/// Renders the exact Buy Me a Coffee steaming paper cup icon (`#0D0C22` ink with `#FFDD00` sleeve).
+pub fn draw_bmc_cup_bgra(buf: &mut [u8], stride_px: usize, x: f32, y: f32, h: f32) {
+    let w = h * 0.72;
+    let h_px = if stride_px > 0 { buf.len() / (stride_px * 4) } else { 0 };
+    let x0 = (x.floor() as isize).clamp(0, stride_px as isize) as usize;
+    let y0 = (y.floor() as isize).clamp(0, h_px as isize) as usize;
+    let x1 = ((x + w).ceil() as isize + 1).clamp(0, stride_px as isize) as usize;
+    let y1 = ((y + h).ceil() as isize + 1).clamp(0, h_px as isize) as usize;
+    let ink = [0.051f32, 0.047, 0.133];
+    let yellow = [1.0f32, 0.867, 0.0];
+    let stroke = (1.6 / h.max(12.0)) * 2.1;
+
+    for py_i in y0..y1 {
+        let ny = (py_i as f32 + 0.5 - y) / h; // 0..1
+        for px_i in x0..x1 {
+            let nx = (px_i as f32 + 0.5 - x) / w; // 0..1
+            // Lid top dome + rim (0.04..0.34)
+            let d_lid_top = sd_segment(nx, ny, 0.24, 0.08, 0.74, 0.08) - 0.05;
+            let d_lid_brim = sd_segment(nx, ny, 0.14, 0.26, 0.84, 0.26) - 0.065;
+            let d_lid = d_lid_top.min(d_lid_brim);
+
+            // Cup tapered trapezoid body (y: 0.31..0.92, top hw=0.33, bot hw=0.22)
+            let bt = clamp((ny - 0.31) / 0.61, 0.0, 1.0);
+            let half_w = mix(0.32, 0.21, bt);
+            let dx_cup = (nx - 0.49).abs() - half_w;
+            let dy_cup = (ny - 0.615).abs() - 0.305;
+            let d_cup = dx_cup.max(0.0).hypot(dy_cup.max(0.0)) + dx_cup.max(dy_cup).min(0.0);
+
+            // Handle loop on right
+            let d_handle = ((nx - 0.79).hypot((ny - 0.50) * 1.15) - 0.14).abs() - 0.032;
+            let d_outline = d_lid.abs().min(d_cup.abs()).min(d_handle.max(-0.02));
+            let aa = 1.1 / h.max(12.0);
+            let mut c = Rgba::default();
+            if d_cup < 0.0 {
+                // Warm cream cup with bright #FFDD00 coffee sleeve (0.45..0.85)
+                let is_sleeve = ny > 0.46 && ny < 0.84;
+                let fill = if is_sleeve { yellow } else { [1.0, 0.99, 0.96] };
+                let fa = smoothstep(aa, -aa, d_cup);
+                c = c.over(Rgba::new(fill[0], fill[1], fill[2], fa));
+            }
+            if d_lid < 0.0 {
+                c = c.over(Rgba::new(1.0, 0.99, 0.96, smoothstep(aa, -aa, d_lid)));
+            }
+            let d_ink = d_cup.abs().min(d_lid.abs()).min(d_handle);
+            let ia = smoothstep(stroke * 0.5 + aa, stroke * 0.5 - aa, d_ink);
+            if ia > 0.002 {
+                c = c.over(Rgba::new(ink[0], ink[1], ink[2], ia));
+            }
+            let _ = d_outline;
+            if c.a > 0.002 {
+                blend_pixel_bgra(buf, (py_i * stride_px + px_i) * 4, c);
+            }
+        }
+    }
+}
+
+/// Renders a conic rainbow spectrum circular color wheel dot.
+pub fn draw_rainbow_dot_bgra(buf: &mut [u8], stride_px: usize, cx: f32, cy: f32, r: f32) {
+    let h_px = if stride_px > 0 { buf.len() / (stride_px * 4) } else { 0 };
+    let x0 = ((cx - r - 2.0).floor() as isize).clamp(0, stride_px as isize) as usize;
+    let y0 = ((cy - r - 2.0).floor() as isize).clamp(0, h_px as isize) as usize;
+    let x1 = ((cx + r + 2.0).ceil() as isize).clamp(0, stride_px as isize) as usize;
+    let y1 = ((cy + r + 2.0).ceil() as isize).clamp(0, h_px as isize) as usize;
+    for py_i in y0..y1 {
+        let dy = py_i as f32 + 0.5 - cy;
+        for px_i in x0..x1 {
+            let dx = px_i as f32 + 0.5 - cx;
+            let dist = dx.hypot(dy);
+            let a = smoothstep(r + 0.8, r - 0.8, dist);
+            if a <= 0.002 {
+                continue;
+            }
+            let ang = dy.atan2(dx).rem_euclid(TAU) / TAU;
+            let sat = clamp(dist / r.max(1.0) * 1.15, 0.22, 0.95);
+            let rgb = crate::pose::hsb_to_rgb(ang, sat, 0.98);
+            let mut c = Rgba::new(rgb[0] as f32 / 255.0, rgb[1] as f32 / 255.0, rgb[2] as f32 / 255.0, a);
+            let bd = (dist - r).abs();
+            let ba = smoothstep(1.1, 0.2, bd) * 0.35;
+            if ba > 0.002 {
+                c = c.over(Rgba::new(0.15, 0.15, 0.15, ba));
+            }
+            blend_pixel_bgra(buf, (py_i * stride_px + px_i) * 4, c);
+        }
+    }
+}
+
+/// Renders a horizontal rounded Hue slider bar with live indicator thumb.
+pub fn draw_hue_bar_bgra(buf: &mut [u8], stride_px: usize, x: f32, y: f32, w: f32, h: f32, hue: f32) {
+    let h_px = if stride_px > 0 { buf.len() / (stride_px * 4) } else { 0 };
+    let r = h * 0.5;
+    let x0 = (x.floor() as isize).clamp(0, stride_px as isize) as usize;
+    let y0 = (y.floor() as isize).clamp(0, h_px as isize) as usize;
+    let x1 = ((x + w).ceil() as isize).clamp(0, stride_px as isize) as usize;
+    let y1 = ((y + h).ceil() as isize).clamp(0, h_px as isize) as usize;
+    let cy = y + h * 0.5;
+    for py_i in y0..y1 {
+        let qy = (py_i as f32 + 0.5 - cy).abs() - (h * 0.5 - r).max(0.0);
+        for px_i in x0..x1 {
+            let px = px_i as f32 + 0.5;
+            let qx = (px - (x + w * 0.5)).abs() - (w * 0.5 - r).max(0.0);
+            let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r;
+            let a = smoothstep(0.7, -0.7, d);
+            if a > 0.002 {
+                let u = clamp((px - x) / w.max(1.0), 0.0, 1.0);
+                let rgb = crate::pose::hsb_to_rgb(u, 0.88, 0.96);
+                blend_pixel_bgra(buf, (py_i * stride_px + px_i) * 4, Rgba::new(rgb[0] as f32 / 255.0, rgb[1] as f32 / 255.0, rgb[2] as f32 / 255.0, a));
+            }
+        }
+    }
+    let kx = x + clamp(hue, 0.0, 1.0) * w;
+    let sel = crate::pose::hsb_to_rgb(hue, 0.88, 0.96);
+    draw_ellipse_bgra(buf, stride_px, kx, cy, r + 2.5, r + 2.5, [sel[0] as f32 / 255.0, sel[1] as f32 / 255.0, sel[2] as f32 / 255.0, 1.0], 2.2, [1.0, 1.0, 1.0, 1.0]);
+}
+
+/// Renders a horizontal Saturation-Brightness tone bar (`u = 0`: white -> `0.5`: rich hue -> `1.0`: deep shade).
+pub fn draw_tone_bar_bgra(buf: &mut [u8], stride_px: usize, x: f32, y: f32, w: f32, h: f32, hue: f32, tone: f32) {
+    let h_px = if stride_px > 0 { buf.len() / (stride_px * 4) } else { 0 };
+    let r = h * 0.5;
+    let x0 = (x.floor() as isize).clamp(0, stride_px as isize) as usize;
+    let y0 = (y.floor() as isize).clamp(0, h_px as isize) as usize;
+    let x1 = ((x + w).ceil() as isize).clamp(0, stride_px as isize) as usize;
+    let y1 = ((y + h).ceil() as isize).clamp(0, h_px as isize) as usize;
+    let cy = y + h * 0.5;
+    for py_i in y0..y1 {
+        let qy = (py_i as f32 + 0.5 - cy).abs() - (h * 0.5 - r).max(0.0);
+        for px_i in x0..x1 {
+            let px = px_i as f32 + 0.5;
+            let qx = (px - (x + w * 0.5)).abs() - (w * 0.5 - r).max(0.0);
+            let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r;
+            let a = smoothstep(0.7, -0.7, d);
+            if a > 0.002 {
+                let rgb = crate::pose::tone_sb_to_rgb(hue, (px - x) / w.max(1.0));
+                blend_pixel_bgra(buf, (py_i * stride_px + px_i) * 4, Rgba::new(rgb[0] as f32 / 255.0, rgb[1] as f32 / 255.0, rgb[2] as f32 / 255.0, a));
+            }
+        }
+    }
+    let sel = crate::pose::tone_sb_to_rgb(hue, tone);
+    let kx = x + clamp(tone, 0.0, 1.0) * w;
+    draw_ellipse_bgra(buf, stride_px, kx, cy, r + 2.5, r + 2.5, [sel[0] as f32 / 255.0, sel[1] as f32 / 255.0, sel[2] as f32 / 255.0, 1.0], 2.2, [1.0, 1.0, 1.0, 1.0]);
 }

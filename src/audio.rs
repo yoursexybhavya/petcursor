@@ -1,6 +1,6 @@
 use crate::controller::{PetState, SwatSide};
 use crate::math::clamp;
-use crate::pose::{AnimalKind, CoatId};
+use crate::pose::{AnimalKind, CoatId, PetAppearance, SpeciesId};
 use std::sync::{Arc, Mutex};
 
 const SAMPLE_RATE: f32 = 44_100.0;
@@ -543,10 +543,46 @@ pub enum SoundClip {
     ThumpLow2,
     Munch,
     RabbitSleep,
+    SiameseMeow1,
+    KittenMew1,
+    PurrDeep,
+    LionRoar1,
+    LionRoar2,
+    LionGrunt,
+    TigerRoar1,
+    TigerRoar2,
+    TigerChuff,
+    WolfHowl1,
+    WolfHowl2,
+    FoxBark1,
+    FoxBark2,
+    LionGrunt2,
+    CapyChirp2,
+    GiantPanda1,
+    RedPanda1,
+    CapyChirp1,
+    BambooMunch,
+    DuckQuack1,
+    DuckQuack2,
+    FrogCroak1,
+    FrogCroak2,
+    FrogChorus,
+    PenguinCall1,
+    PenguinCall2,
+    WaterBloop1,
+    WaterBloop2,
+    WaterSplash,
+    WaterLoop,
+    ShellClick1,
+    ShellClick2,
+    ShellClack,
+    LeafScurry1,
+    GravelTap,
+    ShellClick3,
 }
 
 impl SoundClip {
-    pub const ALL_COUNT: usize = 43;
+    pub const ALL_COUNT: usize = 79;
 
     fn loop_window_s(self) -> (f32, f32) {
         match self {
@@ -559,6 +595,11 @@ impl SoundClip {
             SoundClip::Nibble => (0.10, 2.071),
             SoundClip::Munch => (0.10, 2.27601),
             SoundClip::RabbitSleep => (0.10, 3.47172),
+            SoundClip::PurrDeep => (0.10, 2.60),
+            SoundClip::BambooMunch => (0.08, 1.45),
+            SoundClip::FrogChorus => (0.10, 1.70),
+            SoundClip::WaterLoop => (0.10, 2.15),
+            SoundClip::LeafScurry1 => (0.06, 0.50),
             _ => (0.05, 0.25),
         }
     }
@@ -605,9 +646,33 @@ struct AnimalVoiceSpec {
     again_s: Option<f32>,
 }
 
-fn voice_spec(kind: AnimalKind) -> AnimalVoiceSpec {
-    match kind {
-        AnimalKind::Cat => AnimalVoiceSpec {
+fn voice_spec_species(species: SpeciesId) -> AnimalVoiceSpec {
+    match species {
+        SpeciesId::Siamese | SpeciesId::Ragdoll => AnimalVoiceSpec {
+            loud: &[SoundClip::SiameseMeow1, SoundClip::Meow2, SoundClip::Meow3],
+            soft: &[SoundClip::Mew1, SoundClip::Mew2],
+            happy: SoundClip::PurrDeep,
+            sleep: SoundClip::Sleep,
+            wait_s: 0.0,
+            again_s: None,
+        },
+        SpeciesId::MaineCoon | SpeciesId::Bengal => AnimalVoiceSpec {
+            loud: &[SoundClip::Meow1, SoundClip::KittenMew1, SoundClip::Meow4],
+            soft: &[SoundClip::TigerChuff, SoundClip::Mew2],
+            happy: SoundClip::PurrDeep,
+            sleep: SoundClip::Sleep,
+            wait_s: 0.0,
+            again_s: None,
+        },
+        SpeciesId::Persian | SpeciesId::Sphynx | SpeciesId::Munchkin | SpeciesId::ScottishFold | SpeciesId::JapaneseBobtail => AnimalVoiceSpec {
+            loud: &[SoundClip::KittenMew1, SoundClip::Mew1, SoundClip::Meow2],
+            soft: &[SoundClip::Mew1, SoundClip::Mew2],
+            happy: SoundClip::Purr,
+            sleep: SoundClip::Sleep,
+            wait_s: 0.0,
+            again_s: None,
+        },
+        SpeciesId::Shorthair | SpeciesId::BritishShorthair => AnimalVoiceSpec {
             loud: &[SoundClip::Meow1, SoundClip::Meow2, SoundClip::Meow3, SoundClip::Meow4],
             soft: &[SoundClip::Mew1, SoundClip::Mew2],
             happy: SoundClip::Purr,
@@ -615,7 +680,7 @@ fn voice_spec(kind: AnimalKind) -> AnimalVoiceSpec {
             wait_s: 0.0,
             again_s: None,
         },
-        AnimalKind::Dog => AnimalVoiceSpec {
+        SpeciesId::BrownDog | SpeciesId::BorderCollie | SpeciesId::GoldenRetriever => AnimalVoiceSpec {
             loud: &[SoundClip::Bark1, SoundClip::Bark2, SoundClip::Bark3, SoundClip::Bark4],
             soft: &[SoundClip::Boof1, SoundClip::Boof2],
             happy: SoundClip::Pant,
@@ -623,7 +688,7 @@ fn voice_spec(kind: AnimalKind) -> AnimalVoiceSpec {
             wait_s: 0.0,
             again_s: Some(0.36),
         },
-        AnimalKind::Pug => AnimalVoiceSpec {
+        SpeciesId::Pug => AnimalVoiceSpec {
             loud: &[SoundClip::Arf1, SoundClip::Arf2, SoundClip::Arf3],
             soft: &[SoundClip::Boof1, SoundClip::Boof2],
             happy: SoundClip::Pant,
@@ -631,7 +696,15 @@ fn voice_spec(kind: AnimalKind) -> AnimalVoiceSpec {
             wait_s: 0.0,
             again_s: Some(0.36),
         },
-        AnimalKind::Dachshund => AnimalVoiceSpec {
+        SpeciesId::Spitz | SpeciesId::JackRussell => AnimalVoiceSpec {
+            loud: &[SoundClip::Arf1, SoundClip::Ruff1, SoundClip::Arf2],
+            soft: &[SoundClip::Boof1, SoundClip::Boof2],
+            happy: SoundClip::Pant,
+            sleep: SoundClip::DogSleep,
+            wait_s: 0.0,
+            again_s: Some(0.30),
+        },
+        SpeciesId::Dachshund => AnimalVoiceSpec {
             loud: &[SoundClip::Ruff1, SoundClip::Ruff2, SoundClip::Ruff3],
             soft: &[SoundClip::Boof1, SoundClip::Boof2],
             happy: SoundClip::Pant,
@@ -639,7 +712,15 @@ fn voice_spec(kind: AnimalKind) -> AnimalVoiceSpec {
             wait_s: 0.0,
             again_s: Some(0.36),
         },
-        AnimalKind::Hamster => AnimalVoiceSpec {
+        SpeciesId::JumpingSpider | SpeciesId::Tarantula | SpeciesId::BlackWidowSpider => AnimalVoiceSpec {
+            loud: &[SoundClip::ShellClick2, SoundClip::ShellClick1, SoundClip::ShellClick3],
+            soft: &[SoundClip::GravelTap, SoundClip::ShellClick2],
+            happy: SoundClip::LeafScurry1,
+            sleep: SoundClip::HamSleep,
+            wait_s: 0.0,
+            again_s: Some(0.16),
+        },
+        SpeciesId::GoldenHamster => AnimalVoiceSpec {
             loud: &[SoundClip::Squeak1, SoundClip::Squeak2, SoundClip::Squeak3, SoundClip::Squeak4],
             soft: &[SoundClip::Peep1, SoundClip::Peep2],
             happy: SoundClip::Nibble,
@@ -647,7 +728,15 @@ fn voice_spec(kind: AnimalKind) -> AnimalVoiceSpec {
             wait_s: 0.0,
             again_s: Some(0.30),
         },
-        AnimalKind::Rabbit => AnimalVoiceSpec {
+        SpeciesId::GreyMouse => AnimalVoiceSpec {
+            loud: &[SoundClip::Squeak2, SoundClip::CapyChirp2, SoundClip::Peep1, SoundClip::Peep2],
+            soft: &[SoundClip::Peep1, SoundClip::Peep2],
+            happy: SoundClip::Nibble,
+            sleep: SoundClip::HamSleep,
+            wait_s: 0.0,
+            again_s: Some(0.24),
+        },
+        SpeciesId::GreyRabbit => AnimalVoiceSpec {
             loud: &[SoundClip::Thump1, SoundClip::Thump2, SoundClip::Thump3],
             soft: &[SoundClip::ThumpLow1, SoundClip::ThumpLow2],
             happy: SoundClip::Munch,
@@ -655,6 +744,128 @@ fn voice_spec(kind: AnimalKind) -> AnimalVoiceSpec {
             wait_s: 0.10,
             again_s: Some(0.36),
         },
+        SpeciesId::Tiger => AnimalVoiceSpec {
+            loud: &[SoundClip::TigerRoar1, SoundClip::TigerRoar2],
+            soft: &[SoundClip::TigerChuff, SoundClip::LionGrunt2],
+            happy: SoundClip::PurrDeep,
+            sleep: SoundClip::DogSleep,
+            wait_s: 0.0,
+            again_s: None,
+        },
+        SpeciesId::Lion => AnimalVoiceSpec {
+            loud: &[SoundClip::LionRoar1, SoundClip::LionRoar2],
+            soft: &[SoundClip::LionGrunt, SoundClip::LionGrunt2],
+            happy: SoundClip::PurrDeep,
+            sleep: SoundClip::DogSleep,
+            wait_s: 0.0,
+            again_s: None,
+        },
+        SpeciesId::Wolf => AnimalVoiceSpec {
+            loud: &[SoundClip::WolfHowl1, SoundClip::WolfHowl2],
+            soft: &[SoundClip::Boof1, SoundClip::Boof2],
+            happy: SoundClip::Pant,
+            sleep: SoundClip::DogSleep,
+            wait_s: 0.0,
+            again_s: None,
+        },
+        SpeciesId::Panda => AnimalVoiceSpec {
+            loud: &[SoundClip::GiantPanda1, SoundClip::CapyChirp1],
+            soft: &[SoundClip::CapyChirp2, SoundClip::Peep1],
+            happy: SoundClip::BambooMunch,
+            sleep: SoundClip::DogSleep,
+            wait_s: 0.0,
+            again_s: Some(0.38),
+        },
+        SpeciesId::Penguin => AnimalVoiceSpec {
+            loud: &[SoundClip::PenguinCall1, SoundClip::PenguinCall2],
+            soft: &[SoundClip::PenguinCall2, SoundClip::Peep2],
+            happy: SoundClip::WaterLoop,
+            sleep: SoundClip::Sleep,
+            wait_s: 0.0,
+            again_s: None,
+        },
+        SpeciesId::Capybara => AnimalVoiceSpec {
+            loud: &[SoundClip::CapyChirp1, SoundClip::CapyChirp2],
+            soft: &[SoundClip::CapyChirp2, SoundClip::Peep1],
+            happy: SoundClip::BambooMunch,
+            sleep: SoundClip::Sleep,
+            wait_s: 0.0,
+            again_s: Some(0.32),
+        },
+        SpeciesId::Axolotl => AnimalVoiceSpec {
+            loud: &[SoundClip::WaterBloop1, SoundClip::WaterBloop2],
+            soft: &[SoundClip::WaterBloop1, SoundClip::WaterSplash],
+            happy: SoundClip::WaterLoop,
+            sleep: SoundClip::WaterLoop,
+            wait_s: 0.0,
+            again_s: Some(0.28),
+        },
+        SpeciesId::Fox => AnimalVoiceSpec {
+            loud: &[SoundClip::FoxBark1, SoundClip::FoxBark2],
+            soft: &[SoundClip::Peep1, SoundClip::Peep2],
+            happy: SoundClip::Pant,
+            sleep: SoundClip::DogSleep,
+            wait_s: 0.0,
+            again_s: Some(0.30),
+        },
+        SpeciesId::RedPanda => AnimalVoiceSpec {
+            loud: &[SoundClip::RedPanda1, SoundClip::CapyChirp1],
+            soft: &[SoundClip::CapyChirp2, SoundClip::TigerChuff],
+            happy: SoundClip::BambooMunch,
+            sleep: SoundClip::Sleep,
+            wait_s: 0.0,
+            again_s: None,
+        },
+        SpeciesId::Duck => AnimalVoiceSpec {
+            loud: &[SoundClip::DuckQuack1, SoundClip::DuckQuack2],
+            soft: &[SoundClip::DuckQuack2, SoundClip::Peep2],
+            happy: SoundClip::WaterLoop,
+            sleep: SoundClip::Sleep,
+            wait_s: 0.0,
+            again_s: None,
+        },
+        SpeciesId::Frog => AnimalVoiceSpec {
+            loud: &[SoundClip::FrogCroak1, SoundClip::FrogCroak2],
+            soft: &[SoundClip::FrogCroak1, SoundClip::WaterBloop1],
+            happy: SoundClip::FrogChorus,
+            sleep: SoundClip::WaterLoop,
+            wait_s: 0.0,
+            again_s: Some(0.24),
+        },
+        SpeciesId::Crab | SpeciesId::HermitCrab => AnimalVoiceSpec {
+            loud: &[SoundClip::ShellClack, SoundClip::ShellClick3, SoundClip::ShellClick1],
+            soft: &[SoundClip::ShellClick1, SoundClip::GravelTap],
+            happy: SoundClip::WaterLoop,
+            sleep: SoundClip::WaterLoop,
+            wait_s: 0.0,
+            again_s: Some(0.18),
+        },
+    }
+}
+
+fn voice_spec(kind: AnimalKind) -> AnimalVoiceSpec {
+    match kind {
+        AnimalKind::Cat => voice_spec_species(SpeciesId::Shorthair),
+        AnimalKind::Dog => voice_spec_species(SpeciesId::BrownDog),
+        AnimalKind::Pug => voice_spec_species(SpeciesId::Pug),
+        AnimalKind::Dachshund => voice_spec_species(SpeciesId::Dachshund),
+        AnimalKind::Hamster => voice_spec_species(SpeciesId::GoldenHamster),
+        AnimalKind::Rabbit => voice_spec_species(SpeciesId::GreyRabbit),
+        AnimalKind::Tiger => voice_spec_species(SpeciesId::Tiger),
+        AnimalKind::Lion => voice_spec_species(SpeciesId::Lion),
+        AnimalKind::Wolf => voice_spec_species(SpeciesId::Wolf),
+        AnimalKind::Fox => voice_spec_species(SpeciesId::Fox),
+        AnimalKind::RedPanda => voice_spec_species(SpeciesId::RedPanda),
+        AnimalKind::Panda => voice_spec_species(SpeciesId::Panda),
+        AnimalKind::Capybara => voice_spec_species(SpeciesId::Capybara),
+        AnimalKind::Penguin => voice_spec_species(SpeciesId::Penguin),
+        AnimalKind::Duck => voice_spec_species(SpeciesId::Duck),
+        AnimalKind::Frog => voice_spec_species(SpeciesId::Frog),
+        AnimalKind::Axolotl => voice_spec_species(SpeciesId::Axolotl),
+        AnimalKind::Mouse => voice_spec_species(SpeciesId::GreyMouse),
+        AnimalKind::Spider => voice_spec_species(SpeciesId::JumpingSpider),
+        AnimalKind::Crab => voice_spec_species(SpeciesId::Crab),
+        AnimalKind::HermitCrab => voice_spec_species(SpeciesId::HermitCrab),
     }
 }
 
@@ -885,6 +1096,7 @@ pub struct AudioEngine {
     dsp: Arc<Mutex<DspState>>,
     sink: platform_audio::Sink,
     coat: CoatId,
+    appearance: PetAppearance,
     sleep_started_ms: f64,
     last_meow_ms: f64,
     last_paw_at: Option<std::time::Instant>,
@@ -894,22 +1106,47 @@ pub struct AudioEngine {
 
 impl AudioEngine {
     pub fn new(coat: CoatId, enabled: bool, volume: f32) -> Self {
+        let appearance = coat.to_appearance();
         let dsp = Arc::new(Mutex::new(DspState::new()));
         if let Ok(mut st) = dsp.lock() {
             st.muted = !enabled;
             st.master_gain = clamp(volume, 0.0, 1.0);
-            st.kind = coat.animal();
+            st.kind = appearance.species.animal();
         }
         let sink = platform_audio::Sink::new(dsp.clone());
         Self {
             dsp,
             sink,
             coat,
+            appearance,
             sleep_started_ms: -1e9,
             last_meow_ms: -1e9,
             last_paw_at: None,
             loud_idx: 0,
             rng: 0x9E37_79B9,
+        }
+    }
+
+    pub fn new_pet(appearance: PetAppearance, enabled: bool, volume: f32) -> Self {
+        let mut eng = Self::new(appearance.to_coat_fallback(), enabled, volume);
+        eng.set_appearance(appearance);
+        eng
+    }
+
+    pub fn set_appearance(&mut self, appearance: PetAppearance) {
+        self.appearance = appearance;
+        self.coat = appearance.to_coat_fallback();
+        if let Ok(mut st) = self.dsp.lock() {
+            st.kind = appearance.species.animal();
+            let spec = voice_spec_species(appearance.species);
+            if st.loops[0].clip != spec.happy {
+                st.loops[0].target = 0.0;
+                st.loops[0].fade_out_s = 0.15;
+            }
+            if st.loops[2].clip != spec.sleep {
+                st.loops[2].target = 0.0;
+                st.loops[2].fade_out_s = 0.15;
+            }
         }
     }
 
@@ -941,19 +1178,7 @@ impl AudioEngine {
     }
 
     pub fn set_coat(&mut self, coat: CoatId) {
-        self.coat = coat;
-        if let Ok(mut st) = self.dsp.lock() {
-            st.kind = coat.animal();
-            let spec = voice_spec(st.kind);
-            if st.loops[0].clip != spec.happy {
-                st.loops[0].target = 0.0;
-                st.loops[0].fade_out_s = 0.15;
-            }
-            if st.loops[2].clip != spec.sleep {
-                st.loops[2].target = 0.0;
-                st.loops[2].fade_out_s = 0.15;
-            }
-        }
+        self.set_appearance(coat.to_appearance());
     }
 
     pub fn set_enabled(&mut self, on: bool) {
@@ -987,9 +1212,10 @@ impl AudioEngine {
             return;
         }
         self.last_meow_ms = now_ms;
-        let animal = self.coat.animal();
-        let spec = voice_spec(animal);
-        let rate1 = self.coat.pitch_rate() * self.jitter(0.1);
+        let animal = self.appearance.species.animal();
+        let spec = voice_spec_species(self.appearance.species);
+        let pitch = self.appearance.species.pitch_rate(self.appearance.coat_preset);
+        let rate1 = pitch * self.jitter(0.1);
         let clip1 = if loud > 0.5 {
             let step = 1 + ((self.next_rand() % 2) as usize);
             self.loud_idx = (self.loud_idx + step) % spec.loud.len();
@@ -1027,7 +1253,12 @@ impl AudioEngine {
             }
         }
         self.last_paw_at = Some(now);
-        let clip = if side == SwatSide::Both { SoundClip::Pats } else { SoundClip::Pat };
+        let clip = match self.appearance.species.animal() {
+            AnimalKind::Spider => if side == SwatSide::Both { SoundClip::ShellClick1 } else { SoundClip::GravelTap },
+            AnimalKind::Crab | AnimalKind::HermitCrab => if side == SwatSide::Both { SoundClip::ShellClack } else { SoundClip::ShellClick1 },
+            AnimalKind::Duck | AnimalKind::Axolotl | AnimalKind::Frog => SoundClip::WaterSplash,
+            _ => if side == SwatSide::Both { SoundClip::Pats } else { SoundClip::Pat },
+        };
         let rate = self.jitter(0.16);
         self.ensure_running();
         if let Ok(mut st) = self.dsp.lock() {
@@ -1068,7 +1299,7 @@ impl AudioEngine {
     }
 
     pub fn update_loops(&mut self, state: PetState, now_ms: f64) {
-        let spec = voice_spec(self.coat.animal());
+        let spec = voice_spec_species(self.appearance.species);
         let happy_on = state == PetState::Purr360;
         let roll_on = state == PetState::Roll;
         let sleep_on = state == PetState::Sleep && (now_ms - self.sleep_started_ms) < 14_000.0;
@@ -1079,7 +1310,7 @@ impl AudioEngine {
         let mut should_stop = false;
         if let Ok(mut st) = self.dsp.lock() {
             let muted = st.muted;
-            let rate = self.coat.pitch_rate();
+            let rate = self.appearance.species.pitch_rate(self.appearance.coat_preset);
             st.set_loop(0, spec.happy, happy_on && !muted, rate, 0.35, 0.60);
             st.set_loop(1, SoundClip::Roll, roll_on && !muted, 1.0, 0.08, 0.12);
             st.set_loop(2, spec.sleep, sleep_on && !muted, rate, 1.20, 1.60);
@@ -1119,22 +1350,36 @@ mod tests {
     }
 
     #[test]
-    fn sound_pak_contains_all_43_realistic_clips_and_renders_audio() {
+    fn sound_pak_contains_all_2_0_clips_and_renders_audio() {
         for i in 0..SoundClip::ALL_COUNT {
             let clip: SoundClip = unsafe { std::mem::transmute(i) };
             let (bytes, gain) = clip_samples(clip).expect("clip should exist in assets/sounds.pak");
-            assert!(bytes.len() > 4000, "clip {clip:?} too short");
+            assert!(bytes.len() > 4000, "clip {clip:?} too short ({} bytes)", bytes.len());
             assert!(gain > 0.05 && gain < 2.0, "invalid gain scale {gain} for {clip:?}");
             let mut max_amp = 0.0f32;
-            for pos in (0..bytes.len()).step_by(64) {
+            for pos in (0..bytes.len()).step_by(4) {
                 max_amp = max_amp.max(sample_clip_lerp(bytes, gain, pos as f32).abs());
             }
             assert!(max_amp > 0.02, "clip {clip:?} appears silent");
         }
 
-        // Verify voice rendering produces bounded non-zero audio for all 7 pets
+        // Verify voice rendering produces bounded non-zero audio for all 79 clips
         let mut fl = [0.0f32; 4096];
         let mut fr = [0.0f32; 4096];
+        for i in 0..SoundClip::ALL_COUNT {
+            let clip: SoundClip = unsafe { std::mem::transmute(i) };
+            let (bytes, _) = clip_samples(clip).unwrap();
+            let mut st = DspState::new();
+            st.master_gain = 0.8;
+            st.spawn(clip, 1.0, 1.0, false);
+            let mut peak = 0.0f32;
+            let blocks = (bytes.len() / 4096).clamp(1, 30);
+            for _ in 0..blocks {
+                st.render(&mut fl, &mut fr);
+                peak = peak.max(fl.iter().fold(0.0f32, |m, &x| m.max(x.abs())));
+            }
+            assert!(peak > 0.005 && peak <= 0.96, "{clip:?} rendered peak={peak}");
+        }
         for &coat in &CoatId::ALL {
             let mut st = DspState::new();
             st.master_gain = 0.8;
@@ -1144,6 +1389,19 @@ mod tests {
             st.render(&mut fl, &mut fr);
             let peak = fl.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
             assert!(peak > 0.01 && peak <= 0.96, "{coat:?} rendered peak={peak}");
+        }
+        for &sp in &SpeciesId::ALL {
+            let spec = voice_spec_species(sp);
+            let mut st = DspState::new();
+            st.master_gain = 0.8;
+            st.kind = sp.animal();
+            st.spawn(spec.loud[0], sp.pitch_rate(0), 1.0, false);
+            let mut peak = 0.0f32;
+            for _ in 0..8 {
+                st.render(&mut fl, &mut fr);
+                peak = peak.max(fl.iter().fold(0.0f32, |m, &x| m.max(x.abs())));
+            }
+            assert!(peak > 0.005 && peak <= 0.96, "{sp:?} vocal rendered peak={peak}");
         }
     }
 }

@@ -92,6 +92,9 @@ struct GpuUniforms {
     float4 chest_proj;
     float4 nose_proj;
     float4 bbox;
+    float4 mark_col;
+    float4 render_opts;
+    uint4  speech_packed;
 };
 
 struct GpuYarnUniforms {
@@ -197,15 +200,20 @@ inline float4 blend_over(float4 dst, float4 src) {
     return float4(rgb, a);
 }
 
-inline float ellipse_sdf(float2 p, constant GpuEllipsoid &e, thread float &out_depth) {
+inline float ellipse_sdf(float2 p, constant GpuEllipsoid &e, thread float &out_depth, thread float2 &out_nxy) {
     float2 d = p - float2(e.cx, e.cy);
     float q = d.x * d.x * e.inv_xx + 2.0f * d.x * d.y * e.inv_xy + d.y * d.y * e.inv_yy;
-    if (q < 1.0f) {
-        out_depth = max(out_depth, e.depth + e.grad_x * d.x + e.grad_y * d.y + sqrt(max(0.0f, (1.0f - q) * e.thick_sq)));
-    }
     float gx = e.inv_xx * d.x + e.inv_xy * d.y;
     float gy = e.inv_xy * d.x + e.inv_yy * d.y;
     float g = sqrt(gx * gx + gy * gy);
+    if (q < 1.0f) {
+        float cand = e.depth + e.grad_x * d.x + e.grad_y * d.y + sqrt(max(0.0f, (1.0f - q) * e.thick_sq));
+        if (cand > out_depth) {
+            out_depth = cand;
+            float rf = sqrt(max(q, 0.0f));
+            out_nxy = (g > 1e-5f) ? float2(gx / g, gy / g) * rf : float2(0.0f);
+        }
+    }
     float sq = sqrt(max(q, 1e-6f));
     return (q > 1e-5f) ? (sq - 1.0f) * sq / max(g, 1e-5f) : -e.rad_approx;
 }
@@ -247,7 +255,8 @@ inline float chain_hull_sdf(
     float2 p,
     constant GpuEllipsoid &e0,
     constant GpuEllipsoid &e1,
-    thread float &out_depth
+    thread float &out_depth,
+    thread float2 &out_nxy
 ) {
     float2 c0 = float2(e0.cx, e0.cy);
     float2 c1 = float2(e1.cx, e1.cy);
@@ -297,7 +306,17 @@ inline float chain_hull_sdf(
         float gx_t = mix(e0.grad_x, e1.grad_x, best_t);
         float gy_t = mix(e0.grad_y, e1.grad_y, best_t);
         float th_t = mix(e0.thick_sq, e1.thick_sq, best_t);
-        out_depth = max(out_depth, z_t + gx_t * best_d.x + gy_t * best_d.y + sqrt(max(0.0f, (1.0f - best_q) * th_t)));
+        float cand = z_t + gx_t * best_d.x + gy_t * best_d.y + sqrt(max(0.0f, (1.0f - best_q) * th_t));
+        if (cand > out_depth) {
+            out_depth = cand;
+            float3 St = mix(S0, S1, best_t);
+            float invS = 1.0f / max(St.x * St.z - St.y * St.y, 1e-7f);
+            float2 u_v = float2(St.z * best_d.x - St.y * best_d.y, -St.y * best_d.x + St.x * best_d.y) * invS;
+            float2 g_v = float2(St.z * u_v.x - St.y * u_v.y, -St.y * u_v.x + St.x * u_v.y) * invS;
+            float gl = length(g_v);
+            float rf = sqrt(max(best_q, 0.0f));
+            out_nxy = (gl > 1e-5f) ? (g_v / gl) * rf : float2(0.0f);
+        }
     }
     return best_sd;
 }
@@ -429,6 +448,63 @@ inline float sd_glyph(char ch, float2 p, float idx, float boil) {
         d = min(d, seg(float2(0.15f, 0.05f), float2(0.80f, 0.12f), 2.0f));
         d = min(d, seg(float2(0.80f, 0.12f), float2(0.80f, 0.45f), 3.0f));
         d = min(d, seg(float2(0.80f, 0.45f), float2(0.15f, 0.54f), 4.0f));
+    } else if (ch == 'B') {
+        d = min(d, seg(float2(0.16f, 0.02f), float2(0.16f, 0.98f), 1.0f));
+        d = min(d, seg(float2(0.16f, 0.04f), float2(0.76f, 0.14f), 2.0f));
+        d = min(d, seg(float2(0.76f, 0.14f), float2(0.72f, 0.44f), 3.0f));
+        d = min(d, seg(float2(0.72f, 0.44f), float2(0.16f, 0.48f), 4.0f));
+        d = min(d, seg(float2(0.74f, 0.49f), float2(0.86f, 0.72f), 5.0f));
+        d = min(d, seg(float2(0.86f, 0.72f), float2(0.76f, 0.96f), 6.0f));
+        d = min(d, seg(float2(0.76f, 0.96f), float2(0.16f, 0.98f), 7.0f));
+    } else if (ch == 'C') {
+        d = min(d, seg(float2(0.86f, 0.14f), float2(0.48f, 0.03f), 1.0f));
+        d = min(d, seg(float2(0.48f, 0.03f), float2(0.16f, 0.28f), 2.0f));
+        d = min(d, seg(float2(0.16f, 0.28f), float2(0.16f, 0.74f), 3.0f));
+        d = min(d, seg(float2(0.16f, 0.74f), float2(0.48f, 0.97f), 4.0f));
+        d = min(d, seg(float2(0.48f, 0.97f), float2(0.86f, 0.86f), 5.0f));
+    } else if (ch == 'D') {
+        d = min(d, seg(float2(0.16f, 0.02f), float2(0.16f, 0.98f), 1.0f));
+        d = min(d, seg(float2(0.16f, 0.04f), float2(0.78f, 0.20f), 2.0f));
+        d = min(d, seg(float2(0.78f, 0.20f), float2(0.84f, 0.50f), 3.0f));
+        d = min(d, seg(float2(0.84f, 0.50f), float2(0.78f, 0.80f), 4.0f));
+        d = min(d, seg(float2(0.78f, 0.80f), float2(0.16f, 0.96f), 5.0f));
+    } else if (ch == 'G') {
+        d = min(d, seg(float2(0.86f, 0.14f), float2(0.48f, 0.03f), 1.0f));
+        d = min(d, seg(float2(0.48f, 0.03f), float2(0.16f, 0.30f), 2.0f));
+        d = min(d, seg(float2(0.16f, 0.30f), float2(0.16f, 0.74f), 3.0f));
+        d = min(d, seg(float2(0.16f, 0.74f), float2(0.52f, 0.97f), 4.0f));
+        d = min(d, seg(float2(0.52f, 0.97f), float2(0.86f, 0.82f), 5.0f));
+        d = min(d, seg(float2(0.86f, 0.82f), float2(0.86f, 0.52f), 6.0f));
+        d = min(d, seg(float2(0.86f, 0.52f), float2(0.50f, 0.52f), 7.0f));
+    } else if (ch == 'I') {
+        d = min(d, seg(float2(0.24f, 0.05f), float2(0.76f, 0.05f), 1.0f));
+        d = min(d, seg(float2(0.50f, 0.05f), float2(0.50f, 0.96f), 2.0f));
+        d = min(d, seg(float2(0.24f, 0.96f), float2(0.76f, 0.96f), 3.0f));
+    } else if (ch == 'J') {
+        d = min(d, seg(float2(0.78f, 0.04f), float2(0.76f, 0.80f), 1.0f));
+        d = min(d, seg(float2(0.76f, 0.80f), float2(0.46f, 0.97f), 2.0f));
+        d = min(d, seg(float2(0.46f, 0.97f), float2(0.18f, 0.78f), 3.0f));
+    } else if (ch == 'L') {
+        d = min(d, seg(float2(0.18f, 0.02f), float2(0.18f, 0.96f), 1.0f));
+        d = min(d, seg(float2(0.18f, 0.96f), float2(0.88f, 0.94f), 2.0f));
+    } else if (ch == 'N') {
+        d = min(d, seg(float2(0.14f, 0.98f), float2(0.14f, 0.02f), 1.0f));
+        d = min(d, seg(float2(0.14f, 0.02f), float2(0.86f, 0.98f), 2.0f));
+        d = min(d, seg(float2(0.86f, 0.98f), float2(0.86f, 0.02f), 3.0f));
+    } else if (ch == 'V') {
+        d = min(d, seg(float2(0.08f, 0.04f), float2(0.50f, 0.98f), 1.0f));
+        d = min(d, seg(float2(0.50f, 0.98f), float2(0.92f, 0.04f), 2.0f));
+    } else if (ch == 'X') {
+        d = min(d, seg(float2(0.12f, 0.04f), float2(0.88f, 0.96f), 1.0f));
+        d = min(d, seg(float2(0.88f, 0.04f), float2(0.12f, 0.96f), 2.0f));
+    } else if (ch == 'Y') {
+        d = min(d, seg(float2(0.08f, 0.04f), float2(0.50f, 0.50f), 1.0f));
+        d = min(d, seg(float2(0.92f, 0.04f), float2(0.50f, 0.50f), 2.0f));
+        d = min(d, seg(float2(0.50f, 0.50f), float2(0.50f, 0.98f), 3.0f));
+    } else if (ch == 'Z') {
+        d = min(d, seg(float2(0.12f, 0.05f), float2(0.88f, 0.05f), 1.0f));
+        d = min(d, seg(float2(0.88f, 0.05f), float2(0.12f, 0.95f), 2.0f));
+        d = min(d, seg(float2(0.12f, 0.95f), float2(0.88f, 0.95f), 3.0f));
     }
     return d;
 }
@@ -537,58 +613,57 @@ fragment float4 fs_pet(
     }
 
     // 3. Evaluate SDF per body part using continuous chain convex-hulls + depth
-    float d_part[9];
-    float z_part[9];
-    for (int i = 0; i < 9; ++i) {
+    float d_part[12];
+    float z_part[12];
+    for (int i = 0; i < 12; ++i) {
         d_part[i] = 100.0f;
         z_part[i] = -1e8f;
     }
     float d_accent_m = 100.0f, z_accent_m = -1e8f;
     float d_sock_m = 100.0f, z_sock_m = -1e8f;
     float d_nose_m = 100.0f, z_nose_m = -1e8f;
+    float d_mark_m = 100.0f, z_mark_m = -1e8f;
+    float d_ear_m = 100.0f, z_ear_m = -1e8f;
+    float d_tongue_m = 100.0f, z_tongue_m = -1e8f;
+    float surf_z = -1e8f;
+    float2 surf_nxy = float2(0.0f, -0.25f);
 
     for (uint i = 0; i < u.count; ++i) {
         constant GpuEllipsoid &e = ell[i];
-        uint pid = e.part_id & 0xFu;
+        uint pid = min(e.part_id & 0xFu, 11u);
         uint pflags = e.part_id;
         float2 d = p - float2(e.cx, e.cy);
-        float sd = 100.0f;
         if (dot(d, d) <= e.bound_r2) {
-            sd = ellipse_sdf(p, e, z_part[pid]);
+            float tz = -1e8f;
+            float2 tn = float2(0.0f);
+            float sd = ellipse_sdf(p, e, tz, tn);
             d_part[pid] = min(d_part[pid], sd);
-            if ((pflags & (1u << 8)) != 0u) {
-                float dummy_z = z_accent_m;
-                d_accent_m = min(d_accent_m, ellipse_sdf(p, e, dummy_z));
-                z_accent_m = dummy_z;
-            }
-            if ((pflags & (1u << 9)) != 0u) {
-                float dummy_z = z_sock_m;
-                d_sock_m = min(d_sock_m, ellipse_sdf(p, e, dummy_z));
-                z_sock_m = dummy_z;
-            }
-            if ((pflags & (1u << 10)) != 0u) {
-                float dummy_z = z_nose_m;
-                d_nose_m = min(d_nose_m, ellipse_sdf(p, e, dummy_z));
-                z_nose_m = dummy_z;
-            }
+            z_part[pid] = max(z_part[pid], tz);
+            if (tz > surf_z) { surf_z = tz; surf_nxy = tn; }
+            if ((pflags & (1u << 8)) != 0u) { d_accent_m = min(d_accent_m, sd); z_accent_m = max(z_accent_m, tz); }
+            if ((pflags & (1u << 9)) != 0u) { d_sock_m = min(d_sock_m, sd); z_sock_m = max(z_sock_m, tz); }
+            if ((pflags & (1u << 10)) != 0u) { d_nose_m = min(d_nose_m, sd); z_nose_m = max(z_nose_m, tz); }
+            if ((pflags & (1u << 11)) != 0u) { d_mark_m = min(d_mark_m, sd); z_mark_m = max(z_mark_m, tz); }
+            if ((pflags & (1u << 12)) != 0u) { d_ear_m = min(d_ear_m, sd); z_ear_m = max(z_ear_m, tz); }
+            if ((pflags & (1u << 13)) != 0u) { d_tongue_m = min(d_tongue_m, sd); z_tongue_m = max(z_tongue_m, tz); }
         }
         uint nxt = (e.rim_mode >> 8) & 0xFFu;
         if (nxt > 0 && nxt - 1 < u.count) {
             constant GpuEllipsoid &e1 = ell[nxt - 1];
             float r_guard = sqrt(max(e.bound_r2, e1.bound_r2)) + 6.0f;
             if (sd_segment(p, float2(e.cx, e.cy), float2(e1.cx, e1.cy)) <= r_guard) {
-                float csd = chain_hull_sdf(p, e, e1, z_part[pid]);
+                float tz = -1e8f;
+                float2 tn = float2(0.0f);
+                float csd = chain_hull_sdf(p, e, e1, tz, tn);
                 d_part[pid] = min(d_part[pid], csd);
-                if (((pflags & e1.part_id) & (1u << 8)) != 0u) {
-                    float dummy_z = z_accent_m;
-                    d_accent_m = min(d_accent_m, chain_hull_sdf(p, e, e1, dummy_z));
-                    z_accent_m = dummy_z;
-                }
-                if (((pflags & e1.part_id) & (1u << 9)) != 0u) {
-                    float dummy_z = z_sock_m;
-                    d_sock_m = min(d_sock_m, chain_hull_sdf(p, e, e1, dummy_z));
-                    z_sock_m = dummy_z;
-                }
+                z_part[pid] = max(z_part[pid], tz);
+                if (tz > surf_z) { surf_z = tz; surf_nxy = tn; }
+                uint both_f = pflags & e1.part_id;
+                if ((both_f & (1u << 8)) != 0u) { d_accent_m = min(d_accent_m, csd); z_accent_m = max(z_accent_m, tz); }
+                if ((both_f & (1u << 9)) != 0u) { d_sock_m = min(d_sock_m, csd); z_sock_m = max(z_sock_m, tz); }
+                if ((both_f & (1u << 11)) != 0u) { d_mark_m = min(d_mark_m, csd); z_mark_m = max(z_mark_m, tz); }
+                if ((both_f & (1u << 12)) != 0u) { d_ear_m = min(d_ear_m, csd); z_ear_m = max(z_ear_m, tz); }
+                if ((both_f & (1u << 13)) != 0u) { d_tongue_m = min(d_tongue_m, csd); z_tongue_m = max(z_tongue_m, tz); }
             }
         }
     }
@@ -612,6 +687,9 @@ fragment float4 fs_pet(
     float d_head_ears = smin_quad(d_part[6], d_ears, ear_k);
     float d_whole = smin_quad(d_torso, d_head_ears, 2.2f);
     d_whole = smin_quad(d_whole, d_part[5], 5.2f);
+    d_whole = smin_quad(d_whole, d_part[11], 2.0f);
+    d_whole = smin_quad(d_whole, d_part[9], 1.2f);
+    d_whole = smin_quad(d_whole, d_part[10], 1.0f);
 
     // Concave-smoothed outer sticker SDF approximating Xq(1.7px blur) + zq(6-pass smoothing)
     float d_bh_st = smin_quad(d_part[0], d_part[6], 6.8f);
@@ -625,6 +703,9 @@ fragment float4 fs_pet(
     float d_he_st = smin_quad(d_part[6], d_ears_st, ear_k_st);
     float d_sticker = smin_quad(d_torso_st, d_he_st, 4.6f);
     d_sticker = smin_quad(d_sticker, d_part[5], 7.0f);
+    d_sticker = smin_quad(d_sticker, d_part[11], 3.2f);
+    d_sticker = smin_quad(d_sticker, d_part[9], 2.4f);
+    d_sticker = smin_quad(d_sticker, d_part[10], 2.2f);
 
     // 4. Sticker outline + Fur + Decals + Rim + Face
     float sticker_cov = smoothstep(u.outline_px + aa * 0.65f, u.outline_px - aa * 0.65f, d_sticker);
@@ -638,7 +719,7 @@ fragment float4 fs_pet(
 
         int top_part = 0;
         float max_z = z_part[0];
-        for (int pid = 1; pid < 9; ++pid) {
+        for (int pid = 1; pid < 12; ++pid) {
             if (d_part[pid] < 1.2f && z_part[pid] > max_z) {
                 max_z = z_part[pid];
                 top_part = pid;
@@ -668,6 +749,20 @@ fragment float4 fs_pet(
             if (top_part == 6 && d_nose_m < 0.8f && z_nose_m + 4.0f >= z_part[6]) {
                 fur = mix(fur, u.nose_col.rgb, 1.0f - smoothstep(-aa * 0.55f, aa * 0.55f, d_nose_m));
             }
+        } else if (u.animal_id == 0 || u.animal_id >= 6) {
+            // Depth-ordered multi-material surface flags for cats, big cats, wild mammals, birds, amphibians & arachnids
+            float cur_mat_z = -1e7f;
+            auto apply_mat = [&](float dm, float zm, float z_bias, float3 mc) {
+                if (dm < 0.8f && zm + 3.2f >= max_z && (zm + z_bias) >= cur_mat_z) {
+                    cur_mat_z = zm + z_bias;
+                    fur = mix(fur, mc, 1.0f - smoothstep(-aa * 0.55f, aa * 0.55f, dm));
+                }
+            };
+            apply_mat(d_accent_m, z_accent_m, 0.0f, u.accent_col.rgb);
+            apply_mat(d_ear_m, z_ear_m, 0.0f, u.ear_col.rgb);
+            apply_mat(d_mark_m, z_mark_m, 0.0f, u.mark_col.rgb);
+            apply_mat(d_tongue_m, z_tongue_m, 0.8f, u.tongue_col.rgb);
+            apply_mat(d_nose_m, z_nose_m, 0.9f, u.nose_col.rgb);
         }
 
         // Hamster & Rabbit crisp 3D surface petal face masks, rounded 3D belly patches, and Hamster pink paws
@@ -744,9 +839,9 @@ fragment float4 fs_pet(
         for (uint di = 0; di < u.decal_count; ++di) {
             constant GpuDecalSeg &dec = decals[di];
             if ((dec.flags & 0xC0000000u) != 0u) continue;
-            uint pmask = dec.flags & 0x1FFu;
+            uint pmask = dec.flags & 0xFFFu;
             if ((pmask & (1u << uint(top_part))) == 0u) continue;
-            float tol = float((dec.flags >> 9) & 0x3Fu) * 0.25f;
+            float tol = float((dec.flags >> 12) & 0x3Fu) * 0.25f;
             if (dec.depth + tol < max_z) continue;
 
             float2 ab = dec.p1 - dec.p0;
@@ -765,22 +860,22 @@ fragment float4 fs_pet(
         float edge_fade = smoothstep(-0.85f, -2.7f, d_whole);
         float rim_a = 0.0f;
         if (edge_fade > 0.01f) {
-            for (int pid = 1; pid < 9; ++pid) {
+            for (int pid = 1; pid < 12; ++pid) {
                 if (d_part[pid] >= 0.0f || d_part[pid] < -1.8f) continue;
                 uint ex_mask = (pid == 6) ? ((1u << 6) | (1u << 7) | (1u << 8))
-                             : (pid >= 7) ? ((1u << uint(pid)) | (1u << 6))
+                             : (pid == 7 || pid == 8) ? ((1u << uint(pid)) | (1u << 6))
                                           : (1u << uint(pid));
                 float bg_z = -1e8f;
-                for (int other = 0; other < 9; ++other) {
+                for (int other = 0; other < 12; ++other) {
                     if ((ex_mask & (1u << uint(other))) == 0u && d_part[other] < 0.8f) {
                         bg_z = max(bg_z, z_part[other]);
                     }
                 }
                 if (bg_z > -1e7f) {
-                    float e_lo = (pid >= 7) ? 5.5f : (pid == 6) ? 1.2f : 0.8f;
-                    float e_hi = (pid >= 7) ? 14.0f : (pid == 6) ? 6.0f : 4.0f;
+                    float e_lo = (pid == 7 || pid == 8) ? 5.5f : (pid == 6) ? 1.2f : 0.8f;
+                    float e_hi = (pid == 7 || pid == 8) ? 14.0f : (pid == 6) ? 6.0f : 4.0f;
                     float dz_w = smoothstep(e_lo, e_hi, z_part[pid] - bg_z) * edge_fade;
-                    if (pid >= 7) {
+                    if (pid == 7 || pid == 8) {
                         float dt = length(p - ((pid == 7) ? u.fx_head_proj.zw : u.fx_ear_r_proj.xy));
                         dz_w *= 1.0f - smoothstep(7.0f, 15.0f, dt);
                     }
@@ -798,6 +893,26 @@ fragment float4 fs_pet(
         float rim_str = (raw_coat == 0u) ? 0.55f : (u.animal_id == 0u) ? 0.55f : (u.animal_id == 4u) ? 0.14f : 0.24f;
         fur = mix(fur, u.rim_col.rgb, rim_a * rim_str);
 
+        // Soft volumetric 3D plush light & shadow toggle (Shading: Soft light and shadow)
+        if (u.render_opts.x > 0.5f) {
+            float3 s_nrm = normalize(float3(surf_nxy, sqrt(max(1.0f - dot(surf_nxy, surf_nxy), 0.04f))));
+            float ndotl = dot(s_nrm, normalize(float3(-0.42f, -0.60f, 0.68f)));
+            float diff = clamp(ndotl * 0.52f + 0.58f, 0.0f, 1.0f);
+            float chin_ao = 1.0f;
+            if (top_part != 6 && top_part != 7 && top_part != 8 && u.render_opts.w < 0.5f && d_part[6] < 13.0f && p.y > u.fx_head_proj.y - 2.0f) {
+                float head_prox = 1.0f - smoothstep(-1.0f, 11.0f, d_part[6]);
+                chin_ao = 1.0f - 0.20f * head_prox * smoothstep(0.0f, 7.0f, p.y - u.fx_head_proj.y);
+            }
+            float crevice = 1.0f - 0.13f * (1.0f - smoothstep(0.0f, 1.15f, abs(d_whole - d_part[top_part])));
+            float shade = clamp(diff * chin_ao * crevice, 0.16f, 1.0f);
+            float max_c = max(fur.r, max(fur.g, fur.b));
+            float shadow_k = smoothstep(0.62f, 0.20f, shade);
+            float key_k = smoothstep(0.70f, 0.98f, shade);
+            fur = mix(fur, fur * float3(0.74f, 0.71f, 0.76f), shadow_k);
+            fur = mix(fur, min(float3(1.0f), fur + float3(0.11f, 0.11f, 0.12f)), key_k * smoothstep(0.35f, 0.02f, max_c));
+            fur = mix(fur, mix(fur, float3(1.0f), 0.14f), key_k * smoothstep(0.12f, 0.55f, max_c));
+        }
+
         float4 face_col = float4(fur, 1.0f);
 
         // Unified 3D Surface Eyes (matching mV parametric eye curve + dizzy spiral)
@@ -812,6 +927,7 @@ fragment float4 fs_pet(
         float dizzy = u.eye_state.w;
 
         for (int side = -1; side <= 1; side += 2) {
+            if (u.render_opts.w > 0.5f) break;
             DecalFrame df = make_decal(u, float(side) * eye_az + look_x, eye_el + look_y);
             float b_vis_raw = smoothstep(0.18f, 0.36f, df.front_f);
             if (b_vis_raw <= 0.01f) continue;
@@ -883,10 +999,18 @@ fragment float4 fs_pet(
                     }
                     p_prev = cur;
                 }
-                if (u.spin_geom.z > 0.5f && is_closed <= 0.5f) {
+                if (is_closed <= 0.5f) {
                     float sd_in = winding ? -d_edge : d_edge;
-                    float pa = b_vis * smoothstep(aa * 0.45f, -aa * 0.45f, sd_in);
-                    face_col = blend_over(face_col, float4(u.pupil_col.rgb, pa));
+                    float ia = b_vis * smoothstep(aa * 0.45f, -aa * 0.45f, sd_in);
+                    face_col = blend_over(face_col, float4(u.eye_col.rgb, ia));
+                    float pr_x = eye_r * 0.62f;
+                    float pr_y = pr_x * mix(0.62f, 1.0f, clamp(U, 0.4f, 1.15f));
+                    float d_pup = (length(float2(lp_e.x / max(pr_x, 0.5f), (lp_e.y - u_y * 0.25f) / max(pr_y, 0.5f))) - 1.0f) * min(pr_x, pr_y);
+                    float p_cov = ia * smoothstep(aa * 0.45f, -aa * 0.45f, d_pup);
+                    face_col = blend_over(face_col, float4(u.pupil_col.rgb, p_cov));
+                    float gl_r = max(0.85f, eye_r * 0.22f);
+                    float d_gl = length(lp_e - float2(-eye_r * 0.28f, -eye_r * 0.30f + u_y * 0.25f)) - gl_r;
+                    face_col = blend_over(face_col, float4(1.0f, 1.0f, 1.0f, ia * smoothstep(aa * 0.45f, -aa * 0.45f, d_gl)));
                 }
                 float hw_st = max(0.475f * aa, 0.5f * eye_w * mix(1.0f, 1.12f, happy) * w_mod);
                 float sa = b_vis * smoothstep(hw_st + aa * 0.45f, hw_st - aa * 0.45f, d_edge);
@@ -896,7 +1020,7 @@ fragment float4 fs_pet(
 
         // 3D Surface Mouth (Cats: cavity + tongue + 2 white fangs; Hamster/Rabbit: heart nose + mouth/buck teeth)
         float m_op = u.eye_extra.y;
-        if (u.animal_id == 0 && m_op > 0.03f) {
+        if (u.render_opts.w < 0.5f && u.animal_id == 0 && m_op > 0.03f) {
             DecalFrame mdf = make_decal(u, 0.0f, -0.3f);
             float mv = smoothstep(0.06f, 0.24f, mdf.front_f);
             if (mv > 0.01f) {
@@ -1100,33 +1224,30 @@ fragment float4 fs_pet(
         }
     }
 
-    // Organic Boiled Speech Bubble ("MEOW!", "WOOF!", "ARF!", "SQUEAK!", "THUMP!") matching kV & oV
+    // Organic Boiled Speech Bubble across all 37 species (decoded from u.speech_packed)
     float meow_v = u.fx_meow.x;
     if (meow_v > 0.05f) {
-        const char words[6][8] = {
-            {'M','E','O','W','!',0,0,0},
-            {'W','O','O','F','!',0,0,0},
-            {'A','R','F','!',0,0,0,0},
-            {'W','O','O','F','!',0,0,0},
-            {'S','Q','U','E','A','K','!',0},
-            {'T','H','U','M','P','!',0,0}
-        };
-        const float widths[15] = {10.6f, 7.0f, 9.1f, 10.6f, 6.4f, 8.8f, 7.6f, 7.0f, 7.4f, 10.2f, 8.4f, 8.0f, 8.2f, 7.0f, 2.2f};
+        char word_buf[8];
+        for (int ci = 0; ci < 8; ++ci) {
+            uint raw = (ci < 4) ? (u.speech_packed.x >> (ci * 8)) : (u.speech_packed.y >> ((ci - 4) * 8));
+            word_buf[ci] = char(raw & 0xFFu);
+        }
         auto ch_w = [&](char c) -> float {
-            const char alpha[15] = {'M','E','O','W','F','A','R','S','K','Q','U','T','H','P','!'};
-            for (int k = 0; k < 15; ++k) if (alpha[k] == c) return widths[k];
+            const char alpha[27] = {'M','E','O','W','F','A','R','S','K','Q','U','T','H','P','!','B','C','D','G','I','J','L','N','V','X','Y','Z'};
+            const float widths[27] = {10.6f,7.0f,9.1f,10.6f,6.4f,8.8f,7.6f,7.0f,7.4f,10.2f,8.4f,8.0f,8.2f,7.0f,2.2f,8.0f,8.2f,8.4f,8.4f,5.2f,6.2f,6.8f,8.6f,8.6f,8.4f,8.4f,8.2f};
+            for (int k = 0; k < 27; ++k) if (alpha[k] == c) return widths[k];
             return 8.0f;
         };
-        uint wid = min(u.animal_id, 5u);
         float loud = u.fx_meow.y;
         float boil = u.fx_meow.z * 31.0f;
         float ba = smoothstep(0.05f, 0.4f, meow_v);
         float c_scl = mix(0.72f, 1.0f, loud) * mix(0.35f, 1.0f, meow_v);
         float2 hp = u.fx_head_proj.xy;
         float facing_x = clamp(u.head_ax_z.x / max(u.head_center.w, 1e-4f) * 1.5f, -1.0f, 1.0f);
-        int cnt = int(u.fx_ripple.w) + (loud > 0.5f ? 1 : 0);
+        int slen = int(min(u.speech_packed.z, 8u));
+        int cnt = (loud > 0.5f) ? slen : max(1, slen - 1);
         float word_w = -3.1f;
-        for (int ci = 0; ci < cnt && ci < 7; ++ci) word_w += ch_w(words[wid][ci]) + 3.1f;
+        for (int ci = 0; ci < cnt; ++ci) word_w += ch_w(word_buf[ci]) + 3.1f;
         float bw = (word_w * 0.5f + 10.5f) * c_scl;
         float bh = 13.6f * c_scl;
         float b_off = (u.animal_id == 5) ? 18.0f : 0.0f;
@@ -1195,8 +1316,8 @@ fragment float4 fs_pet(
                 float cur_x = bc.x - word_w * 0.5f * c_scl;
                 float char_h = 9.8f * c_scl;
                 float d_txt = 1e5f;
-                for (int ci = 0; ci < cnt && ci < 7; ++ci) {
-                    char ch = words[wid][ci];
+                for (int ci = 0; ci < cnt; ++ci) {
+                    char ch = word_buf[ci];
                     float cw = ch_w(ch) * c_scl;
                     float ccx = cur_x + cw * 0.5f;
                     float ccy = bc.y + yoffs[ci % 5] * c_scl;

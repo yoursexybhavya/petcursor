@@ -8,10 +8,10 @@ use crate::macos::metal::{
     pet_tight_rect, yarn_tight_rect, GpuDotUniforms, MetalContext, MetalSurface,
 };
 use crate::macos::objc::{
-    audio_output_is_running, ca_transaction_begin_no_actions, ca_transaction_commit, cf_str,
-    cfstring_to_string, cgs_current_cursor_seed, class_addMethod, cls, is_system_cursor_blank,
-    msg0, msg1, msg2, msg3, msg4, ns_string, nsimage_from_bgra, objc_allocateClassPair,
-    objc_registerClassPair, sel, AXIsProcessTrusted,
+    audio_output_is_running, audio_output_volume_and_mute, ca_transaction_begin_no_actions,
+    ca_transaction_commit, cf_str, cfstring_to_string, cgs_current_cursor_seed, class_addMethod, cls,
+    is_system_cursor_blank, msg0, msg1, msg2, msg3, msg4, ns_string, nsimage_from_bgra,
+    objc_allocateClassPair, objc_registerClassPair, sel, AXIsProcessTrusted,
     AXIsProcessTrustedWithOptions, AutoreleasePool, BlockDescriptor, CACurrentMediaTime,
     CFArrayGetCount, CFArrayGetValueAtIndex, CFDictionaryGetCount, CFDictionaryGetKeysAndValues,
     CFDictionaryGetValue, CFEqual, CFMachPortCreateRunLoopSource, CFMachPortInvalidate,
@@ -29,11 +29,11 @@ use crate::macos::objc::{
 };
 use crate::macos::studio::{StudioCommand, StudioTab, StudioWindow};
 use crate::math::SIN_E;
-use crate::pose::CoatId;
-use crate::rig::{pack_gpu_frame_opts, scene_signature, GpuFrame};
+use crate::pose::{PetAppearance, PetCategory, SpeciesId};
+use crate::rig::{pack_appearance_frame_opts, scene_signature, GpuFrame};
 use crate::updater::{
-    check_for_updates_async, current_state, open_url, UpdateState, APP_VERSION,
-    BUY_ME_A_COFFEE_URL,
+    check_for_updates_async, current_state, is_update_locked, maybe_recheck_updates, open_url,
+    UpdateState, APP_VERSION, BUY_ME_A_COFFEE_URL,
 };
 use crate::yarn::YarnBall;
 use std::ffi::c_void;
@@ -124,7 +124,7 @@ extern "C" fn on_sig(_: i32) {
 
 #[derive(Clone)]
 struct Prefs {
-    coat: CoatId,
+    appearance: PetAppearance,
     cursor_replace: bool,
     scale: f32,
     sound: bool,
@@ -137,7 +137,7 @@ struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Self {
-            coat: CoatId::BlackCat,
+            appearance: PetAppearance::default(),
             cursor_replace: true, // Replace OS arrow with signature black/white #dot cursor by default
             scale: 1.0,
             sound: true,
@@ -177,34 +177,34 @@ impl Prefs {
         } else {
             return p;
         };
-        if !txt.lines().any(|l| l.trim() == "v=4") {
+        if !txt.lines().any(|l| {
+            let t = l.trim();
+            t == "v=4" || t == "v=5"
+        }) {
             return p;
         }
         for line in txt.lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
-            match k.trim() {
-                "coat" => {
-                    if let Ok(idx) = v.trim().parse::<usize>() {
-                        if let Some(&c) = CoatId::ALL.get(idx) {
-                            p.coat = c;
-                        }
-                    }
-                }
-                "cursor_replace" => p.cursor_replace = v.trim() == "1",
+            let (k, v) = (k.trim(), v.trim());
+            if p.appearance.apply_ini_kv(k, v) {
+                continue;
+            }
+            match k {
+                "cursor_replace" => p.cursor_replace = v == "1",
                 "scale" => {
-                    if let Ok(s) = v.trim().parse::<f32>() {
+                    if let Ok(s) = v.parse::<f32>() {
                         p.scale = s.clamp(0.5, 2.5);
                     }
                 }
-                "sound" => p.sound = v.trim() != "0",
+                "sound" => p.sound = v != "0",
                 "volume" => {
-                    if let Ok(vol) = v.trim().parse::<f32>() {
+                    if let Ok(vol) = v.parse::<f32>() {
                         p.volume = vol.clamp(0.0, 1.0);
                     }
                 }
-                "yarn" => p.yarn = v.trim() == "1",
-                "reduced_motion" => p.reduced_motion = v.trim() == "1",
-                "show_bones" => p.show_bones = v.trim() == "1",
+                "yarn" => p.yarn = v == "1",
+                "reduced_motion" => p.reduced_motion = v == "1",
+                "show_bones" => p.show_bones = v == "1",
                 _ => {}
             }
         }
@@ -220,8 +220,8 @@ impl Prefs {
             let _ = fs::create_dir_all(dir);
         }
         let body = format!(
-            "v=4\ncoat={}\ncursor_replace={}\nscale={:.2}\nsound={}\nvolume={:.2}\nyarn={}\nreduced_motion={}\nshow_bones={}\n",
-            self.coat as usize,
+            "v=5\n{}\ncursor_replace={}\nscale={:.2}\nsound={}\nvolume={:.2}\nyarn={}\nreduced_motion={}\nshow_bones={}\n",
+            self.appearance.format_ini(),
             if self.cursor_replace { 1 } else { 0 },
             self.scale,
             if self.sound { 1 } else { 0 },
@@ -452,6 +452,10 @@ pub struct AppState {
     last_upd_check_poll_ms: f64,
     last_upd_state: UpdateState,
     manual_upd_pending: bool,
+    was_upd_locked: bool,
+    last_sys_vol: Option<(f32, bool)>,
+    last_tap_vol_ms: f64,
+    last_vol_poll_ms: f64,
     last_flag_check_ms: f64,
     _instance_lock_file: Option<File>,
 }
@@ -807,7 +811,11 @@ impl AppState {
     }
 
     fn update_media_retreat(&mut self, now_ms: f64) {
-        let external_desktop = !self.paused && !self.inside_studio && !self.menu_open && !self.screenshot_ui_active;
+        let external_desktop = !self.paused
+            && !is_update_locked()
+            && !self.inside_studio
+            && !self.menu_open
+            && !self.screenshot_ui_active;
         let (s_rect, top_x, top_y, _, _) =
             Self::active_screen_info(self.last_poll_pos.0, self.last_poll_pos.1);
         let sw = s_rect.size.width as f32;
@@ -855,20 +863,23 @@ impl AppState {
     }
 
     fn sync_cursor_visibility(&mut self, allow_show_panels: bool, now_ms: f64) {
+        let upd_locked = is_update_locked();
         let retreat_active = self.retreat_tracker.active;
         let retreat_offscreen = retreat_active && self.controller.is_offscreen();
         let should_hide_overlay =
-            self.paused || self.inside_studio || self.screenshot_ui_active || retreat_offscreen;
+            self.paused || upd_locked || self.inside_studio || self.screenshot_ui_active || retreat_offscreen;
         let studio_play_dot = self.inside_studio && self.studio.wants_play_dot();
         let hide_to_dot = self.prefs.cursor_replace
             && !self.paused
+            && !upd_locked
             && !self.screenshot_ui_active
             && !self.menu_open
             && !retreat_active
-            && (!self.inside_studio || self.studio.tab() == StudioTab::Play);
+            && (!self.inside_studio || studio_play_dot);
         let hide_blank_retreat = retreat_active
             && !self.cached_cursor_blank
             && !self.paused
+            && !upd_locked
             && !self.inside_studio
             && !self.screenshot_ui_active
             && !self.menu_open;
@@ -977,10 +988,10 @@ impl AppState {
                 self.prefs.save();
                 self.rebuild_menu();
             }
-            StudioCommand::SelectCoat(coat) => {
-                self.prefs.coat = coat;
-                self.controller.set_coat(coat);
-                self.audio.set_coat(coat);
+            StudioCommand::SetAppearance(app) => {
+                self.prefs.appearance = app;
+                self.controller.set_appearance(app);
+                self.audio.set_appearance(app);
                 self.prefs.save();
                 self.rebuild_menu();
             }
@@ -996,7 +1007,7 @@ impl AppState {
         }
         self.studio.sync_header_state(
             &self.metal,
-            self.prefs.coat,
+            self.prefs.appearance,
             self.paused,
             self.prefs.cursor_replace,
             self.prefs.sound,
@@ -1027,7 +1038,7 @@ impl AppState {
         }
         self.studio.sync_header_state(
             &self.metal,
-            self.prefs.coat,
+            self.prefs.appearance,
             self.paused,
             self.prefs.cursor_replace,
             self.prefs.sound,
@@ -1216,6 +1227,38 @@ impl AppState {
             dt = 1.0 / 60.0;
         }
         let now_ms = now_s * 1000.0;
+        maybe_recheck_updates(now_ms);
+        let upd_locked = is_update_locked();
+        if upd_locked && !self.was_upd_locked {
+            self.studio.show_and_focus();
+        }
+        self.was_upd_locked = upd_locked;
+
+        if (now_ms - self.last_vol_poll_ms) >= 120.0 {
+            self.last_vol_poll_ms = now_ms;
+            let cur_vol = unsafe { audio_output_volume_and_mute() };
+            if let (Some((pv, pm)), Some((cv, cm))) = (self.last_sys_vol, cur_vol) {
+                if (now_ms - self.last_tap_vol_ms) > 400.0
+                    && !upd_locked
+                    && ((cv - pv).abs() > 0.005 || cm != pm)
+                {
+                    let loud = if cm && !pm {
+                        0.0
+                    } else if cv > pv + 0.005 || (!cm && pm) {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    if self.inside_studio {
+                        self.studio.trigger_volume_key(loud);
+                    } else if !self.paused {
+                        self.last_input_ms = now_ms;
+                        self.controller.meow(loud);
+                    }
+                }
+            }
+            self.last_sys_vol = cur_vol;
+        }
 
         if (now_ms - self.last_listen_check_ms) >= 500.0 {
             self.last_listen_check_ms = now_ms;
@@ -1225,7 +1268,7 @@ impl AppState {
                 self.rebuild_menu();
                 self.studio.sync_header_state(
                     &self.metal,
-                    self.prefs.coat,
+                    self.prefs.appearance,
                     self.paused,
                     self.prefs.cursor_replace,
                     self.prefs.sound,
@@ -1256,40 +1299,59 @@ impl AppState {
                 self.demo_stage = 1;
                 self.studio.show_and_focus();
                 self.studio.set_tab(StudioTab::Play);
-                self.studio.trigger_dock_action(7);
-            } else if self.demo_stage == 1 && t > 1.7 {
+                self.studio.demo_configure_v2(false, false, false);
+                self.studio.trigger_volume_key(1.0);
+            } else if self.demo_stage == 1 && t > 1.8 {
                 self.demo_stage = 2;
-                self.studio.trigger_dock_action(4);
-            } else if self.demo_stage == 2 && t > 3.2 {
+                let mut panda = PetAppearance::from_species(SpeciesId::RedPanda);
+                panda.custom_coat_rgb = Some([225, 86, 48]);
+                self.prefs.appearance = panda;
+                self.controller.set_appearance(panda);
+                self.studio.sync_header_state(
+                    &self.metal,
+                    panda,
+                    self.paused,
+                    self.prefs.cursor_replace,
+                    self.prefs.sound,
+                    self.prefs.volume,
+                    self.listen_access_ok,
+                );
+                self.studio.demo_configure_v2(true, false, false);
+                self.studio.trigger_volume_key(1.0);
+            } else if self.demo_stage == 2 && t > 3.6 {
                 self.demo_stage = 3;
-                self.prefs.coat = CoatId::OrangeCat;
-                self.controller.set_coat(CoatId::OrangeCat);
+                let spider = PetAppearance::from_species(SpeciesId::JumpingSpider);
+                self.prefs.appearance = spider;
+                self.controller.set_appearance(spider);
                 self.studio.sync_header_state(
                     &self.metal,
-                    CoatId::OrangeCat,
+                    spider,
                     self.paused,
                     self.prefs.cursor_replace,
                     self.prefs.sound,
                     self.prefs.volume,
                     self.listen_access_ok,
                 );
-                self.studio.set_tab(StudioTab::SpriteSheet);
-                self.studio.set_sheet_preview(ClipId::Walk, true, 0.4);
-            } else if self.demo_stage == 3 && t > 5.0 {
+                self.studio.demo_configure_v2(false, true, true);
+                self.studio.trigger_dock_action(4);
+            } else if self.demo_stage == 3 && t > 5.4 {
                 self.demo_stage = 4;
-                self.prefs.coat = CoatId::BlackCat;
-                self.controller.set_coat(CoatId::BlackCat);
+                let tiger = PetAppearance::from_species(SpeciesId::Tiger);
+                self.prefs.appearance = tiger;
+                self.controller.set_appearance(tiger);
                 self.studio.sync_header_state(
                     &self.metal,
-                    CoatId::BlackCat,
+                    tiger,
                     self.paused,
                     self.prefs.cursor_replace,
                     self.prefs.sound,
                     self.prefs.volume,
                     self.listen_access_ok,
                 );
-                self.studio.set_sheet_preview(ClipId::Sit, false, -0.45);
-            } else if self.demo_stage == 4 && t > 6.5 {
+                self.studio.demo_configure_v2(false, false, false);
+                self.studio.set_tab(StudioTab::SpriteSheet);
+                self.studio.set_sheet_preview(ClipId::Walk, true, 0.45);
+            } else if self.demo_stage == 4 && t > 7.2 {
                 self.demo_stage = 5;
                 self.studio.visible = false;
                 self.studio.pointer_inside = false;
@@ -1300,12 +1362,12 @@ impl AppState {
                 self.prefs.cursor_replace = true;
                 self.controller.pointer_move(cx - 180.0, 14.0, now_ms);
                 self.controller.trigger(ClipId::Meow);
-            } else if self.demo_stage == 5 && t > 8.2 {
+            } else if self.demo_stage == 5 && t > 8.8 {
                 self.demo_stage = 6;
                 self.prefs.cursor_replace = false;
                 self.controller.pointer_move(cx + 120.0, cy + 20.0, now_ms);
                 self.controller.scroll(0.0, -90.0, now_ms);
-            } else if self.demo_stage == 6 && t > 9.8 {
+            } else if self.demo_stage == 6 && t > 10.2 {
                 self.demo_stage = 7;
                 self.prefs.yarn = true;
                 self.sync_yarn_bounds(true);
@@ -1344,7 +1406,7 @@ impl AppState {
                 self.rebuild_menu();
                 self.studio.sync_header_state(
                     &self.metal,
-                    self.prefs.coat,
+                    self.prefs.appearance,
                     self.paused,
                     self.prefs.cursor_replace,
                     self.prefs.sound,
@@ -1416,7 +1478,7 @@ impl AppState {
         self.sync_cursor_visibility(false, now_ms);
 
         let studio_on_screen = self.studio.is_on_screen();
-        let studio_owns_audio = studio_on_screen && (self.inside_studio || self.paused || self.screenshot_ui_active);
+        let studio_owns_audio = studio_on_screen && !upd_locked && (self.inside_studio || self.paused || self.screenshot_ui_active);
         if studio_on_screen {
             self.studio.tick(dt, now_ms, &self.metal, &mut self.audio, studio_owns_audio);
         }
@@ -1424,7 +1486,7 @@ impl AppState {
         let mut desktop_state = PetState::Sleep;
         let mut desktop_away = 0.0f32;
 
-        if !self.paused && !self.inside_studio && !self.screenshot_ui_active {
+        if !self.paused && !upd_locked && !self.inside_studio && !self.screenshot_ui_active {
             let (s_rect, top_x, top_y, backing, fps) =
                 Self::active_screen_info(self.last_poll_pos.0, self.last_poll_pos.1);
             self.max_fps = fps;
@@ -1615,9 +1677,9 @@ impl AppState {
             let anchor_local_x = out.x - ov_cg_x as f32;
             let anchor_local_y = out.y - ov_cg_y as f32;
 
-            pack_gpu_frame_opts(
+            pack_appearance_frame_opts(
                 &mut self.gpu_frame,
-                self.prefs.coat,
+                self.prefs.appearance,
                 &out.pose,
                 out.scale,
                 vp_sz,
@@ -1854,11 +1916,41 @@ impl AppState {
 
             let _: () = msg1(self.menu, c"addItem:", msg0::<Id>(cls(c"NSMenuItem"), c"separatorItem"));
 
-            let pet_parent = add_item(self.menu, &format!("Pet: {}", self.prefs.coat.label()), None, 0, false, "");
+            let pet_parent = add_item(
+                self.menu,
+                &format!("Animal: {}", self.prefs.appearance.species.label()),
+                None,
+                0,
+                false,
+                "",
+            );
             let pet_sub: Id = msg0(cls(c"NSMenu"), c"new");
-            for (i, &c) in CoatId::ALL.iter().enumerate() {
-                add_item(pet_sub, c.label(), Some(c"onSelectCoat:"), i as isize, c == self.prefs.coat, "");
+            for &cat in &PetCategory::ALL {
+                let c_active = self.prefs.appearance.species.category() == cat;
+                let cat_item = add_item(pet_sub, cat.label(), None, 0, c_active, "");
+                let cat_menu: Id = msg0(cls(c"NSMenu"), c"new");
+                for &sp in cat.species() {
+                    add_item(
+                        cat_menu,
+                        sp.label(),
+                        Some(c"onSelectSpecies:"),
+                        sp as isize,
+                        sp == self.prefs.appearance.species,
+                        "",
+                    );
+                }
+                let _: () = msg1(cat_item, c"setSubmenu:", cat_menu);
+                let _: () = msg0(cat_menu, c"release");
             }
+            let _: () = msg1(pet_sub, c"addItem:", msg0::<Id>(cls(c"NSMenuItem"), c"separatorItem"));
+            add_item(
+                pet_sub,
+                "Shading: Soft light and shadow",
+                Some(c"onToggleShading:"),
+                0,
+                self.prefs.appearance.shading,
+                "",
+            );
             let _: () = msg1(pet_parent, c"setSubmenu:", pet_sub);
             let _: () = msg0(pet_sub, c"release");
 
@@ -2036,10 +2128,6 @@ unsafe extern "C" fn event_tap_cb(
         return event;
     }
 
-    if st.paused || st.inside_studio {
-        return event;
-    }
-
     if event_type == 14 {
         let _pool = AutoreleasePool::new();
         let nsev: Id = msg1(cls(c"NSEvent"), c"eventWithCGEvent:", event);
@@ -2049,15 +2137,22 @@ unsafe extern "C" fn event_tap_cb(
                 let d1: isize = msg0(nsev, c"data1");
                 let key_code = (d1 >> 16) & 0xFFFF;
                 let key_down = ((d1 >> 8) & 0xFF) == 0x0A;
-                if key_down {
-                    match key_code {
-                        0 => st.controller.meow(1.0),
-                        1 | 7 => st.controller.meow(0.0),
-                        _ => {}
+                if key_down && !is_update_locked() && (key_code == 0 || key_code == 1 || key_code == 7) {
+                    let loud = if key_code == 0 { 1.0 } else { 0.0 };
+                    st.last_tap_vol_ms = now_ms;
+                    if st.inside_studio {
+                        st.studio.trigger_volume_key(loud);
+                    } else if !st.paused {
+                        st.last_input_ms = now_ms;
+                        st.controller.meow(loud);
                     }
                 }
             }
         }
+        return event;
+    }
+
+    if st.paused || st.inside_studio || is_update_locked() {
         return event;
     }
 
@@ -2251,17 +2346,48 @@ extern "C" fn on_toggle_yarn(_self: Id, _sel: *mut c_void, _sender: Id) {
     }
 }
 
-extern "C" fn on_select_coat(_self: Id, _sel: *mut c_void, sender: Id) {
+extern "C" fn on_select_species(_self: Id, _sel: *mut c_void, sender: Id) {
     unsafe {
         let tag: isize = msg0(sender, c"tag");
         with_state(|st| {
-            if let Some(&c) = CoatId::ALL.get(tag as usize) {
-                st.prefs.coat = c;
-                st.controller.set_coat(c);
-                st.audio.set_coat(c);
+            if let Some(sp) = SpeciesId::from_index(tag as usize) {
+                let app = PetAppearance::from_species(sp).with_shading(st.prefs.appearance.shading);
+                st.prefs.appearance = app;
+                st.controller.set_appearance(app);
+                st.audio.set_appearance(app);
                 st.prefs.save();
                 st.rebuild_menu();
+                st.studio.sync_header_state(
+                    &st.metal,
+                    app,
+                    st.paused,
+                    st.prefs.cursor_replace,
+                    st.prefs.sound,
+                    st.prefs.volume,
+                    st.listen_access_ok,
+                );
             }
+        });
+    }
+}
+
+extern "C" fn on_toggle_shading(_self: Id, _sel: *mut c_void, _sender: Id) {
+    unsafe {
+        with_state(|st| {
+            st.prefs.appearance.shading = !st.prefs.appearance.shading;
+            let app = st.prefs.appearance;
+            st.controller.set_appearance(app);
+            st.prefs.save();
+            st.rebuild_menu();
+            st.studio.sync_header_state(
+                &st.metal,
+                app,
+                st.paused,
+                st.prefs.cursor_replace,
+                st.prefs.sound,
+                st.prefs.volume,
+                st.listen_access_ok,
+            );
         });
     }
 }
@@ -2413,7 +2539,8 @@ unsafe fn register_classes() -> (Class, Class, Class) {
         (c"onTogglePause:", on_toggle_pause as *const c_void, c"v@:@"),
         (c"onToggleCursorReplace:", on_toggle_cursor_replace as *const c_void, c"v@:@"),
         (c"onToggleYarn:", on_toggle_yarn as *const c_void, c"v@:@"),
-        (c"onSelectCoat:", on_select_coat as *const c_void, c"v@:@"),
+        (c"onSelectSpecies:", on_select_species as *const c_void, c"v@:@"),
+        (c"onToggleShading:", on_toggle_shading as *const c_void, c"v@:@"),
         (c"onSelectSize:", on_select_size as *const c_void, c"v@:@"),
         (c"onToggleSound:", on_toggle_sound as *const c_void, c"v@:@"),
         (c"onSelectVolume:", on_select_volume as *const c_void, c"v@:@"),
@@ -2551,7 +2678,7 @@ pub fn run_app() {
 
         let (s_rect, top_x, top_y, backing, max_fps) = AppState::active_screen_info(init_x, init_y);
 
-        let mut controller = PetController::new(prefs.coat, init_x, init_y, prefs.scale, rm);
+        let mut controller = PetController::new_pet(prefs.appearance, init_x, init_y, prefs.scale, rm);
         controller.set_bounds(0.0, 0.0);
 
         let mut yarn = YarnBall::new();
@@ -2628,11 +2755,11 @@ pub fn run_app() {
         let _: () = msg1(menu, c"setDelegate:", handler_obj);
         let _: () = msg1(status_item, c"setMenu:", menu);
 
-        let mut studio = StudioWindow::create(&metal, prefs.coat, backing);
+        let mut studio = StudioWindow::create(&metal, prefs.appearance, backing);
         if demo_mode {
             studio.visible = true;
         }
-        let audio = AudioEngine::new(prefs.coat, prefs.sound, prefs.volume);
+        let audio = AudioEngine::new_pet(prefs.appearance, prefs.sound, prefs.volume);
 
         let scroll_global_block = Box::leak(Box::new(GlobalBlock {
             isa: &raw const _NSConcreteGlobalBlock as *const c_void,
@@ -2761,6 +2888,10 @@ pub fn run_app() {
             last_upd_check_poll_ms: -1e9,
             last_upd_state: UpdateState::Idle,
             manual_upd_pending: false,
+            was_upd_locked: false,
+            last_sys_vol: audio_output_volume_and_mute(),
+            last_tap_vol_ms: -1e9,
+            last_vol_poll_ms: -1e9,
             last_flag_check_ms: -1e9,
             _instance_lock_file: lock_file,
         });
@@ -2814,7 +2945,7 @@ pub fn run_app() {
         (*state_ptr).rebuild_menu();
         (*state_ptr).studio.sync_header_state(
             &(*state_ptr).metal,
-            (*state_ptr).prefs.coat,
+            (*state_ptr).prefs.appearance,
             (*state_ptr).paused,
             (*state_ptr).prefs.cursor_replace,
             (*state_ptr).prefs.sound,

@@ -85,12 +85,28 @@ impl ClipId {
 
     pub const fn sheet_label(self, animal: AnimalKind) -> &'static str {
         match (self, animal) {
-            (ClipId::Meow, AnimalKind::Dog | AnimalKind::Pug | AnimalKind::Dachshund) => "Bark",
-            (ClipId::Meow, AnimalKind::Hamster) => "Squeak",
+            (ClipId::Meow, AnimalKind::Dog | AnimalKind::Dachshund) => "Bark",
+            (ClipId::Meow, AnimalKind::Pug) => "Arf",
+            (ClipId::Meow, AnimalKind::Tiger | AnimalKind::Lion) => "Roar",
+            (ClipId::Meow, AnimalKind::Wolf) => "Howl",
+            (ClipId::Meow, AnimalKind::Fox) => "Yip",
+            (ClipId::Meow, AnimalKind::RedPanda) => "Huff",
+            (ClipId::Meow, AnimalKind::Panda) => "Bleat",
+            (ClipId::Meow, AnimalKind::Capybara) => "Chirp",
+            (ClipId::Meow, AnimalKind::Penguin) => "Call",
+            (ClipId::Meow, AnimalKind::Duck) => "Quack",
+            (ClipId::Meow, AnimalKind::Frog) => "Ribbit",
+            (ClipId::Meow, AnimalKind::Axolotl) => "Bloop",
+            (ClipId::Meow, AnimalKind::Crab | AnimalKind::HermitCrab) => "Snap claws",
+            (ClipId::Meow, AnimalKind::Spider) => "Chirp",
+            (ClipId::Meow, AnimalKind::Hamster | AnimalKind::Mouse) => "Squeak",
             (ClipId::Meow, AnimalKind::Rabbit) => "Thump",
-            (ClipId::Purr360, AnimalKind::Dog | AnimalKind::Pug | AnimalKind::Dachshund) => "Wag and turn",
-            (ClipId::Purr360, AnimalKind::Hamster) => "Wash the face",
-            (ClipId::Purr360, AnimalKind::Rabbit) => "Jump for joy",
+            (ClipId::Purr360, AnimalKind::Dog | AnimalKind::Pug | AnimalKind::Dachshund | AnimalKind::Wolf | AnimalKind::Fox) => "Wag and turn",
+            (ClipId::Purr360, AnimalKind::Hamster | AnimalKind::Mouse) => "Wash the face",
+            (ClipId::Purr360, AnimalKind::Rabbit | AnimalKind::Frog) => "Jump for joy",
+            (ClipId::Purr360, AnimalKind::Duck | AnimalKind::Penguin) => "Happy flap",
+            (ClipId::Purr360, AnimalKind::Axolotl) => "Swim spin",
+            (ClipId::Purr360, AnimalKind::Crab | AnimalKind::HermitCrab | AnimalKind::Spider) => "Happy scuttle",
             (ClipId::Idle, _) => "Idle",
             (ClipId::Walk, _) => "Walk",
             (ClipId::Run, _) => "Run",
@@ -2367,8 +2383,500 @@ pub fn eval_clip(kind: AnimalKind, clip: ClipId, t: f32, yaw: f32) -> Pose {
             p
         }
         AnimalKind::Hamster => hamster_clip(clip, t, yaw, base),
+        AnimalKind::Mouse => mouse_clip(clip, t, yaw, base),
         AnimalKind::Rabbit => rabbit_clip(clip, t, yaw, base),
+        AnimalKind::Tiger | AnimalKind::Lion => bigcat_clip(clip, t, base),
+        AnimalKind::Wolf | AnimalKind::Fox => wild_canid_clip(kind, clip, t, yaw, base),
+        AnimalKind::Panda | AnimalKind::RedPanda | AnimalKind::Capybara => bear_cavy_clip(kind, clip, t, base),
+        AnimalKind::Penguin | AnimalKind::Duck => bird_clip(kind, clip, t, base),
+        AnimalKind::Frog => frog_clip(clip, t, base),
+        AnimalKind::Axolotl => axolotl_clip(clip, t, base),
+        AnimalKind::Spider => spider_clip(clip, t, base),
+        AnimalKind::Crab | AnimalKind::HermitCrab => crab_clip(kind, clip, t, base),
     }
+}
+
+fn mouse_clip(clip: ClipId, t: f32, yaw: f32, base: Pose) -> Pose {
+    let mut p = hamster_clip(clip, t, yaw, base);
+    if clip == ClipId::Idle {
+        p.tail.side = 22.0 * DEG * sin_turn(t);
+        p.tail.curl_side = 36.0 * DEG * cos_turn(t - 0.15);
+    } else if clip == ClipId::Walk || clip == ClipId::Run {
+        p.tail.lift = 22.0 * DEG;
+        p.tail.side = 26.0 * DEG * sin_turn(t * 2.0);
+        p.tail.curl_side = 40.0 * DEG * sin_turn(t * 2.0 - 0.2);
+    }
+    p
+}
+
+fn bigcat_clip(clip: ClipId, t: f32, base: Pose) -> Pose {
+    let mut p = base;
+    match clip {
+        ClipId::Walk => {
+            p.head.y -= 2.0;
+            p.chest.roll *= 1.15;
+            p.pelvis.roll *= 1.15;
+            p.tail.lift = 18.0 * DEG + 5.0 * DEG * sin_turn(t * 2.0);
+            p.tail.curl_up = 32.0 * DEG;
+        }
+        ClipId::Meow => {
+            p = cat_idle(0.0);
+            let env = meow_at(t).max(0.0);
+            cat_scream(&mut p, env, 1.0, t);
+            p.chest.y += 2.5 * env;
+            p.head.pitch -= 8.0 * DEG * env;
+            p.mouth_open = (env * 1.12).clamp(0.0, 1.12);
+        }
+        _ => {}
+    }
+    p
+}
+
+fn wild_canid_clip(kind: AnimalKind, clip: ClipId, t: f32, yaw: f32, base: Pose) -> Pose {
+    let mut p = dog_clip(clip, t, yaw, base);
+    if clip == ClipId::Idle {
+        p.ear_l.pitch = 4.0 * DEG;
+        p.ear_r.pitch = 4.0 * DEG;
+        p.tail.lift = if kind == AnimalKind::Fox { 28.0 * DEG } else { 22.0 * DEG };
+        p.tail.curl_up = if kind == AnimalKind::Fox { 32.0 * DEG } else { 18.0 * DEG };
+        p.tail.side = 16.0 * DEG * sin_turn(2.0 * t);
+    } else if clip == ClipId::Meow {
+        let env = meow_at(t).max(0.0);
+        if kind == AnimalKind::Wolf {
+            p = cat_sit(0.0);
+            p.head.pitch = -38.0 * DEG * smoothstep(0.08, 0.35, t) * (1.0 - smoothstep(0.75, 0.98, t));
+            p.head.y += 5.0 * env;
+            p.mouth_open = (env * 0.85).clamp(0.0, 0.95);
+            p.fx.meow = env;
+            p.fx.loud = 1.0;
+            p.fx.boil = ((t * 7.0).floor() % 3.0).max(0.0);
+            p.eyes.open = 1.0 - 0.5 * env;
+        }
+    }
+    p
+}
+
+fn bear_cavy_clip(kind: AnimalKind, clip: ClipId, t: f32, base: Pose) -> Pose {
+    let mut p = base;
+    match clip {
+        ClipId::Walk | ClipId::Run => {
+            let amp = if clip == ClipId::Run { 6.5 } else { 4.2 };
+            p.pelvis.roll += amp * DEG * sin_turn(t * 2.0);
+            p.chest.roll -= amp * DEG * sin_turn(t * 2.0);
+            p.head.y -= 2.5;
+            if kind == AnimalKind::Capybara {
+                p.head.pitch += 4.0 * DEG;
+                p.head.roll += 2.0 * DEG * sin_turn(t * 2.0);
+            }
+            if kind == AnimalKind::RedPanda {
+                p.tail.lift = 24.0 * DEG;
+                p.tail.curl_up = 16.0 * DEG;
+                p.tail.side = 22.0 * DEG * sin_turn(t * 2.0);
+            }
+        }
+        ClipId::Sit => {
+            if kind == AnimalKind::Panda {
+                p.chest.y -= 2.0;
+                p.pelvis.y += 1.0;
+                p.head.roll += 6.0 * DEG * sin_turn(t);
+            }
+        }
+        ClipId::Meow => {
+            p = cat_idle(0.0);
+            let env = meow_at(t).max(0.0);
+            cat_scream(&mut p, env * 0.75, 0.8, t);
+            p.head.pitch -= 6.0 * DEG * env;
+            if kind == AnimalKind::RedPanda {
+                p.chest.y += 7.0 * env;
+                p.head.y += 8.0 * env;
+                p.leg_fl.y += 12.0 * env;
+                p.leg_fr.y += 12.0 * env;
+            }
+        }
+        _ => {}
+    }
+    p
+}
+
+fn bird_clip(kind: AnimalKind, clip: ClipId, t: f32, base: Pose) -> Pose {
+    let mut p = Pose::rest();
+    p.fx = base.fx;
+    p.eyes = base.eyes;
+    let is_penguin = kind == AnimalKind::Penguin;
+    // Upright posture for Penguin, horizontal compact waterbird posture for Duck
+    p.pelvis.y = if is_penguin { 15.0 } else { 15.5 };
+    p.pelvis.z = if is_penguin { -4.0 } else { -11.0 };
+    p.chest.y = if is_penguin { 30.0 } else { 20.5 };
+    p.chest.z = if is_penguin { 1.0 } else { 6.0 };
+    p.head.y = if is_penguin { 48.0 } else { 36.0 };
+    p.head.z = if is_penguin { 4.0 } else { 12.0 };
+    p.leg_fl = crate::pose::LegPose { x: 9.0, y: 0.0, z: 4.0, curl: 0.0 };
+    p.leg_fr = crate::pose::LegPose { x: -9.0, y: 0.0, z: 4.0, curl: 0.0 };
+    p.leg_bl = crate::pose::LegPose { x: 8.5, y: 0.0, z: -2.0, curl: 0.0 };
+    p.leg_br = crate::pose::LegPose { x: -8.5, y: 0.0, z: -2.0, curl: 0.0 };
+    // ear_l.splay encodes wing flap angle [0..1+]; ear_r.splay encodes beak/bill open
+    p.ear_l.splay = 0.08;
+    p.ear_r.splay = 0.0;
+
+    match clip {
+        ClipId::Idle => {
+            let b = 0.5 - 0.5 * cos_turn(2.0 * t);
+            p.chest.y += 1.2 * b;
+            p.head.y += 1.6 * b;
+            p.head.yaw = 10.0 * DEG * bump(t, 0.55, 0.18);
+            p.ear_l.splay = 0.12 + 0.18 * bump(t, 0.55, 0.15);
+            p.eyes.open = 1.0 - bump(t, 0.35, 0.035);
+        }
+        ClipId::Walk | ClipId::Run => {
+            let spd = if clip == ClipId::Run { 2.0 } else { 1.0 };
+            let wad = sin_turn(t * spd * 2.0);
+            let hop = (cos_turn(t * spd * 4.0) * 0.5 + 0.5) * 2.2;
+            p.root.roll = 9.0 * DEG * wad;
+            p.pelvis.y += hop;
+            p.chest.y += hop;
+            p.head.y += hop;
+            p.head.roll = -4.0 * DEG * wad;
+            p.leg_fl.y = (6.5 * sin_turn(t * spd * 2.0)).max(0.0);
+            p.leg_fr.y = (6.5 * -sin_turn(t * spd * 2.0)).max(0.0);
+            p.leg_fl.z += 5.0 * cos_turn(t * spd * 2.0);
+            p.leg_fr.z -= 5.0 * cos_turn(t * spd * 2.0);
+            p.ear_l.splay = if clip == ClipId::Run { 0.72 + 0.32 * sin_turn(t * 6.0) } else { 0.34 + 0.18 * wad.abs() };
+        }
+        ClipId::Sit | ClipId::Loading => {
+            p.pelvis.y -= 3.5;
+            p.chest.y -= 3.0;
+            p.head.y -= 3.0;
+            if clip == ClipId::Loading {
+                p.head.roll = 10.0 * DEG * sin_turn(2.0 * t);
+                p.spinner_alpha = 1.0;
+                p.spinner_phase = frac(4.0 * t);
+            }
+        }
+        ClipId::Sleep => {
+            p.pelvis.y = 11.0;
+            p.chest.y = 15.0;
+            p.head.y = 22.0;
+            p.head.pitch = 18.0 * DEG;
+            p.head.yaw = 26.0 * DEG;
+            p.eyes.open = 0.0;
+            p.fx.zzz = 1.0;
+            p.fx.phase = t;
+        }
+        ClipId::LieDown => {
+            p.pelvis.y = mix(p.pelvis.y, 11.0, smoothstep(0.1, 0.85, t));
+            p.chest.y = mix(p.chest.y, 15.0, smoothstep(0.1, 0.85, t));
+            p.head.y = mix(p.head.y, 22.0, smoothstep(0.1, 0.85, t));
+            p.head.pitch = 18.0 * DEG * smoothstep(0.2, 0.9, t);
+            p.eyes.open = 1.0 - smoothstep(0.6, 0.95, t);
+            p.fx.zzz = smoothstep(0.85, 1.0, t);
+        }
+        ClipId::Wake => {
+            let k = smoothstep(0.1, 0.75, t);
+            p.head.y = mix(22.0, p.head.y, k);
+            p.ear_l.splay = 0.6 * win(t, 0.4, 0.85, 0.12);
+            p.eyes.open = k;
+        }
+        ClipId::PawLeft | ClipId::PawRight | ClipId::PawBoth => {
+            let sw = bump(t, HIT_T, 0.22);
+            p.root.roll = 10.0 * DEG * sw;
+            p.head.pitch = 14.0 * DEG * sw;
+            p.ear_l.splay = 0.95 * sw;
+            p.ear_r.splay = 0.45 * sw;
+            p.fx.impact_l = base.fx.impact_l;
+            p.fx.impact_r = base.fx.impact_r;
+        }
+        ClipId::Purr360 => {
+            p.root.yaw = TAU * t;
+            p.root.y = 8.0 * (PI * t).sin();
+            p.ear_l.splay = 0.75 + 0.35 * sin_turn(6.0 * t);
+            p.eyes.happy = win(t, 0.1, 0.9, 0.1);
+            p.fx.hearts = win(t, 0.15, 0.92, 0.12);
+            p.fx.phase = frac(2.0 * t);
+        }
+        ClipId::Stretch => {
+            p.root.y = 6.0 * (0.5 - 0.5 * cos_turn(2.0 * t));
+            p.ear_l.splay = 0.95;
+        }
+        ClipId::Meow => {
+            let env = meow_at(t).max(0.0);
+            p.head.pitch = -18.0 * DEG * env;
+            p.head.y += 4.0 * env;
+            p.ear_l.splay = 0.85 * env;
+            p.ear_r.splay = 0.85 * env;
+            p.mouth_open = env;
+            p.fx.meow = env;
+            p.fx.loud = 1.0;
+            p.fx.boil = ((t * 7.0).floor() % 3.0).max(0.0);
+            p.eyes.happy = smoothstep(0.25, 0.7, env);
+        }
+        ClipId::Roll => {
+            p.root.pivot_y = 20.0;
+            p.root.pitch = TAU * t;
+        }
+        ClipId::SpinFall => {
+            p.root.yaw = spin_yaw(t);
+            p.ear_l.splay = 1.0 * win(t, 0.05, 0.85, 0.05);
+            p.eyes.dizzy = win(t, 0.15, 0.88, 0.06);
+            p.fx.stars = win(t, 0.5, 0.88, 0.08);
+            p.fx.phase = frac(3.0 * t);
+        }
+    }
+    p
+}
+
+fn frog_clip(clip: ClipId, t: f32, base: Pose) -> Pose {
+    let mut p = Pose::rest();
+    p.pelvis = crate::pose::SpineJoint { x: 0.0, y: 12.0, z: -10.0, roll: 0.0 };
+    p.chest = crate::pose::SpineJoint { x: 0.0, y: 15.0, z: 6.0, roll: 0.0 };
+    p.head = crate::pose::HeadPose { x: 0.0, y: 20.0, z: 14.0, yaw: 0.0, pitch: -4.0 * DEG, roll: 0.0 };
+    p.leg_fl = crate::pose::LegPose { x: 11.0, y: 0.0, z: 14.0, curl: 0.0 };
+    p.leg_fr = crate::pose::LegPose { x: -11.0, y: 0.0, z: 14.0, curl: 0.0 };
+    p.leg_bl = crate::pose::LegPose { x: 15.0, y: 0.0, z: -9.0, curl: 0.4 };
+    p.leg_br = crate::pose::LegPose { x: -15.0, y: 0.0, z: -9.0, curl: 0.4 };
+    p.eyes = base.eyes;
+    p.fx = base.fx;
+    match clip {
+        ClipId::Idle => {
+            p.cheek = 0.5 - 0.5 * cos_turn(3.0 * t); // Throat vocal sac pulse!
+            p.chest.y += 1.4 * p.cheek;
+            p.eyes.open = 1.0 - bump(t, 0.4, 0.04);
+        }
+        ClipId::Walk | ClipId::Run => {
+            // Bouncy frog hop!
+            let cyc = frac(t * if clip == ClipId::Run { 3.0 } else { 2.0 });
+            let hop = (PI * cyc).sin().powf(0.85);
+            let h = if clip == ClipId::Run { 22.0 } else { 15.0 } * hop;
+            p.root.y = h;
+            p.head.pitch = -18.0 * DEG * hop;
+            p.leg_bl.z -= 12.0 * hop;
+            p.leg_br.z -= 12.0 * hop;
+            p.leg_bl.y = h * 0.3;
+            p.leg_br.y = h * 0.3;
+            p.shadow_scale = 1.0 - 0.25 * hop;
+            p.shadow_alpha = 1.0 - 0.35 * hop;
+        }
+        ClipId::Sleep => {
+            p.pelvis.y = 8.5;
+            p.chest.y = 9.5;
+            p.head.y = 13.0;
+            p.eyes.open = 0.0;
+            p.fx.zzz = 1.0;
+            p.fx.phase = t;
+        }
+        ClipId::Meow => {
+            let env = meow_at(t).max(0.0);
+            p.cheek = 1.0 * env;
+            p.root.y = 8.0 * env;
+            p.head.pitch = -20.0 * DEG * env;
+            p.mouth_open = env;
+            p.fx.meow = env;
+            p.fx.loud = 1.0;
+            p.fx.boil = ((t * 7.0).floor() % 3.0).max(0.0);
+        }
+        ClipId::Purr360 => {
+            p.root.y = 20.0 * (PI * frac(2.0 * t)).sin().max(0.0);
+            p.root.yaw = TAU * t;
+            p.eyes.happy = win(t, 0.1, 0.9, 0.1);
+            p.fx.hearts = win(t, 0.15, 0.92, 0.1);
+            p.fx.phase = frac(2.0 * t);
+        }
+        ClipId::PawLeft | ClipId::PawRight | ClipId::PawBoth => {
+            let sw = bump(t, HIT_T, 0.22);
+            p.root.y = 8.0 * sw;
+            p.head.pitch = 10.0 * DEG * sw;
+            p.fx.impact_l = base.fx.impact_l;
+            p.fx.impact_r = base.fx.impact_r;
+        }
+        ClipId::Roll => {
+            p.root.pivot_y = 16.0;
+            p.root.pitch = TAU * t;
+        }
+        ClipId::SpinFall => {
+            p.root.yaw = spin_yaw(t);
+            p.eyes.dizzy = win(t, 0.15, 0.88, 0.06);
+            p.fx.stars = win(t, 0.5, 0.88, 0.08);
+            p.fx.phase = frac(3.0 * t);
+        }
+        _ => {}
+    }
+    p
+}
+
+fn axolotl_clip(clip: ClipId, t: f32, base: Pose) -> Pose {
+    let mut p = Pose::rest();
+    p.pelvis = crate::pose::SpineJoint { x: 0.0, y: 10.0, z: -13.0, roll: 0.0 };
+    p.chest = crate::pose::SpineJoint { x: 0.0, y: 10.5, z: 7.0, roll: 0.0 };
+    p.head = crate::pose::HeadPose { x: 0.0, y: 14.0, z: 21.0, yaw: 0.0, pitch: 2.0 * DEG, roll: 0.0 };
+    p.leg_fl = crate::pose::LegPose { x: 11.0, y: 0.0, z: 10.0, curl: 0.0 };
+    p.leg_fr = crate::pose::LegPose { x: -11.0, y: 0.0, z: 10.0, curl: 0.0 };
+    p.leg_bl = crate::pose::LegPose { x: 11.0, y: 0.0, z: -11.0, curl: 0.0 };
+    p.leg_br = crate::pose::LegPose { x: -11.0, y: 0.0, z: -11.0, curl: 0.0 };
+    p.tail.lift = -4.0 * DEG;
+    p.tail.ground = 1.0;
+    p.tail.wave = 0.35;
+    p.tail.phase = TAU * t;
+    p.eyes = base.eyes;
+    p.fx = base.fx;
+    match clip {
+        ClipId::Idle => {
+            p.ear_l.splay = 0.14 * sin_turn(2.0 * t); // Gill flare!
+            p.tail.wave = 0.28;
+            p.tail.phase = TAU * 2.0 * t;
+        }
+        ClipId::Walk | ClipId::Run => {
+            let cyc = if clip == ClipId::Run { 4.0 } else { 2.0 };
+            let sway = sin_turn(t * cyc);
+            p.pelvis.x = 2.6 * sway;
+            p.chest.x = -1.8 * sway;
+            p.head.yaw = 8.0 * DEG * sway;
+            p.tail.wave = 0.65;
+            p.tail.phase = TAU * t * cyc;
+            p.ear_l.splay = 0.25 * sin_turn(t * cyc);
+            let st = if clip == ClipId::Run { 8.0 } else { 5.5 };
+            p.leg_fl.z += st * sway;
+            p.leg_br.z += st * sway;
+            p.leg_fr.z -= st * sway;
+            p.leg_bl.z -= st * sway;
+        }
+        ClipId::Sleep => {
+            p.tail.wave = 0.05;
+            p.eyes.open = 0.0;
+            p.fx.zzz = 1.0;
+            p.fx.phase = t;
+        }
+        ClipId::Meow => {
+            let env = meow_at(t).max(0.0);
+            p.head.y += 4.5 * env;
+            p.head.pitch = -14.0 * DEG * env;
+            p.ear_l.splay = 0.45 * env;
+            p.fx.meow = env;
+            p.fx.loud = 1.0;
+            p.fx.boil = ((t * 7.0).floor() % 3.0).max(0.0);
+        }
+        ClipId::Purr360 => {
+            p.root.yaw = TAU * t;
+            p.root.y = 7.0 * (PI * t).sin();
+            p.tail.wave = 0.85;
+            p.tail.phase = TAU * 4.0 * t;
+            p.eyes.happy = win(t, 0.1, 0.9, 0.1);
+            p.fx.hearts = win(t, 0.15, 0.92, 0.1);
+            p.fx.phase = frac(2.0 * t);
+        }
+        ClipId::Roll => {
+            p.root.pivot_y = 14.0;
+            p.root.roll = TAU * t;
+        }
+        ClipId::SpinFall => {
+            p.root.yaw = spin_yaw(t);
+            p.eyes.dizzy = win(t, 0.15, 0.88, 0.06);
+            p.fx.stars = win(t, 0.5, 0.88, 0.08);
+            p.fx.phase = frac(3.0 * t);
+        }
+        _ => {}
+    }
+    p
+}
+
+fn spider_clip(clip: ClipId, t: f32, base: Pose) -> Pose {
+    let mut p = Pose::rest();
+    p.pelvis = crate::pose::SpineJoint { x: 0.0, y: 12.0, z: -11.0, roll: 0.0 };
+    p.chest = crate::pose::SpineJoint { x: 0.0, y: 12.0, z: 5.0, roll: 0.0 };
+    p.head = crate::pose::HeadPose { x: 0.0, y: 12.5, z: 10.0, yaw: 0.0, pitch: 4.0 * DEG, roll: 0.0 };
+    p.eyes = base.eyes;
+    p.fx = base.fx;
+    // tail.phase carries continuous spider/crab leg gait phase!
+    match clip {
+        ClipId::Idle => {
+            p.chest.y += 1.0 * (0.5 - 0.5 * cos_turn(2.0 * t));
+            p.ear_l.splay = 0.08 * sin_turn(2.0 * t); // Fang / palp wiggle
+            p.tail.phase = 0.0;
+            p.tail.wave = 0.12 * sin_turn(2.0 * t);
+        }
+        ClipId::Walk | ClipId::Run => {
+            let cyc = if clip == ClipId::Run { 5.0 } else { 3.0 };
+            p.tail.phase = TAU * t * cyc;
+            p.tail.wave = 1.0;
+            p.chest.y += 1.8 * sin_turn(t * cyc * 2.0).abs();
+            p.pelvis.y += 1.5 * cos_turn(t * cyc * 2.0).abs();
+            p.root.roll = 5.0 * DEG * sin_turn(t * cyc);
+        }
+        ClipId::Sleep => {
+            p.chest.y = 8.5;
+            p.pelvis.y = 8.5;
+            p.head.y = 9.0;
+            p.ear_r.pitch = 1.0; // legs curled inward
+            p.eyes.open = 0.0;
+            p.fx.zzz = 1.0;
+            p.fx.phase = t;
+        }
+        ClipId::Meow => {
+            let env = meow_at(t).max(0.0);
+            p.root.y = 9.0 * bump(t, 0.35, 0.25);
+            p.ear_l.splay = 0.85 * env; // raise front pedipalps/fangs!
+            p.head.pitch = -18.0 * DEG * env;
+            p.fx.meow = env;
+            p.fx.loud = 1.0;
+            p.fx.boil = ((t * 7.0).floor() % 3.0).max(0.0);
+        }
+        ClipId::Purr360 => {
+            p.root.yaw = TAU * t;
+            p.tail.phase = TAU * 6.0 * t;
+            p.tail.wave = 1.0;
+            p.eyes.happy = win(t, 0.1, 0.9, 0.1);
+            p.fx.hearts = win(t, 0.15, 0.92, 0.1);
+            p.fx.phase = frac(2.0 * t);
+        }
+        ClipId::PawLeft | ClipId::PawRight | ClipId::PawBoth => {
+            let sw = bump(t, HIT_T, 0.22);
+            p.root.y = 6.0 * sw;
+            p.ear_l.splay = sw;
+            p.fx.impact_l = base.fx.impact_l;
+            p.fx.impact_r = base.fx.impact_r;
+        }
+        ClipId::Roll => {
+            p.root.pivot_y = 14.0;
+            p.root.pitch = TAU * t;
+        }
+        ClipId::SpinFall => {
+            p.root.yaw = spin_yaw(t);
+            p.eyes.dizzy = win(t, 0.15, 0.88, 0.06);
+            p.fx.stars = win(t, 0.5, 0.88, 0.08);
+            p.fx.phase = frac(3.0 * t);
+        }
+        _ => {}
+    }
+    p
+}
+
+fn crab_clip(kind: AnimalKind, clip: ClipId, t: f32, base: Pose) -> Pose {
+    let mut p = spider_clip(clip, t, base);
+    p.pelvis.y = if kind == AnimalKind::HermitCrab { 14.5 } else { 12.0 };
+    p.chest.y = 13.5;
+    p.head.y = 15.0;
+    p.head.z = 11.0;
+    match clip {
+        ClipId::Idle => {
+            // Pinching claw bounce while idling
+            p.ear_l.splay = 0.25 * bump(t, 0.45, 0.12) + 0.2 * bump(t, 0.72, 0.12);
+        }
+        ClipId::Walk | ClipId::Run => {
+            let cyc = if clip == ClipId::Run { 5.0 } else { 3.0 };
+            p.tail.phase = TAU * t * cyc;
+            p.tail.wave = 1.0;
+            p.root.roll = 7.0 * DEG * sin_turn(t * cyc * 2.0);
+            p.ear_l.splay = 0.3 + 0.35 * sin_turn(t * cyc * 2.0).abs();
+        }
+        ClipId::Meow => {
+            let env = meow_at(t).max(0.0);
+            p.ear_l.splay = 1.0 * (0.5 + 0.5 * (t * 28.0).sin().abs()) * env; // Snipping pincers!
+            p.root.y = 4.0 * env;
+            p.fx.meow = env;
+            p.fx.loud = 1.0;
+            p.fx.boil = ((t * 7.0).floor() % 3.0).max(0.0);
+        }
+        _ => {}
+    }
+    p
 }
 
 pub fn stretch_at(kind: AnimalKind, t: f32, height: f32) -> Pose {
