@@ -658,8 +658,10 @@ mod tests {
     fn studio_ui_carries_meow_card_and_renders_both_tabs() {
         let mut audio = crate::audio::AudioEngine::new(CoatId::BlackCat, false, 0.0);
         let mut ui = crate::studio_ui::StudioUi::new_pet(PetAppearance::default(), 1104.0, 700.0, 0.72, false);
+        assert!(!ui.drawer_open, "floating picker popover must start closed to match Web Playground");
         let mx = ui.meow_x + 36.0;
         let my = ui.meow_y + 66.0 + 30.0;
+        assert!(ui.meow_x > 900.0, "full-width Play stage must not be shrunk by a permanent side drawer (meow_x={})", ui.meow_x);
         ui.on_mouse_down(0, mx, my, false, false, 0.0);
         ui.on_mouse_move(mx - 40.0, my + 20.0, 200.0);
         ui.tick(0.016, 200.0, &mut audio, false);
@@ -673,20 +675,29 @@ mod tests {
         ui.render_bgra(&mut buf, 1104, false, true);
         assert!(buf.chunks_exact(4).any(|c| c[0] != 234 || c[1] != 234));
 
-        // Category switch to Wild + Tiger card + Shading toggle inside right drawer
-        ui.on_mouse_down(0, 1020.0, 122.0, false, false, 240.0);
+        // Clicking top-right circular avatar opens the anchored floating popover
+        ui.on_mouse_down(0, 1104.0 - 35.0, 33.0, false, false, 235.0);
+        assert!(ui.drawer_open, "clicking circular avatar button must open floating picker popover");
+        let before_dock_px = buf.clone();
+
+        // Category switch to Wild + Tiger card inside floating popover (right=1088, dx=720, dw=368)
+        ui.on_mouse_down(0, 1035.0, 126.0, false, false, 240.0);
         assert_eq!(ui.drawer_cat, crate::pose::PetCategory::Wild);
-        ui.on_mouse_down(0, 750.0, 175.0, false, false, 245.0);
+        ui.on_mouse_down(0, 775.0, 185.0, false, false, 245.0);
         assert_eq!(ui.appearance.species, SpeciesId::Tiger);
         assert!(ui.take_commands().iter().any(|c| matches!(c, crate::studio_ui::StudioCommand::SetAppearance(_))));
-        assert!(ui.appearance.shading);
-        ui.on_mouse_down(0, 900.0, 350.0, false, false, 248.0);
-        assert!(!ui.appearance.shading, "clicking Shading row must toggle shading off");
+        assert!(ui.appearance.shading, "smooth volumetric shading must always stay ON");
+
+        // Clicking outside popover on Play stage dismisses it
+        ui.on_mouse_down(0, 160.0, 220.0, false, false, 248.0);
+        assert!(!ui.drawer_open, "clicking outside popover on stage must close popover");
+        ui.render_bgra(&mut buf, 1104, false, true);
+        assert_ne!(buf, before_dock_px, "selecting Tiger must visually update Play, avatar, and dock");
 
         ui.on_mouse_down(0, 260.0, 32.0, false, false, 250.0);
         assert!(ui.tab == crate::studio_ui::StudioTab::SpriteSheet);
-        // Header Buy me a coffee pill (right = 1104 - 16 = 1088, coffee = [right - 262, w=148])
-        ui.on_mouse_down(0, 1088.0 - 200.0, 32.0, false, false, 260.0);
+        // Header Buy me a coffee pill (right=1088: avatar 38, sound 36, upd 64, coffee 148 -> coffee center ~ 1088 - 220 = 868)
+        ui.on_mouse_down(0, 868.0, 32.0, false, false, 260.0);
         assert!(ui.take_commands().iter().any(|c| matches!(c, crate::studio_ui::StudioCommand::OpenSupport)));
         assert_eq!(crate::updater::BUY_ME_A_COFFEE_URL, "https://buymeacoffee.com/yoursexybhavya");
         ui.tick(0.016, 270.0, &mut audio, false);

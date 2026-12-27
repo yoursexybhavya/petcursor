@@ -1118,7 +1118,6 @@ unsafe fn tray_popup(st: &mut WinState) {
         let cflags = 0x0010u32 | if cat_active { 0x0008u32 } else { 0u32 };
         AppendMenuW(menu, cflags, sub as usize, cw.as_ptr());
     }
-    add(450, "Shading: Soft light and shadow", st.prefs.appearance.shading);
     AppendMenuW(menu, 0x0800, 0, null());
     for (idx, (lbl, s)) in [("Size: 0.85x", 0.85f32), ("Size: 1.00x", 1.0), ("Size: 1.30x", 1.3), ("Size: 1.65x", 1.65)].iter().enumerate() {
         add(300 + idx, lbl, (st.prefs.scale - s).abs() < 0.08);
@@ -1177,20 +1176,13 @@ impl WinState {
             }
             1000..=1036 => {
                 if let Some(sp) = SpeciesId::from_index(id - 1000) {
-                    let app = PetAppearance::from_species(sp).with_shading(self.prefs.appearance.shading);
+                    let app = PetAppearance::from_species(sp);
                     self.prefs.appearance = app;
                     self.ctrl.set_appearance(app);
                     self.audio.set_appearance(app);
                     self.studio.sync_external_appearance(app, self.prefs.volume, self.prefs.sound);
                     self.prefs.save();
                 }
-            }
-            450 => {
-                self.prefs.appearance.shading = !self.prefs.appearance.shading;
-                let app = self.prefs.appearance;
-                self.ctrl.set_appearance(app);
-                self.studio.sync_external_appearance(app, self.prefs.volume, self.prefs.sound);
-                self.prefs.save();
             }
             300..=303 => {
                 const S: [f32; 4] = [0.85, 1.0, 1.3, 1.65];
@@ -1330,16 +1322,13 @@ impl WinState {
         let snip = unsafe { is_snipping_active() };
         let studio_on_screen = self.studio_visible
             && unsafe { IsWindowVisible(self.studio_hwnd) != 0 && IsIconic(self.studio_hwnd) == 0 };
-        let studio_owns_audio = studio_on_screen && (inside_studio || self.paused || snip);
+        let studio_foreground = studio_on_screen && unsafe { GetForegroundWindow() == self.studio_hwnd };
+        let studio_owns_audio = studio_on_screen && (inside_studio || studio_foreground || self.paused || snip);
         if studio_on_screen {
             self.studio.tick(dt, now_ms, &mut self.audio, studio_owns_audio);
             for cmd in self.studio.take_commands() {
                 match cmd {
                     StudioCommand::ToggleDesktopPause => self.paused = !self.paused,
-                    StudioCommand::ToggleDesktopReplace => {
-                        self.prefs.cursor_replace = !self.prefs.cursor_replace;
-                        self.prefs.save();
-                    }
                     StudioCommand::ToggleSound => {
                         self.prefs.sound = !self.prefs.sound;
                         self.audio.set_enabled(self.prefs.sound);
@@ -1402,7 +1391,7 @@ impl WinState {
             }
         }
 
-        let external_desktop = !self.paused && !upd_locked && !inside_studio && !snip && !self.menu_open;
+        let external_desktop = !self.paused && !upd_locked && !inside_studio && !studio_foreground && !snip && !self.menu_open;
         let (sx, sy, sw, sh) = unsafe { monitor_bounds_at(pt) };
         let (player_cursor_hidden, media_active) = if external_desktop {
             let mut ci = CursorInfo {
@@ -1450,7 +1439,7 @@ impl WinState {
         );
         self.ctrl.set_media_retreat(want_retreat, sx, sy, sw, sh);
 
-        let show_desktop = !self.paused && !upd_locked && !inside_studio && !snip;
+        let show_desktop = !self.paused && !upd_locked && !inside_studio && !studio_foreground && !snip;
         let hide_to_dot = show_desktop && self.prefs.cursor_replace && !self.retreat_tracker.active && !self.menu_open;
         let hide_blank_retreat = show_desktop && self.retreat_tracker.active && !self.menu_open;
         self.cursor.maintain(hide_to_dot, hide_blank_retreat, now_ms);
@@ -1871,10 +1860,21 @@ unsafe extern "system" fn studio_wnd_proc(hwnd: Hwnd, msg: u32, wp: usize, lp: i
         }
         WM_CLOSE => {
             if let Some(s) = st {
+                s.studio.dismiss_drawer();
                 s.studio_visible = false;
                 ShowWindow(hwnd, 0);
             }
             0
+        }
+        0x0100 => {
+            if let Some(s) = st {
+                if wp == 0x1B && s.studio.drawer_open {
+                    s.studio.dismiss_drawer();
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_DESTROY => {
             PostQuitMessage(0);

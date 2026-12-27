@@ -978,6 +978,13 @@ impl DisplayConn {
             .any(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]) >> 24 > 6)
     }
 
+    pub fn is_studio_foreground(&mut self, studio_win: Xid) -> bool {
+        let Ok((_, fmt, data)) = self.get_property(self.root, self.net_active_window, 1) else {
+            return false;
+        };
+        fmt == 32 && data.len() >= 4 && get_u32(&data, 0) == studio_win
+    }
+
     pub fn active_window_class_and_title(&mut self, studio_win: Xid) -> (bool, String, String) {
         let Ok((_, fmt, data)) = self.get_property(self.root, self.net_active_window, 1) else {
             return (false, String::new(), String::new());

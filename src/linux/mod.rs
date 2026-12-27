@@ -466,15 +466,13 @@ pub fn run_app() {
             }
         }
 
+        let studio_foreground = studio_visible && dpy.is_studio_foreground(st_win);
+
         if studio_visible {
-            studio.tick(dt, now_ms, &mut audio, inside_studio || paused);
+            studio.tick(dt, now_ms, &mut audio, inside_studio || studio_foreground || paused);
             for cmd in studio.take_commands() {
                 match cmd {
                     StudioCommand::ToggleDesktopPause => paused = !paused,
-                    StudioCommand::ToggleDesktopReplace => {
-                        prefs.cursor_replace = !prefs.cursor_replace;
-                        prefs.save();
-                    }
                     StudioCommand::ToggleSound => {
                         prefs.sound = !prefs.sound;
                         audio.set_enabled(prefs.sound);
@@ -518,7 +516,7 @@ pub fn run_app() {
             }
         }
 
-        let external_desktop = !paused && !upd_locked && !inside_studio;
+        let external_desktop = !paused && !upd_locked && !inside_studio && !studio_foreground;
         if external_desktop {
             if (now_ms - last_media_probe_ms) >= 220.0 {
                 last_media_probe_ms = now_ms;
@@ -550,7 +548,7 @@ pub fn run_app() {
         had_raw_action = false;
         ctrl.set_media_retreat(want_retreat, 0.0, 0.0, dpy.screen_w.max(800) as f32, dpy.screen_h.max(600) as f32);
 
-        let show_desktop = !paused && !upd_locked && !inside_studio;
+        let show_desktop = !paused && !upd_locked && !inside_studio && !studio_foreground;
         let hide_cursor = if inside_studio {
             studio.wants_hidden_os_cursor()
         } else {
