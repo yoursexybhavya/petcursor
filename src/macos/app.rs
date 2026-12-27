@@ -517,7 +517,7 @@ impl AppState {
     }
 
     fn cursor_zone(&self) -> u8 {
-        if self.inside_studio || self.paused || !self.prefs.cursor_replace {
+        if self.inside_studio || self.studio.is_foreground() || self.paused || !self.prefs.cursor_replace {
             return 0;
         }
         let (_, sy, _, sh) = self.screen_top;
@@ -814,6 +814,7 @@ impl AppState {
         let external_desktop = !self.paused
             && !is_update_locked()
             && !self.inside_studio
+            && !self.studio.is_foreground()
             && !self.menu_open
             && !self.screenshot_ui_active;
         let (s_rect, top_x, top_y, _, _) =
@@ -864,10 +865,11 @@ impl AppState {
 
     fn sync_cursor_visibility(&mut self, allow_show_panels: bool, now_ms: f64) {
         let upd_locked = is_update_locked();
+        let studio_fg = self.studio.is_foreground();
         let retreat_active = self.retreat_tracker.active;
         let retreat_offscreen = retreat_active && self.controller.is_offscreen();
         let should_hide_overlay =
-            self.paused || upd_locked || self.inside_studio || self.screenshot_ui_active || retreat_offscreen;
+            self.paused || upd_locked || self.inside_studio || studio_fg || self.screenshot_ui_active || retreat_offscreen;
         let studio_play_dot = self.inside_studio && self.studio.wants_play_dot();
         let hide_to_dot = self.prefs.cursor_replace
             && !self.paused
@@ -875,12 +877,13 @@ impl AppState {
             && !self.screenshot_ui_active
             && !self.menu_open
             && !retreat_active
-            && (!self.inside_studio || studio_play_dot);
+            && (studio_play_dot || (!self.inside_studio && !studio_fg));
         let hide_blank_retreat = retreat_active
             && !self.cached_cursor_blank
             && !self.paused
             && !upd_locked
             && !self.inside_studio
+            && !studio_fg
             && !self.screenshot_ui_active
             && !self.menu_open;
         let zone = self.cursor_zone();
@@ -965,12 +968,6 @@ impl AppState {
             StudioCommand::None => {}
             StudioCommand::ToggleDesktopPause => {
                 self.paused = !self.paused;
-                self.sync_cursor_visibility(true, unsafe { CACurrentMediaTime() * 1000.0 });
-                self.rebuild_menu();
-            }
-            StudioCommand::ToggleDesktopReplace => {
-                self.prefs.cursor_replace = !self.prefs.cursor_replace;
-                self.prefs.save();
                 self.sync_cursor_visibility(true, unsafe { CACurrentMediaTime() * 1000.0 });
                 self.rebuild_menu();
             }
@@ -1478,7 +1475,8 @@ impl AppState {
         self.sync_cursor_visibility(false, now_ms);
 
         let studio_on_screen = self.studio.is_on_screen();
-        let studio_owns_audio = studio_on_screen && !upd_locked && (self.inside_studio || self.paused || self.screenshot_ui_active);
+        let studio_fg = self.studio.is_foreground();
+        let studio_owns_audio = studio_on_screen && !upd_locked && (self.inside_studio || studio_fg || self.paused || self.screenshot_ui_active);
         if studio_on_screen {
             self.studio.tick(dt, now_ms, &self.metal, &mut self.audio, studio_owns_audio);
         }
@@ -1486,7 +1484,7 @@ impl AppState {
         let mut desktop_state = PetState::Sleep;
         let mut desktop_away = 0.0f32;
 
-        if !self.paused && !upd_locked && !self.inside_studio && !self.screenshot_ui_active {
+        if !self.paused && !upd_locked && !self.inside_studio && !studio_fg && !self.screenshot_ui_active {
             let (s_rect, top_x, top_y, backing, fps) =
                 Self::active_screen_info(self.last_poll_pos.0, self.last_poll_pos.1);
             self.max_fps = fps;
@@ -1834,7 +1832,7 @@ impl AppState {
         let input_active = (now_ms - self.last_input_ms) < 500.0 || self.dot_pressed;
         let yarn_moving = self.yarn_held
             || (self.prefs.yarn && (self.yarn.vx.hypot(self.yarn.vz) > 4.0 || self.yarn.y > 0.5));
-        let desktop_hz = if self.paused || self.inside_studio || self.screenshot_ui_active {
+        let desktop_hz = if self.paused || self.inside_studio || studio_fg || self.screenshot_ui_active {
             8.0
         } else if self.retreat_tracker.active {
             if self.controller.is_offscreen() { 8.0 } else { self.max_fps }
@@ -1942,15 +1940,6 @@ impl AppState {
                 let _: () = msg1(cat_item, c"setSubmenu:", cat_menu);
                 let _: () = msg0(cat_menu, c"release");
             }
-            let _: () = msg1(pet_sub, c"addItem:", msg0::<Id>(cls(c"NSMenuItem"), c"separatorItem"));
-            add_item(
-                pet_sub,
-                "Shading: Soft light and shadow",
-                Some(c"onToggleShading:"),
-                0,
-                self.prefs.appearance.shading,
-                "",
-            );
             let _: () = msg1(pet_parent, c"setSubmenu:", pet_sub);
             let _: () = msg0(pet_sub, c"release");
 
@@ -2351,7 +2340,7 @@ extern "C" fn on_select_species(_self: Id, _sel: *mut c_void, sender: Id) {
         let tag: isize = msg0(sender, c"tag");
         with_state(|st| {
             if let Some(sp) = SpeciesId::from_index(tag as usize) {
-                let app = PetAppearance::from_species(sp).with_shading(st.prefs.appearance.shading);
+                let app = PetAppearance::from_species(sp);
                 st.prefs.appearance = app;
                 st.controller.set_appearance(app);
                 st.audio.set_appearance(app);
@@ -2367,27 +2356,6 @@ extern "C" fn on_select_species(_self: Id, _sel: *mut c_void, sender: Id) {
                     st.listen_access_ok,
                 );
             }
-        });
-    }
-}
-
-extern "C" fn on_toggle_shading(_self: Id, _sel: *mut c_void, _sender: Id) {
-    unsafe {
-        with_state(|st| {
-            st.prefs.appearance.shading = !st.prefs.appearance.shading;
-            let app = st.prefs.appearance;
-            st.controller.set_appearance(app);
-            st.prefs.save();
-            st.rebuild_menu();
-            st.studio.sync_header_state(
-                &st.metal,
-                app,
-                st.paused,
-                st.prefs.cursor_replace,
-                st.prefs.sound,
-                st.prefs.volume,
-                st.listen_access_ok,
-            );
         });
     }
 }
@@ -2540,7 +2508,6 @@ unsafe fn register_classes() -> (Class, Class, Class) {
         (c"onToggleCursorReplace:", on_toggle_cursor_replace as *const c_void, c"v@:@"),
         (c"onToggleYarn:", on_toggle_yarn as *const c_void, c"v@:@"),
         (c"onSelectSpecies:", on_select_species as *const c_void, c"v@:@"),
-        (c"onToggleShading:", on_toggle_shading as *const c_void, c"v@:@"),
         (c"onSelectSize:", on_select_size as *const c_void, c"v@:@"),
         (c"onToggleSound:", on_toggle_sound as *const c_void, c"v@:@"),
         (c"onSelectVolume:", on_select_volume as *const c_void, c"v@:@"),

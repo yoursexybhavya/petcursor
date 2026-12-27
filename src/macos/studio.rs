@@ -38,7 +38,6 @@ pub enum StudioTab {
 pub enum StudioCommand {
     None,
     ToggleDesktopPause,
-    ToggleDesktopReplace,
     ToggleSound,
     SetVolume(f32),
     SetAppearance(PetAppearance),
@@ -87,13 +86,6 @@ const DOCK_SPECS: [(&str, ClipId, f32); 11] = [
     ("Rest", ClipId::Sleep, 0.30),
 ];
 
-const FEATURED_DOCK: [(&str, usize); 4] = [
-    ("Click", 1),
-    ("Scroll", 6),
-    ("Rest", 10),
-    ("Volume keys", 7),
-];
-
 const COMPASS_DIRS: [(isize, &str, f32); 9] = [
     (0, "↖", -2.356),
     (1, "↑", 3.1416),
@@ -123,12 +115,11 @@ pub struct StudioWindow {
     animals_btn: Id,
     scroll_unlock_btn: Id,
     desktop_mode_btn: Id,
-    replace_btn: Id,
     coffee_btn: Id,
     update_btn: Id,
     sound_btn: Id,
 
-    // Right "Choose your animal" drawer & color/shading customization
+    // Floating top-right "Choose your animal" popover & color customization
     drawer_open: bool,
     drawer_cat: PetCategory,
     coat_custom_open: bool,
@@ -149,9 +140,6 @@ pub struct StudioWindow {
     drawer_card_btns: Vec<Id>,
     drawer_custom_panel: Id,
     drawer_div_layer: Id,
-    shade_lbl: Id,
-    shade_sub_lbl: Id,
-    shade_toggle_btn: Id,
     coat_sec_lbl: Id,
     coat_swatch_btns: Vec<Id>,
     coat_custom_btn: Id,
@@ -200,9 +188,6 @@ pub struct StudioWindow {
     dock_bg: Id,
     dock_halos: Vec<Id>,
     dock_btns: Vec<Id>,
-    featured_btns: Vec<Id>,
-    moves_toggle_btn: Id,
-    all_moves_open: bool,
     dock_hover_idx: Option<usize>,
     dock_anim_prev: Option<usize>,
     dock_anim_phase: f32,
@@ -279,8 +264,9 @@ pub struct StudioWindow {
     sound_on: bool,
     listen_ok: bool,
     pub pending_cmd: StudioCommand,
+    synced_appearance: Option<PetAppearance>,
     cached_thumb_app: Option<PetAppearance>,
-    cached_grid_shading: Option<bool>,
+    cached_grid_ready: bool,
     gpu_frame: Box<GpuFrame>,
     strip_frames: Vec<GpuFrame>,
     species_imgs: Vec<Id>,
@@ -396,6 +382,13 @@ unsafe fn paint_pill(btn: Id, title: &str, size: f64, semibold: bool, active: bo
     let _: () = msg0(astr, c"release");
 }
 
+unsafe fn paint_avatar_circle(btn: Id, open: bool) {
+    let bg = if open { [0.996, 0.985, 0.935, 1.0] } else { [0.980, 0.980, 0.974, 1.0] };
+    let bd = if open { [0.914, 0.710, 0.227, 1.0] } else { [0.76, 0.76, 0.74, 1.0] };
+    let bw = if open { 2.4 } else { 1.4 };
+    style_view(btn, bg, 19.0, bw, bd);
+}
+
 unsafe fn make_label(text: &str, size: f64, semibold: bool, rgb: [f64; 3], align: usize) -> Id {
     let lbl: Id = msg1(
         msg0::<Id>(cls(c"NSTextField"), c"alloc"),
@@ -434,6 +427,7 @@ extern "C" fn win_should_close(_self: Id, _sel: *mut c_void, sender: Id) -> i8 {
             st.visible = false;
             st.pointer_inside = false;
             st.play_hover_arena = false;
+            st.dismiss_drawer();
         }
         let _: () = msg1(sender, c"orderOut:", NIL);
     }
@@ -533,6 +527,10 @@ extern "C" fn arena_mouse_down(this: Id, _sel: *mut c_void, ev: Id) {
             if st.meow_card.open_modal != 0 {
                 return;
             }
+            if st.drawer_open {
+                st.dismiss_drawer();
+                return;
+            }
             st.meow_card.selected = false;
             st.refresh_meow_selection();
             st.play_demo.mode = 0;
@@ -584,6 +582,10 @@ extern "C" fn arena_right_down(this: Id, _sel: *mut c_void, ev: Id) {
     unsafe {
         let (x, y) = arena_local_pt(this, ev);
         if let Some(st) = studio_instance() {
+            if st.drawer_open {
+                st.dismiss_drawer();
+                return;
+            }
             st.play_btn_pressed = true;
             st.play_ctrl.press(SwatSide::Right, x, y, CACurrentMediaTime() * 1000.0);
         }
@@ -594,6 +596,10 @@ extern "C" fn arena_other_down(this: Id, _sel: *mut c_void, ev: Id) {
     unsafe {
         let (x, y) = arena_local_pt(this, ev);
         if let Some(st) = studio_instance() {
+            if st.drawer_open {
+                st.dismiss_drawer();
+                return;
+            }
             st.play_btn_pressed = true;
             st.play_ctrl.press(SwatSide::Both, x, y, CACurrentMediaTime() * 1000.0);
         }
@@ -628,6 +634,7 @@ unsafe fn set_volume_from_y(st: &mut StudioWindow, y_local: f32) {
 extern "C" fn vol_mouse_entered(_this: Id, _sel: *mut c_void, _ev: Id) {
     unsafe {
         if let Some(st) = studio_instance() {
+            st.dismiss_drawer();
             st.vol_hover = true;
         }
     }
@@ -645,6 +652,7 @@ extern "C" fn vol_mouse_down(this: Id, _sel: *mut c_void, ev: Id) {
     unsafe {
         let (_, y) = arena_local_pt(this, ev);
         if let Some(st) = studio_instance() {
+            st.dismiss_drawer();
             st.vol_hover = true;
             if y >= 188.0 {
                 let next_on = !st.sound_on;
@@ -710,6 +718,7 @@ extern "C" fn meow_card_down(this: Id, _sel: *mut c_void, ev: Id) {
             false
         };
         if let Some(st) = studio_instance() {
+            st.dismiss_drawer();
             if clicks >= 2 {
                 st.open_meow_modal(1);
                 return;
@@ -920,6 +929,7 @@ extern "C" fn sheet_stage_down(this: Id, _sel: *mut c_void, ev: Id) {
         let (x, _) = arena_local_pt(this, ev);
         let clicks: isize = msg0(ev, c"clickCount");
         if let Some(st) = studio_instance() {
+            st.dismiss_drawer();
             if clicks >= 2 {
                 st.sheet_orbit_yaw = 0.0;
                 st.turntable_dirty = true;
@@ -966,6 +976,7 @@ extern "C" fn sheet_strip_down_or_drag(this: Id, _sel: *mut c_void, ev: Id) {
             .floor()
             .clamp(0.0, (n_cells - 1) as f32) as usize;
         if let Some(st) = studio_instance() {
+            st.dismiss_drawer();
             st.sheet_playing = false;
             st.sheet_phase = idx as f32 / n_cells as f32;
             st.turntable_dirty = true;
@@ -978,6 +989,7 @@ extern "C" fn on_studio_tab(_this: Id, _sel: *mut c_void, sender: Id) {
     unsafe {
         let tag: isize = msg0(sender, c"tag");
         if let Some(st) = studio_instance() {
+            st.dismiss_drawer();
             st.set_tab(if tag == 1 { StudioTab::SpriteSheet } else { StudioTab::Play });
         }
     }
@@ -987,14 +999,6 @@ extern "C" fn on_studio_desktop_toggle(_this: Id, _sel: *mut c_void, _sender: Id
     unsafe {
         if let Some(st) = studio_instance() {
             st.pending_cmd = StudioCommand::ToggleDesktopPause;
-        }
-    }
-}
-
-extern "C" fn on_studio_replace_toggle(_this: Id, _sel: *mut c_void, _sender: Id) {
-    unsafe {
-        if let Some(st) = studio_instance() {
-            st.pending_cmd = StudioCommand::ToggleDesktopReplace;
         }
     }
 }
@@ -1074,26 +1078,13 @@ extern "C" fn on_drawer_card(_this: Id, _sel: *mut c_void, sender: Id) {
         if let Some(st) = studio_instance() {
             if let Some(&sp) = st.drawer_cat.species().get(slot) {
                 let mut next = PetAppearance::from_species(sp);
-                next.shading = st.appearance.shading;
                 next.eye_preset = st.appearance.eye_preset;
                 next.custom_eye_rgb = st.appearance.custom_eye_rgb;
                 let (ch, ct) = rgb_to_hue_tone(next.coat_rgb());
                 st.coat_hue = ch;
                 st.coat_tone = ct;
-                st.appearance = next;
-                st.pending_cmd = StudioCommand::SetAppearance(next);
+                st.apply_local_appearance(next);
             }
-        }
-    }
-}
-
-extern "C" fn on_drawer_shading(_this: Id, _sel: *mut c_void, _sender: Id) {
-    unsafe {
-        if let Some(st) = studio_instance() {
-            let mut next = st.appearance;
-            next.shading = !next.shading;
-            st.appearance = next;
-            st.pending_cmd = StudioCommand::SetAppearance(next);
         }
     }
 }
@@ -1121,8 +1112,7 @@ extern "C" fn on_coat_swatch(_this: Id, _sel: *mut c_void, sender: Id) {
                 let (w, h) = (st.win_w, st.win_h);
                 st.layout(w, h);
             }
-            st.appearance = next;
-            st.pending_cmd = StudioCommand::SetAppearance(next);
+            st.apply_local_appearance(next);
         }
     }
 }
@@ -1149,8 +1139,7 @@ extern "C" fn on_eye_swatch(_this: Id, _sel: *mut c_void, sender: Id) {
                 let (w, h) = (st.win_w, st.win_h);
                 st.layout(w, h);
             }
-            st.appearance = next;
-            st.pending_cmd = StudioCommand::SetAppearance(next);
+            st.apply_local_appearance(next);
         }
     }
 }
@@ -1177,8 +1166,7 @@ unsafe fn update_picker_bar_at(st: &mut StudioWindow, bar_view: Id, x_local: f32
     } else {
         return;
     }
-    st.appearance = next;
-    st.pending_cmd = StudioCommand::SetAppearance(next);
+    st.apply_local_appearance(next);
 }
 
 extern "C" fn picker_bar_event(this: Id, _sel: *mut c_void, ev: Id) {
@@ -1193,20 +1181,11 @@ extern "C" fn picker_bar_event(this: Id, _sel: *mut c_void, ev: Id) {
 
 extern "C" fn lock_swallow_event(_this: Id, _sel: *mut c_void, _ev: Id) {}
 
-extern "C" fn on_moves_toggle(_this: Id, _sel: *mut c_void, _sender: Id) {
-    unsafe {
-        if let Some(st) = studio_instance() {
-            st.all_moves_open = !st.all_moves_open;
-            let (w, h) = (st.win_w, st.win_h);
-            st.layout(w, h);
-        }
-    }
-}
-
 extern "C" fn on_studio_dock(_this: Id, _sel: *mut c_void, sender: Id) {
     unsafe {
         let idx = msg0::<isize>(sender, c"tag") as usize;
         if let Some(st) = studio_instance() {
+            st.dismiss_drawer();
             st.trigger_dock_action(idx);
         }
     }
@@ -1256,6 +1235,7 @@ extern "C" fn on_sheet_scrubber(_this: Id, _sel: *mut c_void, sender: Id) {
     unsafe {
         let v: f64 = msg0(sender, c"doubleValue");
         if let Some(st) = studio_instance() {
+            st.dismiss_drawer();
             st.sheet_playing = false;
             st.sheet_phase = (v as f32).clamp(0.0, 0.999);
             st.turntable_dirty = true;
@@ -1303,7 +1283,27 @@ extern "C" fn on_sheet_bones(_this: Id, _sel: *mut c_void, _sender: Id) {
     }
 }
 
-unsafe fn register_studio_classes() -> (Class, Class, Class, Class, Class, Class, Class, Class, Class, Class, Class, Class) {
+extern "C" fn studio_win_perform_key_equiv(_this: Id, _sel: *mut c_void, ev: Id) -> i8 {
+    unsafe {
+        let code: u16 = msg0(ev, c"keyCode");
+        if code == 53 {
+            if let Some(st) = studio_instance() {
+                if st.drawer_open {
+                    st.dismiss_drawer();
+                    return YES;
+                }
+            }
+        }
+    }
+    NO
+}
+
+unsafe fn register_studio_classes() -> (Class, Class, Class, Class, Class, Class, Class, Class, Class, Class, Class, Class, Class) {
+    let win_cls = objc_allocateClassPair(cls(c"NSWindow"), c"CatStudioWindow".as_ptr(), 0);
+    class_addMethod(win_cls, sel(c"performKeyEquivalent:"), studio_win_perform_key_equiv as *const c_void, c"c@:@".as_ptr());
+    class_addMethod(win_cls, sel(c"cancelOperation:"), on_drawer_close as *const c_void, c"v@:@".as_ptr());
+    objc_registerClassPair(win_cls);
+
     let flipped_cls = objc_allocateClassPair(cls(c"NSView"), c"CatFlippedView".as_ptr(), 0);
     class_addMethod(flipped_cls, sel(c"isFlipped"), view_is_flipped as *const c_void, c"c@:".as_ptr());
     objc_registerClassPair(flipped_cls);
@@ -1432,7 +1432,6 @@ unsafe fn register_studio_classes() -> (Class, Class, Class, Class, Class, Class
         (c"windowDidResize:", win_did_resize as *const c_void, c"v@:@"),
         (c"onStudioTab:", on_studio_tab as *const c_void, c"v@:@"),
         (c"onStudioDesktopToggle:", on_studio_desktop_toggle as *const c_void, c"v@:@"),
-        (c"onStudioReplaceToggle:", on_studio_replace_toggle as *const c_void, c"v@:@"),
         (c"onStudioScrollUnlock:", on_studio_scroll_unlock as *const c_void, c"v@:@"),
         (c"onStudioSoundToggle:", on_studio_sound_toggle as *const c_void, c"v@:@"),
         (c"onStudioUpdateClick:", on_studio_update_click as *const c_void, c"v@:@"),
@@ -1441,10 +1440,8 @@ unsafe fn register_studio_classes() -> (Class, Class, Class, Class, Class, Class
         (c"onDrawerClose:", on_drawer_close as *const c_void, c"v@:@"),
         (c"onDrawerCat:", on_drawer_cat as *const c_void, c"v@:@"),
         (c"onDrawerCard:", on_drawer_card as *const c_void, c"v@:@"),
-        (c"onDrawerShading:", on_drawer_shading as *const c_void, c"v@:@"),
         (c"onCoatSwatch:", on_coat_swatch as *const c_void, c"v@:@"),
         (c"onEyeSwatch:", on_eye_swatch as *const c_void, c"v@:@"),
-        (c"onMovesToggle:", on_moves_toggle as *const c_void, c"v@:@"),
         (c"onStudioDock:", on_studio_dock as *const c_void, c"v@:@"),
         (c"onMeowMenuItem:", on_meow_menu_item as *const c_void, c"v@:@"),
         (c"onRestoreMeow:", on_restore_meow as *const c_void, c"v@:@"),
@@ -1461,7 +1458,7 @@ unsafe fn register_studio_classes() -> (Class, Class, Class, Class, Class, Class
     }
     objc_registerClassPair(ctrl_cls);
 
-    (flipped_cls, pass_cls, play_cls, arena_cls, vol_cls, meow_cls, dock_btn_cls, stage_cls, strip_cls, ctrl_cls, picker_cls, lock_cls)
+    (win_cls, flipped_cls, pass_cls, play_cls, arena_cls, vol_cls, meow_cls, dock_btn_cls, stage_cls, strip_cls, ctrl_cls, picker_cls, lock_cls)
 }
 
 unsafe fn make_meow_doc_view(flipped_cls: Class, meow_cls: Class, label_txt: &str) -> (Id, Id, Id) {
@@ -1481,7 +1478,7 @@ unsafe fn make_meow_doc_view(flipped_cls: Class, meow_cls: Class, label_txt: &st
 impl StudioWindow {
     pub fn create(metal: &MetalContext, appearance: PetAppearance, backing: f64) -> Box<Self> {
         unsafe {
-            let (flipped_cls, pass_cls, play_cls, arena_cls, vol_cls, meow_cls, dock_btn_cls, stage_cls, strip_cls, ctrl_cls, picker_cls, lock_cls) =
+            let (win_cls, flipped_cls, pass_cls, play_cls, arena_cls, vol_cls, meow_cls, dock_btn_cls, stage_cls, strip_cls, ctrl_cls, picker_cls, lock_cls) =
                 register_studio_classes();
             let empty_cursor = make_empty_cursor();
             let ctrl: Id = msg0(ctrl_cls, c"new");
@@ -1489,7 +1486,7 @@ impl StudioWindow {
             let win_h = 740.0;
 
             let window: Id = msg4(
-                msg0::<Id>(cls(c"NSWindow"), c"alloc"),
+                msg0::<Id>(win_cls, c"alloc"),
                 c"initWithContentRect:styleMask:backing:defer:",
                 CGRect::new(120.0, 110.0, win_w, win_h),
                 15usize,
@@ -1524,11 +1521,14 @@ impl StudioWindow {
 
             let tab_play_btn = make_pill_btn(ctrl, c"onStudioTab:", 0, "Play", 13.0, true);
             let tab_sheet_btn = make_pill_btn(ctrl, c"onStudioTab:", 1, "Sprite sheet", 13.0, true);
-            let animals_btn = make_pill_btn(ctrl, c"onStudioAnimalsToggle:", 0, "Animals", 11.5, true);
-            let _: () = msg1(animals_btn, c"setImagePosition:", 2usize);
+            let animals_btn = make_pill_btn(ctrl, c"onStudioAnimalsToggle:", 0, "", 11.5, true);
+            let _: () = msg1(animals_btn, c"setImagePosition:", 1usize);
             let _: () = msg1(animals_btn, c"setImageScaling:", 3usize);
+            let al: Id = msg0(animals_btn, c"layer");
+            if !al.is_null() {
+                let _: () = msg1(al, c"setMasksToBounds:", YES);
+            }
             let desktop_mode_btn = make_pill_btn(ctrl, c"onStudioDesktopToggle:", 0, "Desktop: On", 11.5, true);
-            let replace_btn = make_pill_btn(ctrl, c"onStudioReplaceToggle:", 0, "Pointer: Arrow", 11.5, false);
             let scroll_unlock_btn = make_pill_btn(ctrl, c"onStudioScrollUnlock:", 0, "Unlock Scroll", 11.0, true);
 
             let mut cup_buf = vec![0u8; 32 * 36 * 4];
@@ -1542,7 +1542,7 @@ impl StudioWindow {
             let update_btn = make_pill_btn(ctrl, c"onStudioUpdateClick:", 0, "Update", 11.0, false);
             let sound_btn = make_pill_btn(ctrl, c"onStudioSoundToggle:", 0, "", 12.0, false);
 
-            for v in [tab_play_btn, tab_sheet_btn, animals_btn, scroll_unlock_btn, desktop_mode_btn, replace_btn, coffee_btn, update_btn, sound_btn] {
+            for v in [tab_play_btn, tab_sheet_btn, animals_btn, scroll_unlock_btn, desktop_mode_btn, coffee_btn, update_btn, sound_btn] {
                 let _: () = msg1(header_view, c"addSubview:", v);
             }
 
@@ -1663,27 +1663,6 @@ impl StudioWindow {
             let d_root: Id = msg0(dock_bg, c"layer");
             let _: () = msg1(d_root, c"addSublayer:", load_progress_layer);
 
-            let mut featured_btns = Vec::with_capacity(FEATURED_DOCK.len());
-            for &(lbl, dock_idx) in &FEATURED_DOCK {
-                let b: Id = msg1(msg0::<Id>(cls(c"NSButton"), c"alloc"), c"initWithFrame:", CGRect::new(0.0, 0.0, 180.0, 62.0));
-                let _: () = msg1(b, c"setBordered:", NO);
-                let _: () = msg1(b, c"setButtonType:", 0usize);
-                let _: () = msg1(b, c"setTarget:", ctrl);
-                let _: () = msg1(b, c"setAction:", sel(c"onStudioDock:"));
-                let _: () = msg1(b, c"setTag:", dock_idx as isize);
-                let _: () = msg1(b, c"setImagePosition:", 2usize);
-                let _: () = msg1(b, c"setImageScaling:", 3usize);
-                style_view(b, [0.972, 0.972, 0.964, 1.0], 14.0, 1.0, [0.86, 0.86, 0.84, 1.0]);
-                let astr = make_attributed(lbl, 12.5, true, [0.14, 0.14, 0.14], 0);
-                let _: () = msg1(b, c"setAttributedTitle:", astr);
-                let _: () = msg0(astr, c"release");
-                let _: () = msg1(play_container, c"addSubview:", b);
-                featured_btns.push(b);
-            }
-            let moves_toggle_btn = make_pill_btn(ctrl, c"onMovesToggle:", 0, "All moves", 11.0, true);
-            paint_pill(moves_toggle_btn, "All moves", 11.0, true, false, 14.0);
-            let _: () = msg1(play_container, c"addSubview:", moves_toggle_btn);
-
             // Transparent Metal overlay added last onto play_container so pet paws + #dot render on top of arena, meow.txt, and dock while passing all clicks through
             let play_metal_view: Id = msg1(msg0::<Id>(pass_cls, c"alloc"), c"initWithFrame:", CGRect::new(0.0, 0.0, win_w, win_h - 66.0));
             let play_surface = metal.create_surface(play_metal_view, win_w, win_h - 66.0, backing);
@@ -1784,8 +1763,8 @@ impl StudioWindow {
             let sm_root: Id = msg0(strip_metal_view, c"layer");
             let _: () = msg1(sm_root, c"addSublayer:", strip_cursor_layer);
 
-            let arena_w = (win_w - 392.0) as f32;
-            let arena_h = (win_h - 66.0 - 154.0) as f32;
+            let arena_w = win_w as f32;
+            let arena_h = (win_h - 66.0 - 110.0) as f32;
             let mut play_ctrl = PetController::new_pet(appearance, arena_w * 0.52, arena_h * 0.55, 1.25, false);
             play_ctrl.set_bounds(arena_w, arena_h);
             let mut play_yarn = YarnBall::new();
@@ -1793,9 +1772,17 @@ impl StudioWindow {
             play_yarn.x = arena_w * 0.34;
             play_yarn.z = (arena_h * 0.36) / SIN_E;
 
-            // -------- Right "Choose your animal" Drawer --------
-            let drawer_view: Id = msg1(msg0::<Id>(flipped_cls, c"alloc"), c"initWithFrame:", CGRect::new(win_w - 384.0, 72.0, 372.0, win_h - 84.0));
-            style_view(drawer_view, [0.975, 0.975, 0.968, 0.99], 18.0, 1.0, [0.84, 0.84, 0.82, 1.0]);
+            // -------- Floating Top-Right "Choose your animal" Popover --------
+            let drawer_view: Id = msg1(msg0::<Id>(flipped_cls, c"alloc"), c"initWithFrame:", CGRect::new(win_w - 384.0, 68.0, 368.0, 540.0));
+            style_view(drawer_view, [0.988, 0.988, 0.982, 0.995], 18.0, 1.0, [0.80, 0.80, 0.78, 1.0]);
+            let d_layer: Id = msg0(drawer_view, c"layer");
+            if !d_layer.is_null() {
+                let _: () = msg1(d_layer, c"setShadowColor:", cg_color(0.0, 0.0, 0.0, 1.0));
+                let _: () = msg1(d_layer, c"setShadowOpacity:", 0.16f32);
+                let _: () = msg1(d_layer, c"setShadowOffset:", CGSize { width: 0.0, height: -4.0 });
+                let _: () = msg1(d_layer, c"setShadowRadius:", 14.0f64);
+            }
+            let _: () = msg1(drawer_view, c"setHidden:", YES);
             let _: () = msg1(root_view, c"addSubview:", drawer_view);
 
             let drawer_title_lbl = make_label("Choose your animal", 15.0, true, [0.10, 0.10, 0.10], 0);
@@ -1845,19 +1832,12 @@ impl StudioWindow {
                 drawer_card_btns.push(hit);
             }
 
-            let drawer_custom_panel: Id = msg1(msg0::<Id>(flipped_cls, c"alloc"), c"initWithFrame:", CGRect::new(10.0, 410.0, 352.0, 176.0));
+            let drawer_custom_panel: Id = msg1(msg0::<Id>(flipped_cls, c"alloc"), c"initWithFrame:", CGRect::new(10.0, 410.0, 348.0, 120.0));
             let _: () = msg1(drawer_view, c"addSubview:", drawer_custom_panel);
             let drawer_div_layer: Id = msg0(cls(c"CALayer"), c"layer");
             let _: () = msg1(drawer_div_layer, c"setBackgroundColor:", cg_color(0.86, 0.86, 0.84, 1.0));
             let cp_layer: Id = msg0(drawer_custom_panel, c"layer");
             let _: () = msg1(cp_layer, c"addSublayer:", drawer_div_layer);
-
-            let shade_lbl = make_label("Shading", 12.0, true, [0.12, 0.12, 0.12], 0);
-            let shade_sub_lbl = make_label("Soft light and shadow", 10.5, false, [0.46, 0.46, 0.44], 0);
-            let shade_toggle_btn = make_pill_btn(ctrl, c"onDrawerShading:", 0, "On", 11.0, true);
-            for v in [shade_lbl, shade_sub_lbl, shade_toggle_btn] {
-                let _: () = msg1(drawer_custom_panel, c"addSubview:", v);
-            }
 
             let mut rb_buf = vec![0u8; 36 * 36 * 4];
             draw_rainbow_dot_bgra(&mut rb_buf, 36, 18.0, 18.0, 14.0);
@@ -1947,11 +1927,10 @@ impl StudioWindow {
                 animals_btn,
                 scroll_unlock_btn,
                 desktop_mode_btn,
-                replace_btn,
                 coffee_btn,
                 update_btn,
                 sound_btn,
-                drawer_open: true,
+                drawer_open: false,
                 drawer_cat: appearance.species.category(),
                 coat_custom_open: appearance.custom_coat_rgb.is_some(),
                 eye_custom_open: appearance.custom_eye_rgb.is_some(),
@@ -1971,9 +1950,6 @@ impl StudioWindow {
                 drawer_card_btns,
                 drawer_custom_panel,
                 drawer_div_layer,
-                shade_lbl,
-                shade_sub_lbl,
-                shade_toggle_btn,
                 coat_sec_lbl,
                 coat_swatch_btns,
                 coat_custom_btn,
@@ -2016,9 +1992,6 @@ impl StudioWindow {
                 dock_bg,
                 dock_halos,
                 dock_btns,
-                featured_btns,
-                moves_toggle_btn,
-                all_moves_open: false,
                 dock_hover_idx: None,
                 dock_anim_prev: None,
                 dock_anim_phase: 0.0,
@@ -2111,8 +2084,9 @@ impl StudioWindow {
                 sound_on: true,
                 listen_ok: false,
                 pending_cmd: StudioCommand::None,
+                synced_appearance: None,
                 cached_thumb_app: None,
-                cached_grid_shading: None,
+                cached_grid_ready: false,
                 gpu_frame: Box::new(GpuFrame::default()),
                 strip_frames,
                 species_imgs: Vec::new(),
@@ -2124,6 +2098,7 @@ impl StudioWindow {
             STUDIO_PTR = &mut *st;
             st.rebuild_species_thumbnails(metal);
             st.rebuild_dock_icons(metal, appearance);
+            st.synced_appearance = Some(appearance);
             st.refresh_drawer_ui();
             st.refresh_vol_ui();
             st.layout(win_w, win_h);
@@ -2194,6 +2169,13 @@ impl StudioWindow {
             let f_conv: unsafe extern "C" fn(Id, crate::macos::objc::Sel, CGPoint, Id) -> CGPoint =
                 std::mem::transmute(crate::macos::objc::objc_msgSend as *const c_void);
             let pc = f_conv(self.play_container, sel(c"convertPoint:fromView:"), win_pt, NIL);
+            if self.point_in_drawer(pc.x, pc.y + 66.0) {
+                if self.dock_hover_idx.is_some() {
+                    self.dock_hover_idx = None;
+                    self.refresh_dock_highlight();
+                }
+                return;
+            }
             let pr: CGRect = msg0(self.play_container, c"bounds");
             if pc.x >= 0.0 && pc.x <= pr.size.width && pc.y >= 0.0 && pc.y <= pr.size.height {
                 self.play_dot = (pc.x as f32, pc.y as f32);
@@ -2252,6 +2234,50 @@ impl StudioWindow {
             let occ: usize = msg0(self.window, c"occlusionState");
             is_vis != 0 && is_mini == 0 && (occ & 2) != 0
         }
+    }
+
+    pub fn is_foreground(&self) -> bool {
+        if !self.is_on_screen() {
+            return false;
+        }
+        unsafe {
+            let is_key: i8 = msg0(self.window, c"isKeyWindow");
+            let is_main: i8 = msg0(self.window, c"isMainWindow");
+            let app: Id = msg0(cls(c"NSApplication"), c"sharedApplication");
+            let app_active: i8 = msg0(app, c"isActive");
+            app_active != 0 && (is_key != 0 || is_main != 0)
+        }
+    }
+
+    pub fn dismiss_drawer(&mut self) {
+        if self.drawer_open {
+            self.drawer_open = false;
+            let (w, h) = (self.win_w, self.win_h);
+            self.layout(w, h);
+            self.refresh_drawer_ui();
+        }
+    }
+
+    fn apply_local_appearance(&mut self, next: PetAppearance) {
+        self.appearance = next;
+        self.drawer_cat = next.species.category();
+        self.play_ctrl.set_appearance(next);
+        self.turntable_dirty = true;
+        self.cached_strip_key = None;
+        self.pending_cmd = StudioCommand::SetAppearance(next);
+        self.refresh_drawer_ui();
+        self.refresh_sheet_controls();
+    }
+
+    fn point_in_drawer(&self, x_in_win: f64, top_in_win: f64) -> bool {
+        if !self.drawer_open {
+            return false;
+        }
+        let df: CGRect = unsafe { msg0(self.drawer_view, c"frame") };
+        x_in_win >= df.origin.x
+            && x_in_win <= df.origin.x + df.size.width
+            && top_in_win >= df.origin.y
+            && top_in_win <= df.origin.y + df.size.height
     }
 
     pub fn desired_hz(&self) -> f64 {
@@ -2424,18 +2450,9 @@ impl StudioWindow {
             self.play_inside = unoccluded
                 && self.tab == StudioTab::Play
                 && top_in_win >= 66.0
-                && !is_update_locked()
-                && x_in_win < self.left_stage_w();
+                && !self.point_in_drawer(x_in_win, top_in_win)
+                && !is_update_locked();
             unoccluded
-        }
-    }
-
-    #[inline]
-    fn left_stage_w(&self) -> f64 {
-        if self.drawer_open {
-            (self.win_w - 392.0).max(460.0)
-        } else {
-            self.win_w
         }
     }
 
@@ -2443,11 +2460,11 @@ impl StudioWindow {
         &mut self,
         coat_custom: bool,
         eye_custom: bool,
-        all_moves: bool,
+        _all_moves: bool,
     ) {
         self.coat_custom_open = coat_custom;
         self.eye_custom_open = eye_custom;
-        self.all_moves_open = all_moves;
+        self.drawer_open = coat_custom || eye_custom;
         let (w, h) = (self.win_w, self.win_h);
         self.layout(w, h);
         self.refresh_drawer_ui();
@@ -2529,20 +2546,26 @@ impl StudioWindow {
         metal: &MetalContext,
         appearance: PetAppearance,
         paused: bool,
-        cursor_replace: bool,
+        _cursor_replace: bool,
         sound: bool,
         volume: f32,
         listen_ok: bool,
     ) {
-        if self.appearance != appearance {
+        if self.synced_appearance != Some(appearance) {
+            let ext_change = self.appearance != appearance;
+            self.synced_appearance = Some(appearance);
             self.appearance = appearance;
             self.drawer_cat = appearance.species.category();
-            let (ch, ct) = rgb_to_hue_tone(appearance.coat_rgb());
-            let (eh, et) = rgb_to_hue_tone(appearance.eye_rgb());
-            self.coat_hue = ch;
-            self.coat_tone = ct;
-            self.eye_hue = eh;
-            self.eye_tone = et;
+            if ext_change || appearance.custom_coat_rgb.is_none() {
+                let (ch, ct) = rgb_to_hue_tone(appearance.coat_rgb());
+                self.coat_hue = ch;
+                self.coat_tone = ct;
+            }
+            if ext_change || appearance.custom_eye_rgb.is_none() {
+                let (eh, et) = rgb_to_hue_tone(appearance.eye_rgb());
+                self.eye_hue = eh;
+                self.eye_tone = et;
+            }
             self.play_ctrl.set_appearance(appearance);
             self.turntable_dirty = true;
             self.cached_strip_key = None;
@@ -2560,18 +2583,9 @@ impl StudioWindow {
         }
         self.listen_ok = listen_ok;
         unsafe {
-            paint_amber_pill(
-                self.animals_btn,
-                &format!(" {}", self.appearance.species.short_label()),
-                11.0,
-                true,
-                self.drawer_open,
-                16.0,
-            );
+            paint_avatar_circle(self.animals_btn, self.drawer_open);
             let d_txt = if paused { "Desktop: Off" } else { "Desktop: On" };
             paint_amber_pill(self.desktop_mode_btn, d_txt, 11.5, true, !paused, 16.0);
-            let r_txt = if cursor_replace { "Pointer: Dot" } else { "Pointer: Arrow" };
-            paint_amber_pill(self.replace_btn, r_txt, 11.5, false, cursor_replace, 16.0);
             let _: () = msg1(self.scroll_unlock_btn, c"setHidden:", if listen_ok { YES } else { NO });
             if !listen_ok {
                 paint_amber_pill(self.scroll_unlock_btn, "Unlock Scroll", 11.0, true, true, 16.0);
@@ -2656,14 +2670,7 @@ impl StudioWindow {
     fn refresh_drawer_ui(&mut self) {
         unsafe {
             let _: () = msg1(self.drawer_view, c"setHidden:", if self.drawer_open { NO } else { YES });
-            paint_amber_pill(
-                self.animals_btn,
-                &format!(" {}", self.appearance.species.short_label()),
-                11.0,
-                true,
-                self.drawer_open,
-                16.0,
-            );
+            paint_avatar_circle(self.animals_btn, self.drawer_open);
             for (ci, &cat) in PetCategory::ALL.iter().enumerate() {
                 let active = cat == self.drawer_cat;
                 let bg = if active { [0.12, 0.12, 0.13, 1.0] } else { [0.93, 0.93, 0.915, 1.0] };
@@ -2687,14 +2694,6 @@ impl StudioWindow {
                     }
                 }
             }
-            paint_amber_pill(
-                self.shade_toggle_btn,
-                if self.appearance.shading { "On" } else { "Off" },
-                11.0,
-                true,
-                self.appearance.shading,
-                13.0,
-            );
             let presets = self.appearance.species.coat_presets();
             for (i, &btn) in self.coat_swatch_btns.iter().enumerate() {
                 if let Some(p) = presets.get(i) {
@@ -2933,15 +2932,6 @@ impl StudioWindow {
                 let _: () = msg1(self.dock_btns[i], c"setAttributedTitle:", astr);
                 let _: () = msg0(astr, c"release");
             }
-            for (fi, &(flbl, dock_idx)) in FEATURED_DOCK.iter().enumerate() {
-                let active = self.play_demo.active_btn == Some(dock_idx);
-                let bg = if active { [0.995, 0.955, 0.820, 1.0] } else { [0.972, 0.972, 0.964, 1.0] };
-                let bd = if active { [0.914, 0.710, 0.227, 1.0] } else { [0.86, 0.86, 0.84, 1.0] };
-                style_view(self.featured_btns[fi], bg, 14.0, if active { 2.0 } else { 1.0 }, bd);
-                let astr = make_attributed(flbl, 12.5, true, [0.14, 0.14, 0.14], 0);
-                let _: () = msg1(self.featured_btns[fi], c"setAttributedTitle:", astr);
-                let _: () = msg0(astr, c"release");
-            }
             if self.play_demo.mode == 3 && self.play_demo.timer > 0.0 {
                 let bframe: CGRect = msg0(self.dock_btns[5], c"frame");
                 let frac = (1.0 - (self.play_demo.timer / 3.0)).clamp(0.0, 1.0) as f64;
@@ -2959,17 +2949,17 @@ impl StudioWindow {
     }
 
     fn rebuild_species_thumbnails(&mut self, metal: &MetalContext) {
-        if self.cached_grid_shading == Some(self.appearance.shading) && !self.species_imgs.is_empty() {
+        if self.cached_grid_ready && !self.species_imgs.is_empty() {
             return;
         }
-        self.cached_grid_shading = Some(self.appearance.shading);
+        self.cached_grid_ready = true;
         unsafe {
             for old in self.species_imgs.drain(..) {
                 let _: () = msg0(old, c"release");
             }
             let mut f = Box::new(GpuFrame::default());
             for &sp in &SpeciesId::ALL {
-                let app = PetAppearance::from_species(sp).with_shading(self.appearance.shading);
+                let app = PetAppearance::from_species(sp);
                 let mut pose = eval_clip(app.animal(), ClipId::Sit, 0.1, -0.58);
                 pose.root.yaw += -0.58;
                 pack_appearance_frame_opts(&mut f, app, &pose, 0.78, 84.0, 72.0, 42.0, 56.0, None, false);
@@ -3052,11 +3042,6 @@ impl StudioWindow {
                 let img = Self::render_dock_btn_img(metal, &mut frame, appearance, clip, phase, y_pair);
                 if !img.is_null() {
                     let _: () = msg1(self.dock_btns[i], c"setImage:", img);
-                    for (fi, &(_, fd_idx)) in FEATURED_DOCK.iter().enumerate() {
-                        if fd_idx == i {
-                            let _: () = msg1(self.featured_btns[fi], c"setImage:", img);
-                        }
-                    }
                     self.dock_imgs.push(img);
                 }
             }
@@ -3075,20 +3060,23 @@ impl StudioWindow {
             let _: () = msg1(self.tab_sheet_btn, c"setFrame:", CGRect::new(222.0, 17.0, 98.0, 32.0));
 
             let right = w - 16.0;
-            let _: () = msg1(self.sound_btn, c"setFrame:", CGRect::new(right - 36.0, 17.0, 36.0, 32.0));
-            let _: () = msg1(self.update_btn, c"setFrame:", CGRect::new(right - 106.0, 17.0, 64.0, 32.0));
-            let _: () = msg1(self.coffee_btn, c"setFrame:", CGRect::new(right - 254.0, 17.0, 142.0, 32.0));
-            let _: () = msg1(self.replace_btn, c"setFrame:", CGRect::new(right - 364.0, 17.0, 104.0, 32.0));
-            let _: () = msg1(self.desktop_mode_btn, c"setFrame:", CGRect::new(right - 468.0, 17.0, 98.0, 32.0));
-            let _: () = msg1(self.animals_btn, c"setFrame:", CGRect::new(right - 582.0, 17.0, 108.0, 32.0));
-            let _: () = msg1(self.scroll_unlock_btn, c"setFrame:", CGRect::new(right - 676.0, 17.0, 88.0, 32.0));
+            let _: () = msg1(self.animals_btn, c"setFrame:", CGRect::new(right - 38.0, 14.0, 38.0, 38.0));
+            let _: () = msg1(self.sound_btn, c"setFrame:", CGRect::new(right - 82.0, 17.0, 36.0, 32.0));
+            let _: () = msg1(self.update_btn, c"setFrame:", CGRect::new(right - 154.0, 17.0, 64.0, 32.0));
+            let _: () = msg1(self.coffee_btn, c"setFrame:", CGRect::new(right - 304.0, 17.0, 142.0, 32.0));
+            let _: () = msg1(self.desktop_mode_btn, c"setFrame:", CGRect::new(right - 408.0, 17.0, 96.0, 32.0));
+            let _: () = msg1(self.scroll_unlock_btn, c"setFrame:", CGRect::new(right - 504.0, 17.0, 88.0, 32.0));
 
-            // Right Drawer Layout
-            let lw = self.left_stage_w();
+            // Floating top-right popover (no permanent stage squeeze)
+            let lw = w;
             if self.drawer_open {
-                let dw = (w - lw - 16.0).max(340.0);
-                let dh = (h - 80.0).max(400.0);
-                let _: () = msg1(self.drawer_view, c"setFrame:", CGRect::new(lw + 4.0, 72.0, dw, dh));
+                let dw = 368.0f64.min((w - 32.0).max(320.0));
+                let custom_h = 112.0
+                    + if self.coat_custom_open { 48.0 } else { 0.0 }
+                    + if self.eye_custom_open { 48.0 } else { 0.0 };
+                let dh = (h - 90.0).min(540.0 + if self.coat_custom_open || self.eye_custom_open { 40.0 } else { 0.0 }).max(390.0);
+                let dx = (w - dw - 16.0).max(16.0);
+                let _: () = msg1(self.drawer_view, c"setFrame:", CGRect::new(dx, 68.0, dw, dh));
                 let _: () = msg1(self.drawer_title_lbl, c"setFrame:", CGRect::new(14.0, 14.0, dw - 54.0, 22.0));
                 let _: () = msg1(self.drawer_close_btn, c"setFrame:", CGRect::new(dw - 38.0, 11.0, 26.0, 26.0));
 
@@ -3099,9 +3087,6 @@ impl StudioWindow {
                     cx += cat_w + 4.0;
                 }
 
-                let custom_h = 152.0
-                    + if self.coat_custom_open { 48.0 } else { 0.0 }
-                    + if self.eye_custom_open { 48.0 } else { 0.0 };
                 let grid_h = (dh - 84.0 - custom_h).max(120.0);
                 let _: () = msg1(self.drawer_scroll, c"setFrame:", CGRect::new(10.0, 78.0, dw - 20.0, grid_h));
                 self.refresh_drawer_grid(w, h);
@@ -3110,11 +3095,8 @@ impl StudioWindow {
                 let pw = dw - 20.0;
                 let _: () = msg1(self.drawer_custom_panel, c"setFrame:", CGRect::new(10.0, cy0, pw, custom_h));
                 let _: () = msg1(self.drawer_div_layer, c"setFrame:", CGRect::new(0.0, 0.0, pw, 1.0));
-                let _: () = msg1(self.shade_lbl, c"setFrame:", CGRect::new(4.0, 8.0, 120.0, 16.0));
-                let _: () = msg1(self.shade_sub_lbl, c"setFrame:", CGRect::new(4.0, 24.0, pw - 74.0, 14.0));
-                let _: () = msg1(self.shade_toggle_btn, c"setFrame:", CGRect::new(pw - 60.0, 10.0, 56.0, 26.0));
 
-                let mut yy = 46.0;
+                let mut yy = 10.0;
                 let _: () = msg1(self.coat_sec_lbl, c"setFrame:", CGRect::new(4.0, yy, pw - 8.0, 16.0));
                 yy += 20.0;
                 let mut sx = 4.0;
@@ -3146,10 +3128,10 @@ impl StudioWindow {
                 }
             }
 
-            // Play Tab
+            // Play Tab (full width, permanent 11-move horizontal bottom dock)
             let ch = (h - 66.0).max(200.0);
             let _: () = msg1(self.play_container, c"setFrame:", CGRect::new(0.0, 66.0, lw, ch));
-            let dock_reserve = if self.all_moves_open { 114.0 } else { 154.0 };
+            let dock_reserve = 110.0;
             let arena_h = (ch - dock_reserve).max(120.0);
             let _: () = msg1(self.play_arena_view, c"setFrame:", CGRect::new(0.0, 0.0, lw, arena_h));
             let _: () = msg1(self.play_metal_view, c"setFrame:", CGRect::new(0.0, 0.0, lw, ch));
@@ -3169,40 +3151,20 @@ impl StudioWindow {
             );
             let _: () = msg1(self.restore_meow_btn, c"setFrame:", CGRect::new((lw - 148.0).max(80.0), 20.0, 128.0, 28.0));
 
-            if self.all_moves_open {
-                let _: () = msg1(self.dock_bg, c"setHidden:", NO);
-                for &fb in &self.featured_btns {
-                    let _: () = msg1(fb, c"setHidden:", YES);
-                }
-                let dock_w = (lw - 108.0).max(380.0);
-                let _: () = msg1(self.dock_bg, c"setFrame:", CGRect::new(10.0, ch - 108.0, dock_w, 98.0));
-                let cell_w = (dock_w / 11.0).max(34.0);
-                for (i, &b) in self.dock_btns.iter().enumerate() {
-                    let bx = i as f64 * cell_w;
-                    let _: () = msg1(b, c"setFrame:", CGRect::new(bx, 4.0, cell_w - 2.0, 90.0));
-                    let _: () = msg1(self.dock_halos[i], c"setFrame:", CGRect::new(bx + (cell_w - 48.0) * 0.5, 32.0, 46.0, 16.0));
-                }
-                paint_pill(self.moves_toggle_btn, "Less", 11.0, true, false, 14.0);
-                let _: () = msg1(self.moves_toggle_btn, c"setFrame:", CGRect::new(lw - 92.0, ch - 44.0, 78.0, 28.0));
-            } else {
-                let _: () = msg1(self.dock_bg, c"setHidden:", YES);
-                let grid_w = (lw - 120.0).min(460.0).max(280.0);
-                let gx = (lw - grid_w) * 0.5;
-                let gy = ch - 146.0;
-                let cw = (grid_w - 16.0) * 0.5;
-                for (fi, &fb) in self.featured_btns.iter().enumerate() {
-                    let _: () = msg1(fb, c"setHidden:", NO);
-                    let col = (fi % 2) as f64;
-                    let row = (fi / 2) as f64;
-                    let _: () = msg1(fb, c"setFrame:", CGRect::new(gx + col * (cw + 16.0), gy + row * 68.0, cw, 60.0));
-                }
-                paint_pill(self.moves_toggle_btn, "All moves", 11.0, true, false, 14.0);
-                let _: () = msg1(self.moves_toggle_btn, c"setFrame:", CGRect::new((lw - 102.0).max(gx + grid_w + 8.0), ch - 44.0, 88.0, 28.0));
+            let _: () = msg1(self.dock_bg, c"setHidden:", NO);
+            let dock_w = (lw - 32.0).min(1160.0).max(480.0);
+            let dock_x = (lw - dock_w) * 0.5;
+            let _: () = msg1(self.dock_bg, c"setFrame:", CGRect::new(dock_x, ch - 104.0, dock_w, 96.0));
+            let cell_w = (dock_w / 11.0).max(34.0);
+            for (i, &b) in self.dock_btns.iter().enumerate() {
+                let bx = i as f64 * cell_w;
+                let _: () = msg1(b, c"setFrame:", CGRect::new(bx, 2.0, cell_w - 2.0, 90.0));
+                let _: () = msg1(self.dock_halos[i], c"setFrame:", CGRect::new(bx + (cell_w - 48.0) * 0.5, 32.0, 46.0, 16.0));
             }
 
-            // Sprite Sheet Tab (resizes cleanly alongside right drawer)
+            // Sprite Sheet Tab (always full width)
             let _: () = msg1(self.sheet_container, c"setFrame:", CGRect::new(0.0, 66.0, lw, ch));
-            let insp_w = if self.drawer_open { 290.0 } else { 344.0 };
+            let insp_w = 344.0;
             let stage_w = (lw - insp_w - 44.0).max(240.0);
             let top_h = (ch - 134.0).max(260.0);
             let _: () = msg1(self.turntable_stage, c"setFrame:", CGRect::new(16.0, 10.0, stage_w, top_h));
@@ -3511,11 +3473,6 @@ impl StudioWindow {
                                 }
                                 self.dock_live_img = next_img;
                                 let _: () = msg1(self.dock_btns[idx], c"setImage:", next_img);
-                                for (fi, &(_, fd_idx)) in FEATURED_DOCK.iter().enumerate() {
-                                    if fd_idx == idx {
-                                        let _: () = msg1(self.featured_btns[fi], c"setImage:", next_img);
-                                    }
-                                }
                             }
                         }
                     }
