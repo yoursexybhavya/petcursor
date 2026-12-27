@@ -1021,8 +1021,12 @@ impl PetAppearance {
                 }
                 SpeciesId::Sphynx => {
                     accent = srgb_rgba(0x8E8B95, 1.0);
-                    mark = srgb_rgba(0x888591, 1.0);
+                    mark = srgb_rgba(0x7C7986, 1.0);
                     ear = srgb_rgba(0xE8A89E, 1.0);
+                }
+                SpeciesId::Spitz if idx == 0 => {
+                    ear = srgb_rgba(0xEFD4D0, 1.0);
+                    accent = srgb_rgba(0xFAF7F2, 1.0);
                 }
                 SpeciesId::Bengal => {
                     accent = srgb_rgba(0xF3E6CF, 1.0);

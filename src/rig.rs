@@ -1511,7 +1511,7 @@ pub fn pack_appearance_frame_opts(
                 } else if is_maine {
                     1.10
                 } else if kind == AnimalKind::Wolf {
-                    0.90
+                    0.82
                 } else if kind == AnimalKind::Fox {
                     0.96
                 } else {

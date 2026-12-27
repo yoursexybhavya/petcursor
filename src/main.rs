@@ -912,4 +912,38 @@ mod tests {
             assert!(leg_count >= 40, "{sp:?} should have 8 smooth 5-segment curved legs (got {leg_count})");
         }
     }
+
+    #[test]
+    fn frog_hop_extends_hind_legs_and_all_clips_animate() {
+        // 1. Frog Walk must crouch, launch with backward hind-leg kick (negative z extension) and nose-up pitch, and land softly
+        let crouch = eval_clip(AnimalKind::Frog, ClipId::Walk, 0.12, 0.0);
+        let launch = eval_clip(AnimalKind::Frog, ClipId::Walk, 0.32, 0.0);
+        let land = eval_clip(AnimalKind::Frog, ClipId::Walk, 0.80, 0.0);
+        assert!(launch.root.y > crouch.root.y + 8.0, "frog must leap cleanly off crouch");
+        assert!(launch.root.pitch < -0.15, "frog must pitch nose upward at takeoff (got {})", launch.root.pitch);
+        assert!(launch.leg_bl.z < crouch.leg_bl.z - 5.0, "frog hind legs must extend backwards during push-off");
+        assert!(land.root.y < launch.root.y, "frog must descend smoothly into landing");
+
+        // 2. Non-cat custom species must animate distinctly for Sit, Loading, LieDown, Wake, Stretch (no fallen-through Rest duplicates)
+        for kind in [AnimalKind::Frog, AnimalKind::Spider, AnimalKind::Axolotl, AnimalKind::Crab, AnimalKind::HermitCrab, AnimalKind::Penguin, AnimalKind::Duck] {
+            let idle = eval_clip(kind, ClipId::Idle, 0.2, 0.0);
+            let loading = eval_clip(kind, ClipId::Loading, 0.25, 0.0);
+            let stretch = eval_clip(kind, ClipId::Stretch, 0.4, 0.0);
+            let lie = eval_clip(kind, ClipId::LieDown, 0.75, 0.0);
+            let sit = eval_clip(kind, ClipId::Sit, 0.35, 0.0);
+            assert!(loading.spinner_alpha > 0.9, "{kind:?} Loading must enable spinner");
+            assert!(
+                (stretch.channels().iter().zip(idle.channels().iter()).map(|(a, b)| (a - b).abs()).sum::<f32>()) > 0.5,
+                "{kind:?} Stretch must differ from Idle"
+            );
+            assert!(
+                (lie.channels().iter().zip(idle.channels().iter()).map(|(a, b)| (a - b).abs()).sum::<f32>()) > 0.5,
+                "{kind:?} LieDown must differ from Idle"
+            );
+            assert!(
+                (sit.channels().iter().zip(loading.channels().iter()).map(|(a, b)| (a - b).abs()).sum::<f32>()) > 0.2,
+                "{kind:?} Sit must differ from Loading"
+            );
+        }
+    }
 }
