@@ -1,8 +1,8 @@
 {
-  "version": "2.1.1",
-  "mac_url": "https://petcursor.vercel.app/downloads/Pet-cursor-mac.dmg",
-  "windows_url": "https://petcursor.vercel.app/downloads/Pet-cursor-windows-x64.zip",
-  "linux_url": "https://petcursor.vercel.app/downloads/Pet-cursor-linux-x64.tar.gz",
+  "version": "2.1.2",
+  "mac_url": "https://github.com/yoursexybhavya/petcursor/releases/latest/download/Pet-cursor-mac.dmg",
+  "windows_url": "https://github.com/yoursexybhavya/petcursor/releases/latest/download/Pet-cursor-windows-x64.zip",
+  "linux_url": "https://github.com/yoursexybhavya/petcursor/releases/latest/download/Pet-cursor-linux-x64.tar.gz",
   "release_url": "https://github.com/yoursexybhavya/petcursor/releases/latest",
-  "notes": "Pet cursor 2.1.1: Borderless Web-Playground native UI (clean tabs, full-width amber volume capsule, elliptical amber dock pads, open Sprite sheet stage & hairline divider), aligned volume slider & mute controls across macOS/Windows/Linux."
+  "notes": "Pet cursor 2.1.2: C0/C1 smooth Frog leap & Spider/Crab scuttle physics (no phase-boundary snaps), frame-for-frame macOS/Windows/Linux Studio UI parity & parity gate, plus resilient GitHub Raw + Releases CDN auto-updater fallback."
 }

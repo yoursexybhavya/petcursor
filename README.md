@@ -6,7 +6,7 @@
 
 [![Website](https://img.shields.io/badge/Website-petcursor.vercel.app-e9b53a?style=for-the-badge&logo=vercel&logoColor=000)](https://petcursor.vercel.app/)
 [![Playground](https://img.shields.io/badge/Try_Online-Web_Playground-050505?style=for-the-badge)](https://petcursor.vercel.app/playground.html)
-[![Download v2.1.1](https://img.shields.io/badge/Download-v2.1.1-2ea44f?style=for-the-badge)](https://github.com/yoursexybhavya/petcursor/releases/latest)
+[![Download v2.1.2](https://img.shields.io/badge/Download-v2.1.2-2ea44f?style=for-the-badge)](https://github.com/yoursexybhavya/petcursor/releases/latest)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=050505)](https://buymeacoffee.com/yoursexybhavya)
 
 [**Download from Website**](https://petcursor.vercel.app/) · [**Try in Browser**](https://petcursor.vercel.app/playground.html) · [**Buy Me a Coffee**](https://buymeacoffee.com/yoursexybhavya) · [**Watch HD Demo Video & Releases**](https://github.com/yoursexybhavya/petcursor/releases/latest)
@@ -112,7 +112,7 @@ Use the built-in Studio window (or the menu bar / system tray icon) to switch pe
 Pick your favorite companion anytime from **5 categories** inside the top-right circular picker — **Cats** (`11`), **Dogs** (`7`), **Spiders** (`3`), **Small pets** (`3`), and **Wild** (`13`) — and customize coat and eye ring colors live.
 
 <div align="center">
-<img src="docs/media/pets-roster.png" alt="All 37 Pet cursor 2.1.1 animals across Cats, Dogs, Spiders, Small pets, and Wild" width="820">
+<img src="docs/media/pets-roster.png" alt="All 37 Pet cursor 2.1.2 animals across Cats, Dogs, Spiders, Small pets, and Wild" width="820">
 <br><br>
 <img src="docs/media/actions-roster.png" alt="Custom colors, speech bubbles, volumetric shading, and bones view" width="820">
 </div>

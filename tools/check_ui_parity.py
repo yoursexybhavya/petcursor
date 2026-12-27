@@ -97,9 +97,9 @@ need("vol capsule top inset (Win/Linux)", WIN, r"\(\(self\.arena_h\(\) - 216\.0\
 
 # ---------------------------------------------------------------- #moves ----
 same("dock cell height", r"CGRect::new\(bx, 2\.0, cell_w - 2\.0, 90\.0\)", r"y: dock_y, w: cell_w - 2\.0, h: 90\.0")
-same("dock ground pad", r"bx \+ \(cell_w - 68\.0\) \* 0\.5, 38\.5, 68\.0, 27\.0",
-     r"r\.y \+ 50\.0, 34\.0, 13\.5")
-need("dock pad corner radius (macOS)", MAC, r"style_view\(self\.dock_halos\[i\], halo_bg, 13\.5, 0\.0")
+same("dock ground pad", r"bx \+ \(cell_w - 68\.0\) \* 0\.5, 34\.5, 68\.0, 25\.0",
+     r"r\.y \+ 47\.0, 34\.0, 12\.5")
+need("dock pad corner radius (macOS)", MAC, r"style_view\(self\.dock_halos\[i\], halo_bg, 12\.5, 0\.0")
 need("active dock pad amber alpha (macOS)", MAC, r"\[0\.914, 0\.710, 0\.227, 0\.96\]")
 need("active dock pad amber alpha (Win/Linux)", WIN, r"\[0\.914, 0\.710, 0\.227, 0\.96\]")
 

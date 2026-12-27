@@ -2938,7 +2938,7 @@ impl StudioWindow {
                 } else {
                     [0.85, 0.85, 0.83, 0.0]
                 };
-                style_view(self.dock_halos[i], halo_bg, 13.5, 0.0, [0.0; 4]);
+                style_view(self.dock_halos[i], halo_bg, 12.5, 0.0, [0.0; 4]);
                 let astr = make_attributed(lbl, 11.5, active, if active || hover { [0.02, 0.02, 0.02] } else { [0.298, 0.298, 0.290] }, 1);
                 let _: () = msg1(self.dock_btns[i], c"setAttributedTitle:", astr);
                 let _: () = msg0(astr, c"release");
@@ -3170,7 +3170,7 @@ impl StudioWindow {
             for (i, &b) in self.dock_btns.iter().enumerate() {
                 let bx = i as f64 * cell_w;
                 let _: () = msg1(b, c"setFrame:", CGRect::new(bx, 2.0, cell_w - 2.0, 90.0));
-                let _: () = msg1(self.dock_halos[i], c"setFrame:", CGRect::new(bx + (cell_w - 68.0) * 0.5, 38.5, 68.0, 27.0));
+                let _: () = msg1(self.dock_halos[i], c"setFrame:", CGRect::new(bx + (cell_w - 68.0) * 0.5, 34.5, 68.0, 25.0));
             }
 
             // Sprite Sheet Tab (always full width)

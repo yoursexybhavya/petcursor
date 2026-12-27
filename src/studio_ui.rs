@@ -1562,7 +1562,7 @@ impl StudioUi {
                     let hover = self.dock_hover_idx == Some(i);
                     if active || hover {
                         let hc = if active { [0.914, 0.710, 0.227, 0.96] } else { [0.863, 0.863, 0.851, 0.92] };
-                        draw_ellipse_bgra(buf, stride_px, r.x + r.w * 0.5, r.y + 50.0, 34.0, 13.5, hc, 0.0, [0.0; 4]);
+                        draw_ellipse_bgra(buf, stride_px, r.x + r.w * 0.5, r.y + 47.0, 34.0, 12.5, hc, 0.0, [0.0; 4]);
                     }
                     blit_bgra(buf, stride_px, (r.x + (r.w - 68.0) * 0.5) as isize, r.y as isize, &self.dock_thumbs[i], 68, 56);
                     draw_text_bgra(buf, stride_px, DOCK_SPECS[i].0, r.x, r.y + 68.0, 1.12, if active || hover { ink } else { muted }, 1, r.w);

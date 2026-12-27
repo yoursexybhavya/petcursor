@@ -10,8 +10,20 @@ use std::sync::{Mutex, OnceLock};
 
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const UPDATE_MANIFEST_URL: &str = "https://petcursor.vercel.app/version.json";
+pub const GITHUB_MANIFEST_URL: &str =
+    "https://raw.githubusercontent.com/yoursexybhavya/petcursor/main/web/version.json";
 pub const WEBSITE_URL: &str = "https://petcursor.vercel.app/";
 pub const BUY_ME_A_COFFEE_URL: &str = "https://buymeacoffee.com/yoursexybhavya";
+
+fn github_asset_fallback_url() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "https://github.com/yoursexybhavya/petcursor/releases/latest/download/Pet-cursor-mac.dmg"
+    } else if cfg!(target_os = "windows") {
+        "https://github.com/yoursexybhavya/petcursor/releases/latest/download/Pet-cursor-windows-x64.zip"
+    } else {
+        "https://github.com/yoursexybhavya/petcursor/releases/latest/download/Pet-cursor-linux-x64.tar.gz"
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateState {
@@ -320,17 +332,7 @@ fn perform_self_update(version: &str, url: &str) -> Result<(), String> {
         }
 
         let dmg = tmp_dir.join("update.dmg");
-        let curl = Command::new("/usr/bin/curl")
-            .args(["-fsSL", "--max-time", "120", "-o"])
-            .arg(&dmg)
-            .arg(url)
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !curl.status.success() {
-            let _ = fs::remove_dir_all(&tmp_dir);
-            return Err(format!("Download failed ({})", curl.status));
-        }
-        if let Err(e) = verify_min_download(&dmg, b"") {
+        if let Err(e) = download_package_with_fallback(url, &dmg, b"") {
             let _ = fs::remove_dir_all(&tmp_dir);
             return Err(e);
         }
@@ -438,14 +440,7 @@ rm -rf "$PET_UPD_TMP" 2>/dev/null || true
         let stage = tmp_dir.join("stage");
         fs::create_dir_all(&stage).map_err(|e| e.to_string())?;
 
-        {
-            let mut file = fs::File::create(&zip).map_err(|e| e.to_string())?;
-            if let Err(e) = wininet_stream(url, 64 * 1024 * 1024, |chunk| file.write_all(chunk)) {
-                let _ = fs::remove_dir_all(&tmp_dir);
-                return Err(e);
-            }
-        }
-        if let Err(e) = verify_min_download(&zip, b"PK") {
+        if let Err(e) = download_package_with_fallback(url, &zip, b"PK") {
             let _ = fs::remove_dir_all(&tmp_dir);
             return Err(e);
         }
@@ -524,26 +519,7 @@ Remove-Item -LiteralPath $env:PET_UPD_TMP -Recurse -Force -ErrorAction SilentlyC
         let stage = tmp_dir.join("stage");
         fs::create_dir_all(&stage).map_err(|e| e.to_string())?;
 
-        let dl_ok = Command::new("curl")
-            .args(["-fsSL", "--max-time", "120", "-o"])
-            .arg(&tgz)
-            .arg(url)
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-            || Command::new("wget")
-                .args(["-qO"])
-                .arg(&tgz)
-                .args(["-T", "120"])
-                .arg(url)
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
-        if !dl_ok {
-            let _ = fs::remove_dir_all(&tmp_dir);
-            return Err("Download failed".to_string());
-        }
-        if let Err(e) = verify_min_download(&tgz, &[0x1f, 0x8b]) {
+        if let Err(e) = download_package_with_fallback(url, &tgz, &[0x1f, 0x8b]) {
             let _ = fs::remove_dir_all(&tmp_dir);
             return Err(e);
         }
@@ -704,11 +680,74 @@ fn wininet_stream(
     }
 }
 
-fn fetch_manifest() -> Result<String, String> {
+fn download_single_file(url: &str, dest: &Path) -> Result<(), String> {
+    if !url.starts_with("https://") {
+        return Err("Update URL must use HTTPS".to_string());
+    }
     #[cfg(target_os = "macos")]
     {
         let out = Command::new("/usr/bin/curl")
-            .args(["-fsSL", "--max-time", "6", UPDATE_MANIFEST_URL])
+            .args(["-fsSL", "--max-time", "120", "-o"])
+            .arg(dest)
+            .arg(url)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(format!("Download failed ({})", out.status));
+        }
+        return Ok(());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut file = fs::File::create(dest).map_err(|e| e.to_string())?;
+        return wininet_stream(url, 64 * 1024 * 1024, |chunk| file.write_all(chunk));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let ok = Command::new("curl")
+            .args(["-fsSL", "--max-time", "120", "-o"])
+            .arg(dest)
+            .arg(url)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+            || Command::new("wget")
+                .args(["-qO"])
+                .arg(dest)
+                .args(["-T", "120"])
+                .arg(url)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+        return if ok { Ok(()) } else { Err("Download failed".to_string()) };
+    }
+    #[allow(unreachable_code)]
+    Err("Unsupported platform".to_string())
+}
+
+fn download_package_with_fallback(primary_url: &str, dest: &Path, magic: &[u8]) -> Result<(), String> {
+    let fallback = github_asset_fallback_url();
+    let urls: &[&str] = if primary_url == fallback {
+        &[primary_url]
+    } else {
+        &[primary_url, fallback]
+    };
+    let mut last_err = "Download failed".to_string();
+    for &candidate in urls {
+        let _ = fs::remove_file(dest);
+        match download_single_file(candidate, dest).and_then(|()| verify_min_download(dest, magic)) {
+            Ok(()) => return Ok(()),
+            Err(e) => last_err = e,
+        }
+    }
+    Err(last_err)
+}
+
+fn fetch_text_url(manifest_url: &str) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let out = Command::new("/usr/bin/curl")
+            .args(["-fsSL", "--max-time", "6", manifest_url])
             .output()
             .map_err(|e| e.to_string())?;
         if !out.status.success() {
@@ -719,7 +758,7 @@ fn fetch_manifest() -> Result<String, String> {
     #[cfg(target_os = "linux")]
     {
         if let Ok(out) = Command::new("curl")
-            .args(["-fsSL", "--max-time", "6", UPDATE_MANIFEST_URL])
+            .args(["-fsSL", "--max-time", "6", manifest_url])
             .output()
         {
             if out.status.success() {
@@ -727,7 +766,7 @@ fn fetch_manifest() -> Result<String, String> {
             }
         }
         let out = Command::new("wget")
-            .args(["-qO-", "-T", "6", UPDATE_MANIFEST_URL])
+            .args(["-qO-", "-T", "6", manifest_url])
             .output()
             .map_err(|e| e.to_string())?;
         if !out.status.success() {
@@ -738,7 +777,7 @@ fn fetch_manifest() -> Result<String, String> {
     #[cfg(target_os = "windows")]
     {
         let mut bytes = Vec::new();
-        wininet_stream(UPDATE_MANIFEST_URL, 32 * 1024, |c| {
+        wininet_stream(manifest_url, 32 * 1024, |c| {
             bytes.extend_from_slice(c);
             Ok(())
         })?;
@@ -746,4 +785,16 @@ fn fetch_manifest() -> Result<String, String> {
     }
     #[allow(unreachable_code)]
     Err("Unsupported platform".to_string())
+}
+
+fn fetch_manifest() -> Result<String, String> {
+    let mut last_err = "Could not reach update manifest".to_string();
+    for url in [UPDATE_MANIFEST_URL, GITHUB_MANIFEST_URL] {
+        match fetch_text_url(url) {
+            Ok(body) if extract_json_str(&body, "version").is_some() => return Ok(body),
+            Ok(_) => last_err = "Invalid update manifest".to_string(),
+            Err(e) => last_err = e,
+        }
+    }
+    Err(last_err)
 }

@@ -37,9 +37,9 @@ cat > "$APP/Contents/Info.plist" << 'PLIST'
     <key>CFBundleIdentifier</key>
     <string>dev.petcursor.mac</string>
     <key>CFBundleVersion</key>
-    <string>12</string>
+    <string>13</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.1.1</string>
+    <string>2.1.2</string>
     <key>CFBundleExecutable</key>
     <string>cat-cursor-mac</string>
     <key>CFBundleIconFile</key>
