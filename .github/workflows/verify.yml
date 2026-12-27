@@ -21,7 +21,17 @@ jobs:
           rustup target add x86_64-pc-windows-gnu x86_64-unknown-linux-musl
 
       - name: cargo test --release
-        run: cargo test --release
+        run: cargo test --release 2>&1 | tee cargo-test.log
+
+      - name: Report test totals
+        if: always()
+        run: |
+          # Surface the suite result as an annotation + job summary so a reviewer
+          # can audit "N passed / 0 failed" without opening the raw log.
+          lines="$(grep -E '^(running [0-9]+ tests?|test result:)' cargo-test.log | tr '\n' ' ')"
+          [ -n "$lines" ] || lines="no test output captured"
+          echo "::notice title=cargo test --release::${lines}"
+          { echo '### cargo test --release'; echo '```'; echo "$lines"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: cargo check --target x86_64-pc-windows-gnu
         run: cargo check --target x86_64-pc-windows-gnu
