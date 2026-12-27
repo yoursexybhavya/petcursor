@@ -73,22 +73,12 @@ for path in (MAC, WIN):
             failures.append(f"stray tone {stray} still in {path.relative_to(ROOT)}")
 
 # ------------------------------------------------------- header geometry ----
-# 32px fully rounded pills, 8px apart, 40px avatar circle, 36px sound circle.
-same("Play tab pill", r"CGRect::new\(158\.0, 17\.0, 60\.0, 32\.0\)", r"x: 158\.0, y: 17\.0, w: 60\.0, h: 32\.0")
-same("Sprite sheet tab pill", r"CGRect::new\(224\.0, 17\.0, 98\.0, 32\.0\)", r"x: 224\.0, y: 17\.0, w: 98\.0, h: 32\.0")
+# Matches playground.html header: Buy me a coffee | Play | Sprite sheet | Speaker | Avatar
 same("avatar circle", r"right - 40\.0, 13\.0, 40\.0, 40\.0", r"x: right - 40\.0, y: 13\.0, w: 40\.0, h: 40\.0")
 same("sound circle", r"right - 84\.0, 15\.0, 36\.0, 36\.0", r"x: right - 84\.0, y: 15\.0, w: 36\.0, h: 36\.0")
-same("update pill", r"right - 156\.0, 17\.0, 64\.0, 32\.0", r"x: right - 156\.0, y: 17\.0, w: 64\.0, h: 32\.0")
-same("coffee pill", r"right - 312\.0, 17\.0, 148\.0, 32\.0", r"x: right - 312\.0, y: 17\.0, w: 148\.0, h: 32\.0")
-same("desktop pill", r"right - 416\.0, 17\.0, 96\.0, 32\.0", r"x: right - 416\.0, y: 17\.0, w: 96\.0, h: 32\.0")
-need("scroll unlock pill (macOS only)", MAC, r"right - 512\.0, 17\.0, 88\.0, 32\.0")
-
-# The pill labels have to fit inside the 64px update pill.
-for path in (MAC, WIN):
-    src = read(path)
-    for label in ("Check", "Getting", "Restart"):
-        if f'"{label}"' not in src:
-            failures.append(f"update pill label {label!r} missing from {path.relative_to(ROOT)}")
+same("Sprite sheet tab pill", r"right - 190\.0, 17\.0, 98\.0, 32\.0", r"x: right - 190\.0, y: 17\.0, w: 98\.0, h: 32\.0")
+same("Play tab pill", r"right - 258\.0, 17\.0, 60\.0, 32\.0", r"x: right - 258\.0, y: 17\.0, w: 60\.0, h: 32\.0")
+same("coffee pill", r"right - 408\.0, 17\.0, 142\.0, 32\.0", r"x: right - 408\.0, y: 17\.0, w: 142\.0, h: 32\.0")
 
 # ------------------------------------------------------------- #vol pill ----
 same("vol capsule x", r"CGRect::new\(20\.0, vy, 40\.0, 216\.0\)", r"RectF \{ x: 20\.0, y: vy, w: 40\.0, h: 216\.0 \}")

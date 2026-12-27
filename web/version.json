@@ -1,8 +1,8 @@
 {
-  "version": "2.1.2",
+  "version": "2.1.3",
   "mac_url": "https://github.com/yoursexybhavya/petcursor/releases/latest/download/Pet-cursor-mac.dmg",
   "windows_url": "https://github.com/yoursexybhavya/petcursor/releases/latest/download/Pet-cursor-windows-x64.zip",
   "linux_url": "https://github.com/yoursexybhavya/petcursor/releases/latest/download/Pet-cursor-linux-x64.tar.gz",
   "release_url": "https://github.com/yoursexybhavya/petcursor/releases/latest",
-  "notes": "Pet cursor 2.1.2: C0/C1 smooth Frog leap & Spider/Crab scuttle physics (no phase-boundary snaps), frame-for-frame macOS/Windows/Linux Studio UI parity & parity gate, plus resilient GitHub Raw + Releases CDN auto-updater fallback."
+  "notes": "Pet cursor 2.1.3: Restores sleek jet-black Black cat and crisp Shading-OFF contour look matching Playground, clean Playground header (zero extra pills) across macOS/Windows/Linux, and fixes Playground website pointer dot & all 7 interactive pets."
 }

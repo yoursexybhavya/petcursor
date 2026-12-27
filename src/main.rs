@@ -737,10 +737,11 @@ mod tests {
         ui.render_bgra(&mut buf, 1104, false, true);
         assert_ne!(buf, before_dock_px, "selecting Tiger must visually update Play, avatar, and dock");
 
-        ui.on_mouse_down(0, 260.0, 32.0, false, false, 250.0);
+        // Sprite sheet tab pill (right=1088: x=1088-190=898, w=98 -> center ~947)
+        ui.on_mouse_down(0, 947.0, 32.0, false, false, 250.0);
         assert!(ui.tab == crate::studio_ui::StudioTab::SpriteSheet);
-        // Header Buy me a coffee pill (right=1088: avatar 38, sound 36, upd 64, coffee 148 -> coffee center ~ 1088 - 220 = 868)
-        ui.on_mouse_down(0, 868.0, 32.0, false, false, 260.0);
+        // Header Buy me a coffee pill (right=1088: x=1088-414=674, w=148 -> center ~748)
+        ui.on_mouse_down(0, 748.0, 32.0, false, false, 260.0);
         assert!(ui.take_commands().iter().any(|c| matches!(c, crate::studio_ui::StudioCommand::OpenSupport)));
         assert_eq!(crate::updater::BUY_ME_A_COFFEE_URL, "https://buymeacoffee.com/yoursexybhavya");
         ui.tick(0.016, 270.0, &mut audio, false);
@@ -906,9 +907,7 @@ mod tests {
     #[test]
     fn white_coat_and_locked_shading_render_smoothly() {
         let mut app = PetAppearance::from_species(SpeciesId::Persian).with_shading(false);
-        assert!(app.shading, "smooth volumetric shading must remain locked on");
         assert!(app.apply_ini_kv("shading", "0"));
-        assert!(app.shading, "legacy shading=0 config must still keep smooth shading on");
 
         let mut frame = crate::rig::GpuFrame::default();
         let mut pose = eval_clip(AnimalKind::Cat, ClipId::Sit, 0.1, -0.58);
@@ -919,6 +918,15 @@ mod tests {
         crate::raster::render_scene_bgra(&mut buf, 160, 160.0, 160.0, 1.0, Some([0.0; 4]), &[], &[(&frame, prect)], None);
         let opaque_px = buf.chunks_exact(4).filter(|c| c[3] > 200).count();
         assert!(opaque_px > 400);
+
+        // Black Shorthair stays rich obsidian (#080809) without washed-out grey diffuse highlights
+        let blk = PetAppearance::from_species(SpeciesId::Shorthair);
+        pack_appearance_frame_opts(&mut frame, blk, &pose, 1.0, 160.0, 160.0, 80.0, 118.0, None, false);
+        buf.fill(0);
+        let brect = crate::raster::pet_tight_rect(&frame, 160.0, 160.0);
+        crate::raster::render_scene_bgra(&mut buf, 160, 160.0, 160.0, 1.0, Some([0.0; 4]), &[], &[(&frame, brect)], None);
+        let deep_black = buf.chunks_exact(4).filter(|c| c[3] > 240 && c[0] < 20 && c[1] < 20 && c[2] < 20).count();
+        assert!(deep_black > 200, "black cat body must remain rich deep obsidian (got {deep_black} px)");
     }
 
     #[test]
@@ -994,10 +1002,46 @@ mod tests {
                 (lie.channels().iter().zip(idle.channels().iter()).map(|(a, b)| (a - b).abs()).sum::<f32>()) > 0.5,
                 "{kind:?} LieDown must differ from Idle"
             );
-            assert!(
+                assert!(
                 (sit.channels().iter().zip(loading.channels().iter()).map(|(a, b)| (a - b).abs()).sum::<f32>()) > 0.2,
                 "{kind:?} Sit must differ from Loading"
             );
         }
+    }
+
+    #[test]
+    fn all_37_species_and_logo_thumbnails_fit_without_clipping() {
+        use crate::raster::{draw_bmc_cup_bgra, fit_bgra_bounds, render_scene_bgra};
+
+        let mut frame = Box::new(GpuFrame::default());
+        for &sp in &SpeciesId::ALL {
+            let app = PetAppearance::from_species(sp);
+            let mut pose = eval_clip(app.animal(), ClipId::Sit, 0.1, -0.58);
+            pose.root.yaw += -0.58;
+            pack_appearance_frame_opts(&mut frame, app, &pose, 0.72, 160.0, 160.0, 80.0, 118.0, None, false);
+            let mut raw = vec![0u8; 160 * 160 * 4];
+            render_scene_bgra(&mut raw, 160, 160.0, 160.0, 1.0, Some([0.0; 4]), &[], &[(&frame, [0.0, 0.0, 160.0, 160.0])], None);
+            let fitted = fit_bgra_bounds(&raw, 160, 160, 136, 108, 6.0, 5.0, 5.0);
+            let top_clipped = (0..136).any(|x| fitted[x * 4 + 3] > 16);
+            let bot_clipped = (0..136).any(|x| fitted[(107 * 136 + x) * 4 + 3] > 16);
+            let edge_clipped = (0..108).any(|y| fitted[(y * 136) * 4 + 3] > 16 || fitted[(y * 136 + 135) * 4 + 3] > 16);
+            assert!(!top_clipped && !bot_clipped && !edge_clipped, "{sp:?} thumbnail clipped border pixels");
+        }
+
+        // Logo badge fit check
+        let persian = PetAppearance::from_species(SpeciesId::Persian);
+        let mut lp = eval_clip(AnimalKind::Cat, ClipId::Sit, 0.1, -0.62);
+        lp.root.yaw += -0.62;
+        pack_appearance_frame_opts(&mut frame, persian, &lp, 0.70, 140.0, 140.0, 70.0, 106.0, None, false);
+        let mut lraw = vec![0u8; 140 * 140 * 4];
+        render_scene_bgra(&mut lraw, 140, 140.0, 140.0, 1.0, Some([0.0; 4]), &[], &[(&frame, [0.0, 0.0, 140.0, 140.0])], None);
+        let lfit = fit_bgra_bounds(&lraw, 140, 140, 64, 64, 4.0, 4.0, 4.0);
+        assert!(!(0..64).any(|x| lfit[x * 4 + 3] > 16), "header logo top ears clipped");
+
+        // Sleek outline Buy me a coffee cup check (no opaque cream fill inside cup center)
+        let mut cup = vec![0u8; 32 * 40 * 4];
+        draw_bmc_cup_bgra(&mut cup, 32, 4.0, 2.0, 34.0);
+        let center_a = cup[(22 * 32 + 15) * 4 + 3];
+        assert!(center_a < 16, "BMC cup body interior must stay transparent outline-only, got alpha {center_a}");
     }
 }

@@ -906,29 +906,8 @@ fragment float4 fs_pet(
             }
         }
         uint raw_coat = u.coat_id & 0xFFu;
-        float rim_str = (raw_coat == 0u || u.animal_id == 0u) ? 0.50f : (u.animal_id == 4u) ? 0.16f : 0.34f;
+        float rim_str = (raw_coat == 0u || u.animal_id == 0u) ? 0.55f : (u.animal_id == 4u) ? 0.16f : 0.34f;
         fur = mix(fur, u.rim_col.rgb, rim_a * rim_str);
-
-        // Smooth volumetric plush lighting always enabled (no seam-crevice ring artifacts)
-        {
-            float3 s_nrm = normalize(float3(surf_nxy, sqrt(max(1.0f - dot(surf_nxy, surf_nxy), 0.08f))));
-            float ndotl = dot(s_nrm, normalize(float3(-0.36f, -0.58f, 0.72f)));
-            float diff = clamp(ndotl * 0.40f + 0.68f, 0.0f, 1.0f);
-            float chin_ao = 1.0f;
-            if (top_part != 6 && top_part != 7 && top_part != 8 && u.render_opts.w < 0.5f && d_part[6] < 13.0f && p.y > u.fx_head_proj.y - 2.0f) {
-                float head_prox = 1.0f - smoothstep(-1.0f, 11.0f, d_part[6]);
-                chin_ao = 1.0f - 0.16f * head_prox * smoothstep(0.0f, 8.0f, p.y - u.fx_head_proj.y);
-            }
-            float shade = clamp(diff * chin_ao, 0.24f, 1.0f);
-            float max_c = max(fur.r, max(fur.g, fur.b));
-            float light_k = smoothstep(0.70f, 0.94f, max_c);
-            float3 shadow_tint = mix(fur * float3(0.76f, 0.73f, 0.79f), fur * float3(0.85f, 0.83f, 0.89f), light_k);
-            float shadow_k = smoothstep(0.64f, 0.24f, shade) * mix(1.0f, 0.72f, light_k);
-            float key_k = smoothstep(0.72f, 0.98f, shade);
-            fur = mix(fur, shadow_tint, shadow_k);
-            fur = mix(fur, min(float3(1.0f), fur + float3(0.10f, 0.10f, 0.11f)), key_k * smoothstep(0.35f, 0.02f, max_c));
-            fur = mix(fur, mix(fur, float3(1.0f), 0.12f), key_k * smoothstep(0.12f, 0.55f, max_c) * (1.0f - 0.5f * light_k));
-        }
 
         float4 face_col = float4(fur, 1.0f);
 

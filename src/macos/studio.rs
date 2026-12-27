@@ -1537,13 +1537,14 @@ impl StudioWindow {
             let desktop_mode_btn = make_pill_btn(ctrl, c"onStudioDesktopToggle:", 0, "Desktop: On", 11.5, true);
             let scroll_unlock_btn = make_pill_btn(ctrl, c"onStudioScrollUnlock:", 0, "Unlock Scroll", 11.0, true);
 
-            let mut cup_buf = vec![0u8; 32 * 36 * 4];
-            draw_bmc_cup_bgra(&mut cup_buf, 32, 4.0, 2.0, 32.0);
-            let cup_img = nsimage_from_bgra(32, 36, &cup_buf, 15.0, 17.0);
-            let coffee_btn = make_pill_btn(ctrl, c"onStudioCoffeeClick:", 0, " Buy me a coffee", 11.0, true);
+            let mut cup_buf = vec![0u8; 30 * 38 * 4];
+            draw_bmc_cup_bgra(&mut cup_buf, 30, 0.5, 1.0, 36.0);
+            let cup_img = nsimage_from_bgra(30, 38, &cup_buf, 15.0, 19.0);
+            let coffee_btn = make_pill_btn(ctrl, c"onStudioCoffeeClick:", 0, "Buy me a coffee", 11.5, true);
             if !cup_img.is_null() {
                 let _: () = msg1(coffee_btn, c"setImage:", cup_img);
                 let _: () = msg1(coffee_btn, c"setImagePosition:", 2usize);
+                let _: () = msg1(coffee_btn, c"setImageHugsTitle:", YES);
             }
             let update_btn = make_pill_btn(ctrl, c"onStudioUpdateClick:", 0, "Update", 11.0, false);
             let sound_btn = make_pill_btn(ctrl, c"onStudioSoundToggle:", 0, "", 12.0, false);
@@ -1902,12 +1903,13 @@ impl StudioWindow {
             let lock_body_lbl = make_label("A new version of Pet cursor is ready.", 12.5, false, [0.28, 0.28, 0.28], 1);
             let lock_install_btn = make_pill_btn(ctrl, c"onStudioUpdateClick:", 0, "Install Update & Restart", 13.0, true);
             paint_amber_pill(lock_install_btn, "Install Update & Restart", 13.0, true, true, 16.0);
-            let lock_coffee_btn = make_pill_btn(ctrl, c"onStudioCoffeeClick:", 0, " Buy me a coffee", 11.5, true);
+            let lock_coffee_btn = make_pill_btn(ctrl, c"onStudioCoffeeClick:", 0, "Buy me a coffee", 11.5, true);
             if !cup_img.is_null() {
                 let _: () = msg1(lock_coffee_btn, c"setImage:", cup_img);
                 let _: () = msg1(lock_coffee_btn, c"setImagePosition:", 2usize);
+                let _: () = msg1(lock_coffee_btn, c"setImageHugsTitle:", YES);
             }
-            paint_coffee_pill(lock_coffee_btn, " Buy me a coffee", 11.5, 16.0);
+            paint_coffee_pill(lock_coffee_btn, "Buy me a coffee", 11.5, 16.0);
             for v in [lock_icon_iv, lock_title_lbl, lock_body_lbl, lock_install_btn, lock_coffee_btn] {
                 let _: () = msg1(lock_card, c"addSubview:", v);
             }
@@ -2553,7 +2555,7 @@ impl StudioWindow {
         &mut self,
         metal: &MetalContext,
         appearance: PetAppearance,
-        paused: bool,
+        _paused: bool,
         _cursor_replace: bool,
         sound: bool,
         volume: f32,
@@ -2592,33 +2594,10 @@ impl StudioWindow {
         self.listen_ok = listen_ok;
         unsafe {
             paint_avatar_circle(self.animals_btn, self.drawer_open);
-            let d_txt = if paused { "Desktop: Off" } else { "Desktop: On" };
-            paint_paper_pill(self.desktop_mode_btn, d_txt, 11.5, true, !paused, 16.0);
-            let _: () = msg1(self.scroll_unlock_btn, c"setHidden:", if listen_ok { YES } else { NO });
-            if !listen_ok {
-                paint_amber_pill(self.scroll_unlock_btn, "Unlock Scroll", 11.0, true, true, 16.0);
-            }
-            paint_coffee_pill(self.coffee_btn, " Buy me a coffee", 11.5, 16.0);
-            match current_state() {
-                UpdateState::Available { version, .. } => {
-                    paint_amber_pill(self.update_btn, &format!("v{version}!"), 11.0, true, true, 16.0);
-                }
-                UpdateState::Checking => {
-                    paint_paper_pill(self.update_btn, "Check", 11.0, false, true, 16.0);
-                }
-                UpdateState::Downloading { .. } => {
-                    paint_amber_pill(self.update_btn, "Getting", 11.0, true, true, 16.0);
-                }
-                UpdateState::Installing { .. } => {
-                    paint_amber_pill(self.update_btn, "Restart", 11.0, true, true, 16.0);
-                }
-                UpdateState::UpToDate(_) => {
-                    paint_paper_pill(self.update_btn, &format!("v{APP_VERSION}"), 11.0, false, true, 16.0);
-                }
-                UpdateState::Idle | UpdateState::Failed(_) => {
-                    paint_paper_pill(self.update_btn, "Update", 11.0, false, true, 16.0);
-                }
-            }
+            let _: () = msg1(self.desktop_mode_btn, c"setHidden:", YES);
+            let _: () = msg1(self.scroll_unlock_btn, c"setHidden:", YES);
+            let _: () = msg1(self.update_btn, c"setHidden:", YES);
+            paint_coffee_pill(self.coffee_btn, "Buy me a coffee", 11.5, 16.0);
             let sound_sym = if sound { "speaker.wave.2.fill" } else { "speaker.slash.fill" };
             let sym: Id = msg2(
                 cls(c"NSImage"),
@@ -2684,7 +2663,7 @@ impl StudioWindow {
                 let bg = if active { [0.965, 0.965, 0.953, 1.0] } else { [0.863, 0.863, 0.851, 1.0] };
                 let fg = if active { [0.02, 0.02, 0.02] } else { [0.298, 0.298, 0.290] };
                 style_view(self.drawer_cat_btns[ci], bg, 13.0, 0.0, [0.0; 4]);
-                let astr = make_attributed(cat.label(), 10.5, true, fg, 1);
+                let astr = make_attributed(cat.label(), 10.0, true, fg, 1);
                 let _: () = msg1(self.drawer_cat_btns[ci], c"setAttributedTitle:", astr);
                 let _: () = msg0(astr, c"release");
             }
@@ -2693,9 +2672,9 @@ impl StudioWindow {
                 let selected = sp == self.appearance.species;
                 style_view(self.drawer_card_views[slot], [0.0; 4], 12.0, 0.0, [0.0; 4]);
                 let halo_bg = if selected { [0.914, 0.710, 0.227, 0.94] } else { [0.86, 0.86, 0.84, 0.75] };
-                style_view(self.drawer_card_halos[slot], halo_bg, 11.0, 0.0, [0.0; 4]);
+                style_view(self.drawer_card_halos[slot], halo_bg, 8.0, 0.0, [0.0; 4]);
                 let fg = if selected { [0.02, 0.02, 0.02] } else { [0.298, 0.298, 0.290] };
-                let astr = make_attributed(sp.short_label(), 10.5, selected, fg, 1);
+                let astr = make_attributed(sp.short_label(), 10.0, selected, fg, 1);
                 let _: () = msg1(self.drawer_card_badges[slot], c"setAttributedTitle:", astr);
                 let _: () = msg0(astr, c"release");
                 if let Some(&img) = self.species_imgs.get(sp as usize) {
@@ -2792,7 +2771,7 @@ impl StudioWindow {
             let cw = ((sw - 18.0) / 3.0).max(74.0);
             let list = self.drawer_cat.species();
             let rows = (list.len() + 2) / 3;
-            let doc_h = ((rows as f64) * 88.0 + 8.0).max(sr.size.height);
+            let doc_h = ((rows as f64) * 90.0 + 8.0).max(sr.size.height);
             let _: () = msg1(self.drawer_doc, c"setFrame:", CGRect::new(0.0, 0.0, sw, doc_h));
             for slot in 0..13 {
                 let cv = self.drawer_card_views[slot];
@@ -2800,13 +2779,13 @@ impl StudioWindow {
                     let col = (slot % 3) as f64;
                     let row = (slot / 3) as f64;
                     let cx = 4.0 + col * (cw + 5.0);
-                    let cy = 4.0 + row * 88.0;
+                    let cy = 4.0 + row * 90.0;
                     let _: () = msg1(cv, c"setHidden:", NO);
-                    let _: () = msg1(cv, c"setFrame:", CGRect::new(cx, cy, cw, 82.0));
-                    let _: () = msg1(self.drawer_card_halos[slot], c"setFrame:", CGRect::new((cw - 62.0) * 0.5, 38.0, 62.0, 21.0));
-                    let _: () = msg1(self.drawer_card_imgs[slot], c"setFrame:", CGRect::new((cw - 64.0) * 0.5, 2.0, 64.0, 54.0));
-                    let _: () = msg1(self.drawer_card_badges[slot], c"setFrame:", CGRect::new(2.0, 59.0, cw - 4.0, 18.0));
-                    let _: () = msg1(self.drawer_card_btns[slot], c"setFrame:", CGRect::new(0.0, 0.0, cw, 82.0));
+                    let _: () = msg1(cv, c"setFrame:", CGRect::new(cx, cy, cw, 84.0));
+                    let _: () = msg1(self.drawer_card_halos[slot], c"setFrame:", CGRect::new((cw - 60.0) * 0.5, 42.0, 60.0, 16.0));
+                    let _: () = msg1(self.drawer_card_imgs[slot], c"setFrame:", CGRect::new((cw - 68.0) * 0.5, 4.0, 68.0, 54.0));
+                    let _: () = msg1(self.drawer_card_badges[slot], c"setFrame:", CGRect::new(2.0, 61.0, cw - 4.0, 18.0));
+                    let _: () = msg1(self.drawer_card_btns[slot], c"setFrame:", CGRect::new(0.0, 0.0, cw, 84.0));
                 } else {
                     let _: () = msg1(cv, c"setHidden:", YES);
                 }
@@ -2973,9 +2952,10 @@ impl StudioWindow {
                 let app = PetAppearance::from_species(sp);
                 let mut pose = eval_clip(app.animal(), ClipId::Sit, 0.1, -0.58);
                 pose.root.yaw += -0.58;
-                pack_appearance_frame_opts(&mut f, app, &pose, 0.78, 84.0, 72.0, 42.0, 56.0, None, false);
-                let bgra = metal.render_pet_offscreen_bgra(&f, 84, 72);
-                let img = nsimage_from_bgra(84, 72, &bgra, 48.0, 42.0);
+                pack_appearance_frame_opts(&mut f, app, &pose, 0.72, 160.0, 160.0, 80.0, 118.0, None, false);
+                let raw = metal.render_pet_offscreen_bgra(&f, 160, 160);
+                let fitted = crate::raster::fit_bgra_bounds(&raw, 160, 160, 136, 108, 6.0, 5.0, 5.0);
+                let img = nsimage_from_bgra(136, 108, &fitted, 68.0, 54.0);
                 self.species_imgs.push(img);
             }
         }
@@ -3038,9 +3018,10 @@ impl StudioWindow {
 
             let mut badge_pose = eval_clip(appearance.animal(), ClipId::Sit, 0.1, -0.62);
             badge_pose.root.yaw += -0.62;
-            pack_appearance_frame_opts(&mut frame, appearance, &badge_pose, 0.68, 64.0, 64.0, 32.0, 48.0, None, false);
-            let h_bgra = metal.render_pet_offscreen_bgra(&frame, 64, 64);
-            let h_img = nsimage_from_bgra(64, 64, &h_bgra, 28.0, 28.0);
+            pack_appearance_frame_opts(&mut frame, appearance, &badge_pose, 0.70, 140.0, 140.0, 70.0, 106.0, None, false);
+            let h_raw = metal.render_pet_offscreen_bgra(&frame, 140, 140);
+            let h_bgra = crate::raster::fit_bgra_bounds(&h_raw, 140, 140, 96, 96, 7.0, 7.0, 7.0);
+            let h_img = nsimage_from_bgra(96, 96, &h_bgra, 32.0, 32.0);
             if !h_img.is_null() {
                 let _: () = msg1(self.logo_iv, c"setImage:", h_img);
                 let _: () = msg1(self.animals_btn, c"setImage:", h_img);
@@ -3067,16 +3048,12 @@ impl StudioWindow {
         unsafe {
             let _: () = msg1(self.header_view, c"setFrame:", CGRect::new(0.0, 0.0, w, 66.0));
             let _: () = msg1(self.title_lbl, c"setFrame:", CGRect::new(54.0, 21.0, 98.0, 24.0));
-            let _: () = msg1(self.tab_play_btn, c"setFrame:", CGRect::new(158.0, 17.0, 60.0, 32.0));
-            let _: () = msg1(self.tab_sheet_btn, c"setFrame:", CGRect::new(224.0, 17.0, 98.0, 32.0));
-
             let right = w - 16.0;
             let _: () = msg1(self.animals_btn, c"setFrame:", CGRect::new(right - 40.0, 13.0, 40.0, 40.0));
             let _: () = msg1(self.sound_btn, c"setFrame:", CGRect::new(right - 84.0, 15.0, 36.0, 36.0));
-            let _: () = msg1(self.update_btn, c"setFrame:", CGRect::new(right - 156.0, 17.0, 64.0, 32.0));
-            let _: () = msg1(self.coffee_btn, c"setFrame:", CGRect::new(right - 312.0, 17.0, 148.0, 32.0));
-            let _: () = msg1(self.desktop_mode_btn, c"setFrame:", CGRect::new(right - 416.0, 17.0, 96.0, 32.0));
-            let _: () = msg1(self.scroll_unlock_btn, c"setFrame:", CGRect::new(right - 512.0, 17.0, 88.0, 32.0));
+            let _: () = msg1(self.tab_sheet_btn, c"setFrame:", CGRect::new(right - 190.0, 17.0, 98.0, 32.0));
+            let _: () = msg1(self.tab_play_btn, c"setFrame:", CGRect::new(right - 258.0, 17.0, 60.0, 32.0));
+            let _: () = msg1(self.coffee_btn, c"setFrame:", CGRect::new(right - 408.0, 17.0, 142.0, 32.0));
 
             // Floating top-right popover (no permanent stage squeeze)
             let lw = w;
@@ -3091,11 +3068,14 @@ impl StudioWindow {
                 let _: () = msg1(self.drawer_title_lbl, c"setFrame:", CGRect::new(14.0, 14.0, dw - 54.0, 22.0));
                 let _: () = msg1(self.drawer_close_btn, c"setFrame:", CGRect::new(dw - 38.0, 11.0, 26.0, 26.0));
 
+                const CAT_WEIGHTS: [f64; 5] = [50.0, 52.0, 64.0, 82.0, 48.0];
+                let cat_avail = (dw - 24.0 - 16.0).max(220.0);
+                let cat_sum: f64 = CAT_WEIGHTS.iter().sum();
                 let mut cx = 12.0;
-                let cat_w = (dw - 24.0 - 16.0) / 5.0;
-                for &b in &self.drawer_cat_btns {
-                    let _: () = msg1(b, c"setFrame:", CGRect::new(cx, 44.0, cat_w, 26.0));
-                    cx += cat_w + 4.0;
+                for (i, &b) in self.drawer_cat_btns.iter().enumerate() {
+                    let bw = cat_avail * (CAT_WEIGHTS[i] / cat_sum);
+                    let _: () = msg1(b, c"setFrame:", CGRect::new(cx, 44.0, bw, 26.0));
+                    cx += bw + 4.0;
                 }
 
                 let grid_h = (dh - 84.0 - custom_h).max(120.0);

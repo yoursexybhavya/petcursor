@@ -1043,35 +1043,9 @@ fn eval_pet_pixel(
             }
         }
         let raw_coat = u.coat_id & 0xFF;
-        let rim_str = if raw_coat == 0 || u.animal_id == 0 { 0.50 } else if u.animal_id == 4 { 0.16 } else { 0.34 };
+        let rim_str = if raw_coat == 0 || u.animal_id == 0 { 0.55 } else if u.animal_id == 4 { 0.16 } else { 0.34 };
         fur = mix3(fur, rgb4(u.rim_col), rim_a * rim_str);
-
-        // Smooth volumetric plush lighting always enabled (no seam-crevice ring artifacts)
-        {
-            let nz = (1.0 - (surf_nxy[0] * surf_nxy[0] + surf_nxy[1] * surf_nxy[1])).max(0.08).sqrt();
-            let nl = (surf_nxy[0] * surf_nxy[0] + surf_nxy[1] * surf_nxy[1] + nz * nz).sqrt();
-            let sx = surf_nxy[0] / nl;
-            let sy = surf_nxy[1] / nl;
-            let sz = nz / nl;
-            let ll = (0.36f32 * 0.36 + 0.58 * 0.58 + 0.72 * 0.72).sqrt();
-            let ndotl = (sx * -0.36 + sy * -0.58 + sz * 0.72) / ll;
-            let diff = clamp(ndotl * 0.40 + 0.68, 0.0, 1.0);
-            let mut chin_ao = 1.0f32;
-            if top_part != 6 && top_part != 7 && top_part != 8 && u.render_opts[3] < 0.5 && d_part[6] < 13.0 && py > u.fx_head_proj[1] - 2.0 {
-                let head_prox = 1.0 - smoothstep(-1.0, 11.0, d_part[6]);
-                chin_ao = 1.0 - 0.16 * head_prox * smoothstep(0.0, 8.0, py - u.fx_head_proj[1]);
-            }
-            let shade = clamp(diff * chin_ao, 0.24, 1.0);
-            let max_c = fur[0].max(fur[1]).max(fur[2]);
-            let light_k = smoothstep(0.70, 0.94, max_c);
-            let shadow_tint = mix3([fur[0] * 0.76, fur[1] * 0.73, fur[2] * 0.79], [fur[0] * 0.85, fur[1] * 0.83, fur[2] * 0.89], light_k);
-            let shadow_k = smoothstep(0.64, 0.24, shade) * mix(1.0, 0.72, light_k);
-            let key_k = smoothstep(0.72, 0.98, shade);
-            fur = mix3(fur, shadow_tint, shadow_k);
-            let dark_lift = [(fur[0] + 0.10).min(1.0), (fur[1] + 0.10).min(1.0), (fur[2] + 0.11).min(1.0)];
-            fur = mix3(fur, dark_lift, key_k * smoothstep(0.35, 0.02, max_c));
-            fur = mix3(fur, mix3(fur, [1.0, 1.0, 1.0], 0.12), key_k * smoothstep(0.12, 0.55, max_c) * (1.0 - 0.5 * light_k));
-        }
+        let _ = surf_nxy;
 
         let mut face = Rgba::new(fur[0], fur[1], fur[2], 1.0);
         let eye_r = u.eye_params[1];
@@ -2126,60 +2100,141 @@ pub fn draw_text_bgra(
     }
 }
 
-/// Renders the exact Buy Me a Coffee steaming paper cup icon (`#0D0C22` ink with `#FFDD00` sleeve).
+/// Renders the Buy Me a Coffee steaming takeaway cup icon (`#0D0C22` outline, transparent body).
 pub fn draw_bmc_cup_bgra(buf: &mut [u8], stride_px: usize, x: f32, y: f32, h: f32) {
-    let w = h * 0.72;
+    let w = h * 0.70;
     let h_px = if stride_px > 0 { buf.len() / (stride_px * 4) } else { 0 };
     let x0 = (x.floor() as isize).clamp(0, stride_px as isize) as usize;
     let y0 = (y.floor() as isize).clamp(0, h_px as isize) as usize;
     let x1 = ((x + w).ceil() as isize + 1).clamp(0, stride_px as isize) as usize;
     let y1 = ((y + h).ceil() as isize + 1).clamp(0, h_px as isize) as usize;
     let ink = [0.051f32, 0.047, 0.133];
-    let yellow = [1.0f32, 0.867, 0.0];
-    let stroke = (1.6 / h.max(12.0)) * 2.1;
+    let stroke = (1.35 / h.max(12.0)) * 1.45;
+    let aa = 1.0 / h.max(12.0);
+
+    let sd_trapezoid = |nx: f32, ny: f32, y_top: f32, y_bot: f32, hw_top: f32, hw_bot: f32| -> f32 {
+        let bt = clamp((ny - y_top) / (y_bot - y_top).max(0.001), 0.0, 1.0);
+        let hw = mix(hw_top, hw_bot, bt);
+        let dx = (nx - 0.50).abs() - hw;
+        let cy = 0.5 * (y_top + y_bot);
+        let hh = 0.5 * (y_bot - y_top);
+        let dy = (ny - cy).abs() - hh;
+        dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0)
+    };
 
     for py_i in y0..y1 {
-        let ny = (py_i as f32 + 0.5 - y) / h; // 0..1
+        let ny = (py_i as f32 + 0.5 - y) / h;
         for px_i in x0..x1 {
-            let nx = (px_i as f32 + 0.5 - x) / w; // 0..1
-            // Lid top dome + rim (0.04..0.34)
-            let d_lid_top = sd_segment(nx, ny, 0.24, 0.08, 0.74, 0.08) - 0.05;
-            let d_lid_brim = sd_segment(nx, ny, 0.14, 0.26, 0.84, 0.26) - 0.065;
-            let d_lid = d_lid_top.min(d_lid_brim);
+            let nx = (px_i as f32 + 0.5 - x) / w;
+            // Raised lid cap (0.10..0.20) + wider overhanging lid brim (0.20..0.30)
+            let d_cap = sd_trapezoid(nx, ny, 0.10, 0.20, 0.28, 0.30);
+            let d_brim = sd_trapezoid(nx, ny, 0.20, 0.30, 0.40, 0.40);
+            // Tapered cup body (0.30..0.90)
+            let d_cup = sd_trapezoid(nx, ny, 0.30, 0.90, 0.33, 0.22);
+            // Inner coffee sleeve lines clipped cleanly inside cup walls
+            let hw_s1 = mix(0.33, 0.22, (0.47 - 0.30) / 0.60);
+            let hw_s2 = mix(0.33, 0.22, (0.72 - 0.30) / 0.60);
+            let d_s1 = sd_segment(nx, ny, 0.50 - hw_s1, 0.47, 0.50 + hw_s1, 0.47);
+            let d_s2 = sd_segment(nx, ny, 0.50 - hw_s2, 0.72, 0.50 + hw_s2, 0.72);
 
-            // Cup tapered trapezoid body (y: 0.31..0.92, top hw=0.33, bot hw=0.22)
-            let bt = clamp((ny - 0.31) / 0.61, 0.0, 1.0);
-            let half_w = mix(0.32, 0.21, bt);
-            let dx_cup = (nx - 0.49).abs() - half_w;
-            let dy_cup = (ny - 0.615).abs() - 0.305;
-            let d_cup = dx_cup.max(0.0).hypot(dy_cup.max(0.0)) + dx_cup.max(dy_cup).min(0.0);
-
-            // Handle loop on right
-            let d_handle = ((nx - 0.79).hypot((ny - 0.50) * 1.15) - 0.14).abs() - 0.032;
-            let d_outline = d_lid.abs().min(d_cup.abs()).min(d_handle.max(-0.02));
-            let aa = 1.1 / h.max(12.0);
-            let mut c = Rgba::default();
-            if d_cup < 0.0 {
-                // Warm cream cup with bright #FFDD00 coffee sleeve (0.45..0.85)
-                let is_sleeve = ny > 0.46 && ny < 0.84;
-                let fill = if is_sleeve { yellow } else { [1.0, 0.99, 0.96] };
-                let fa = smoothstep(aa, -aa, d_cup);
-                c = c.over(Rgba::new(fill[0], fill[1], fill[2], fa));
-            }
-            if d_lid < 0.0 {
-                c = c.over(Rgba::new(1.0, 0.99, 0.96, smoothstep(aa, -aa, d_lid)));
-            }
-            let d_ink = d_cup.abs().min(d_lid.abs()).min(d_handle);
+            let d_ink = d_cap
+                .abs()
+                .min(d_brim.abs())
+                .min(d_cup.abs())
+                .min(d_s1)
+                .min(d_s2);
             let ia = smoothstep(stroke * 0.5 + aa, stroke * 0.5 - aa, d_ink);
             if ia > 0.002 {
-                c = c.over(Rgba::new(ink[0], ink[1], ink[2], ia));
-            }
-            let _ = d_outline;
-            if c.a > 0.002 {
-                blend_pixel_bgra(buf, (py_i * stride_px + px_i) * 4, c);
+                blend_pixel_bgra(buf, (py_i * stride_px + px_i) * 4, Rgba::new(ink[0], ink[1], ink[2], ia));
             }
         }
     }
+}
+
+/// Crops an unclipped BGRA render to its non-transparent bounds and fits it cleanly
+/// centered horizontally and bottom-aligned above `pad_bot`, preventing clipped ears or heads.
+pub fn fit_bgra_bounds(
+    src: &[u8],
+    sw: usize,
+    sh: usize,
+    dst_w: usize,
+    dst_h: usize,
+    pad_x: f32,
+    pad_top: f32,
+    pad_bot: f32,
+) -> Vec<u8> {
+    let mut out = vec![0u8; dst_w * dst_h * 4];
+    if sw == 0 || sh == 0 || dst_w == 0 || dst_h == 0 || src.len() < sw * sh * 4 {
+        return out;
+    }
+    let mut min_x = sw;
+    let mut max_x = 0usize;
+    let mut min_y = sh;
+    let mut max_y = 0usize;
+    for y in 0..sh {
+        for x in 0..sw {
+            if src[(y * sw + x) * 4 + 3] > 8 {
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    if min_x > max_x || min_y > max_y {
+        return out;
+    }
+
+    let bw = (max_x - min_x + 1) as f32;
+    let bh = (max_y - min_y + 1) as f32;
+    let avail_w = (dst_w as f32 - pad_x * 2.0).max(1.0);
+    let avail_h = (dst_h as f32 - pad_top - pad_bot).max(1.0);
+    let scale = (avail_w / bw).min(avail_h / bh);
+
+    let cx_src = min_x as f32 + bw * 0.5;
+    let bot_src = max_y as f32 + 1.0;
+    let cx_dst = dst_w as f32 * 0.5;
+    let bot_dst = dst_h as f32 - pad_bot;
+
+    for dy in 0..dst_h {
+        let sy = bot_src - (bot_dst - (dy as f32 + 0.5)) / scale - 0.5;
+        if sy < -0.5 || sy > (sh as f32 - 0.5) {
+            continue;
+        }
+        let iy0 = (sy.floor() as isize).clamp(0, sh as isize - 1) as usize;
+        let iy1 = (iy0 + 1).min(sh - 1);
+        let fy = clamp(sy - iy0 as f32, 0.0, 1.0);
+
+        for dx in 0..dst_w {
+            let sx = cx_src + ((dx as f32 + 0.5) - cx_dst) / scale - 0.5;
+            if sx < -0.5 || sx > (sw as f32 - 0.5) {
+                continue;
+            }
+            let ix0 = (sx.floor() as isize).clamp(0, sw as isize - 1) as usize;
+            let ix1 = (ix0 + 1).min(sw - 1);
+            let fx = clamp(sx - ix0 as f32, 0.0, 1.0);
+
+            let idx00 = (iy0 * sw + ix0) * 4;
+            let idx10 = (iy0 * sw + ix1) * 4;
+            let idx01 = (iy1 * sw + ix0) * 4;
+            let idx11 = (iy1 * sw + ix1) * 4;
+
+            let w00 = (1.0 - fx) * (1.0 - fy);
+            let w10 = fx * (1.0 - fy);
+            let w01 = (1.0 - fx) * fy;
+            let w11 = fx * fy;
+
+            let dst_idx = (dy * dst_w + dx) * 4;
+            for c in 0..4 {
+                let v = src[idx00 + c] as f32 * w00
+                    + src[idx10 + c] as f32 * w10
+                    + src[idx01 + c] as f32 * w01
+                    + src[idx11 + c] as f32 * w11;
+                out[dst_idx + c] = v.round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    out
 }
 
 /// Renders a conic rainbow spectrum circular color wheel dot.

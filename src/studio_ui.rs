@@ -362,19 +362,16 @@ impl StudioUi {
         (self.h - self.header_h() - self.dock_h()).max(130.0)
     }
 
-    // Returns (play_r, sheet_r, avatar_toggle_r, desk_r, coffee_r, upd_r, sound_r)
+    // Returns (play_r, sheet_r, avatar_toggle_r, desk_r, coffee_r, upd_r, sound_r) matching playground.html
     fn header_rects(&self) -> (RectF, RectF, RectF, RectF, RectF, RectF, RectF) {
-        let play_r = RectF { x: 158.0, y: 17.0, w: 60.0, h: 32.0 };
-        let sheet_r = RectF { x: 224.0, y: 17.0, w: 98.0, h: 32.0 };
         let right = self.w - 16.0;
-        // 40px avatar circle + 36px sound circle + 32px borderless pills, 8px apart,
-        // matching src/macos/studio.rs::layout() frame-for-frame.
         let avatar_r = RectF { x: right - 40.0, y: 13.0, w: 40.0, h: 40.0 };
         let sound_r = RectF { x: right - 84.0, y: 15.0, w: 36.0, h: 36.0 };
-        let upd_r = RectF { x: right - 156.0, y: 17.0, w: 64.0, h: 32.0 };
-        let coffee_r = RectF { x: right - 312.0, y: 17.0, w: 148.0, h: 32.0 };
-        let desk_r = RectF { x: right - 416.0, y: 17.0, w: 96.0, h: 32.0 };
-        (play_r, sheet_r, avatar_r, desk_r, coffee_r, upd_r, sound_r)
+        let sheet_r = RectF { x: right - 190.0, y: 17.0, w: 98.0, h: 32.0 };
+        let play_r = RectF { x: right - 258.0, y: 17.0, w: 60.0, h: 32.0 };
+        let coffee_r = RectF { x: right - 408.0, y: 17.0, w: 142.0, h: 32.0 };
+        let empty = RectF::default();
+        (play_r, sheet_r, avatar_r, empty, coffee_r, empty, sound_r)
     }
 
     fn drawer_rect(&self) -> RectF {
@@ -396,10 +393,14 @@ impl StudioUi {
         let close_r = RectF { x: dr.x + dr.w - 38.0, y: dr.y + 10.0, w: 26.0, h: 26.0 };
 
         let tab_bar = RectF { x: dr.x + 14.0, y: dr.y + 44.0, w: dr.w - 28.0, h: 32.0 };
-        let seg_w = tab_bar.w / 5.0;
+        const CAT_WEIGHTS: [f32; 5] = [50.0, 52.0, 64.0, 82.0, 48.0];
+        let cat_sum: f32 = CAT_WEIGHTS.iter().sum();
         let mut cat_tabs = [RectF::default(); 5];
+        let mut cx = tab_bar.x;
         for i in 0..5 {
-            cat_tabs[i] = RectF { x: tab_bar.x + i as f32 * seg_w, y: tab_bar.y + 2.0, w: seg_w, h: tab_bar.h - 4.0 };
+            let sw = tab_bar.w * (CAT_WEIGHTS[i] / cat_sum);
+            cat_tabs[i] = RectF { x: cx, y: tab_bar.y + 2.0, w: sw, h: tab_bar.h - 4.0 };
+            cx += sw;
         }
 
         let grid_r = RectF { x: dr.x + 12.0, y: dr.y + 84.0, w: dr.w - 24.0, h: 172.0 };
@@ -555,10 +556,10 @@ impl StudioUi {
                 let app = PetAppearance::from_species(sp);
                 let mut p = eval_clip(sp.animal(), ClipId::Sit, 0.12, -0.58);
                 p.root.yaw += -0.58;
-                pack_appearance_frame_opts(&mut self.frame, app, &p, 0.66, 76.0, 62.0, 38.0, 46.0, None, false);
-                let mut buf = vec![0u8; 76 * 62 * 4];
-                render_scene_bgra(&mut buf, 76, 76.0, 62.0, 1.0, Some([0.0; 4]), &[], &[(&self.frame, [0.0, 0.0, 76.0, 62.0])], None);
-                self.species_thumbs.push(buf);
+                pack_appearance_frame_opts(&mut self.frame, app, &p, 0.72, 160.0, 160.0, 80.0, 118.0, None, false);
+                let mut raw = vec![0u8; 160 * 160 * 4];
+                render_scene_bgra(&mut raw, 160, 160.0, 160.0, 1.0, Some([0.0; 4]), &[], &[(&self.frame, [0.0, 0.0, 160.0, 160.0])], None);
+                self.species_thumbs.push(crate::raster::fit_bgra_bounds(&raw, 160, 160, 76, 56, 4.0, 3.0, 3.0));
             }
         }
         if self.cached_thumb_app == Some(self.appearance) {
@@ -568,9 +569,10 @@ impl StudioUi {
 
         let mut lp = eval_clip(self.appearance.species.animal(), ClipId::Sit, 0.12, -0.62);
         lp.root.yaw += -0.62;
-        pack_appearance_frame_opts(&mut self.frame, self.appearance, &lp, 0.48, 32.0, 32.0, 16.0, 24.0, None, false);
-        self.logo_img = vec![0u8; 32 * 32 * 4];
-        render_scene_bgra(&mut self.logo_img, 32, 32.0, 32.0, 1.0, Some([0.0; 4]), &[], &[(&self.frame, [0.0, 0.0, 32.0, 32.0])], None);
+        pack_appearance_frame_opts(&mut self.frame, self.appearance, &lp, 0.70, 140.0, 140.0, 70.0, 106.0, None, false);
+        let mut lraw = vec![0u8; 140 * 140 * 4];
+        render_scene_bgra(&mut lraw, 140, 140.0, 140.0, 1.0, Some([0.0; 4]), &[], &[(&self.frame, [0.0, 0.0, 140.0, 140.0])], None);
+        self.logo_img = crate::raster::fit_bgra_bounds(&lraw, 140, 140, 32, 32, 2.5, 2.5, 2.5);
 
         self.dock_thumbs.clear();
         let mut yarn = YarnBall::new();
@@ -1382,11 +1384,11 @@ impl StudioUi {
             }
             let selected = sp == self.appearance.species;
             let oval_col = if selected { [0.914, 0.710, 0.227, 0.94] } else { [0.86, 0.86, 0.84, 0.75] };
-            draw_ellipse_bgra(buf, stride_px, card.x + card.w * 0.5, card.y + 46.0, 32.0, 11.0, oval_col, 0.0, [0.0; 4]);
+            draw_ellipse_bgra(buf, stride_px, card.x + card.w * 0.5, card.y + 49.0, 30.0, 8.0, oval_col, 0.0, [0.0; 4]);
             if let Some(thumb) = self.species_thumbs.get(sp as usize) {
                 let tx = (card.x + (card.w - 76.0) * 0.5).round() as isize;
                 let ty = (card.y + 2.0).round() as isize;
-                blit_bgra(buf, stride_px, tx, ty, thumb, 76, 62);
+                blit_bgra(buf, stride_px, tx, ty, thumb, 76, 56);
             }
             draw_text_bgra(buf, stride_px, sp.short_label(), card.x, card.y + 62.0, 1.08, if selected { ink } else { muted }, 1, card.w);
         }
@@ -1483,34 +1485,16 @@ impl StudioUi {
                 draw_rrect_bgra(buf, stride_px, r.x, r.y, r.w, r.h, 16.0, c, 0.0, [0.0; 4]);
                 draw_text_bgra(buf, stride_px, label, r.x, r.y + 11.0, 1.35, if active { ink } else { muted }, 1, r.w);
             };
-            paint_tab(buf, play_r, "Play", self.tab == StudioTab::Play);
-            paint_tab(buf, sheet_r, "Sprite sheet", self.tab == StudioTab::SpriteSheet);
-
-            let paint_amber = |buf: &mut [u8], r: RectF, label: &str, active: bool| {
-                let c = if active { amber } else { paper };
-                draw_rrect_bgra(buf, stride_px, r.x, r.y, r.w, r.h, 16.0, c, 0.0, [0.0; 4]);
-                draw_text_bgra(buf, stride_px, label, r.x, r.y + 11.0, 1.32, ink, 1, r.w);
-            };
-            let paint_paper = |buf: &mut [u8], r: RectF, label: &str| {
-                draw_rrect_bgra(buf, stride_px, r.x, r.y, r.w, r.h, 16.0, paper, 0.0, [0.0; 4]);
-                draw_text_bgra(buf, stride_px, label, r.x, r.y + 11.0, 1.32, ink, 1, r.w);
-            };
-            paint_paper(buf, desk_r, if desktop_paused { "Desktop: Off" } else { "Desktop: On" });
-            let _ = cursor_replace;
+            let _ = (desktop_paused, cursor_replace, desk_r, upd_r);
 
             // Signature Buy me a coffee yellow pill + cup vector
             draw_rrect_bgra(buf, stride_px, coffee_r.x, coffee_r.y, coffee_r.w, coffee_r.h, 16.0, [1.0, 0.867, 0.0, 1.0], 0.0, [0.0; 4]);
-            blit_bgra(buf, stride_px, (coffee_r.x + 11.0) as isize, (coffee_r.y + 4.0) as isize, &self.coffee_cup_img, 18, 24);
-            draw_text_bgra(buf, stride_px, "Buy me a coffee", coffee_r.x + 31.0, coffee_r.y + 11.0, 1.25, [0.051, 0.047, 0.133], 0, coffee_r.w - 36.0);
+            blit_bgra(buf, stride_px, (coffee_r.x + 12.0) as isize, (coffee_r.y + 4.0) as isize, &self.coffee_cup_img, 18, 24);
+            draw_text_bgra(buf, stride_px, "Buy me a coffee", coffee_r.x + 31.0, coffee_r.y + 11.0, 1.25, [0.051, 0.047, 0.133], 0, coffee_r.w - 38.0);
 
-            match current_state() {
-                UpdateState::Available { .. } => paint_amber(buf, upd_r, "Update!", true),
-                UpdateState::Checking => paint_paper(buf, upd_r, "Check"),
-                UpdateState::Downloading { .. } => paint_amber(buf, upd_r, "Getting", true),
-                UpdateState::Installing { .. } => paint_amber(buf, upd_r, "Restart", true),
-                UpdateState::UpToDate(_) => paint_paper(buf, upd_r, &format!("v{APP_VERSION}")),
-                UpdateState::Idle | UpdateState::Failed(_) => paint_paper(buf, upd_r, "Update"),
-            }
+            paint_tab(buf, play_r, "Play", self.tab == StudioTab::Play);
+            paint_tab(buf, sheet_r, "Sprite sheet", self.tab == StudioTab::SpriteSheet);
+
             draw_rrect_bgra(buf, stride_px, sound_r.x, sound_r.y, sound_r.w, sound_r.h, 18.0, [0.0; 4], 0.0, [0.0; 4]);
             draw_text_bgra(buf, stride_px, if self.sound_on { "On" } else { "Off" }, sound_r.x, sound_r.y + 13.0, 1.25, ink, 1, sound_r.w);
 
@@ -1552,7 +1536,9 @@ impl StudioUi {
                         draw_doc(buf, self.meow_rect(true), "meow copy.txt", self.meow_selected && self.meow_drag_is_copy);
                     }
                 } else {
-                    paint_amber(buf, self.restore_rect(), "Restore meow.txt", true);
+                    let rr = self.restore_rect();
+                    draw_rrect_bgra(buf, stride_px, rr.x, rr.y, rr.w, rr.h, 16.0, amber, 0.0, [0.0; 4]);
+                    draw_text_bgra(buf, stride_px, "Restore meow.txt", rr.x, rr.y + 11.0, 1.32, ink, 1, rr.w);
                 }
 
                 // Bottom 11-move horizontal dock (elliptical #E9B53A / #DCDCD9 halos matching playground.html)
