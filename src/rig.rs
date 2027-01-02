@@ -231,9 +231,9 @@ pub fn animal_dims(kind: AnimalKind) -> AnimalDims {
             tail_len: 45.0,
             tail_r0: 5.5,
             tail_r1: 5.0,
-            eye_az: 0.55,
-            eye_el: 0.17,
-            eye_r: 5.8,
+            eye_az: 0.56,
+            eye_el: 0.19,
+            eye_r: 6.2,
             spin_el: 1.12,
             spin_r: 7.0,
             ear_melt: 3.0,
@@ -1024,16 +1024,21 @@ pub(crate) fn push_decal(
 
 fn eval_dog_ear_chain(
     kind: AnimalKind,
+    is_jack_russell: bool,
     side: f32,
     ear: EarPose,
     skull: [f32; 3],
     grav: Vec3,
     floor_lim: f32,
 ) -> Vec<(f32, f32, f32, f32, f32, f32, f32, f32)> {
-    let (ex0, ey0, ez0, elen, eflare, thicks, wides) = match kind {
-        AnimalKind::Pug => (20.0, 14.6, -1.0, 14.0, 0.45, [2.4, 3.0, 3.2, 2.4], [6.0, 7.0, 6.6, 3.2]),
-        AnimalKind::Dachshund => (17.0, 11.4, -4.0, 31.0, 0.12, [2.6, 3.4, 4.0, 3.0], [6.0, 7.6, 9.0, 6.0]),
-        _ => (18.6, 12.6, -3.0, 27.5, 0.16, [2.6, 3.5, 4.1, 3.0], [6.6, 8.4, 9.0, 5.4]),
+    let (ex0, ey0, ez0, elen, eflare, thicks, wides) = if is_jack_russell {
+        (17.6, 13.8, -1.5, 20.5, 0.28, [2.5, 3.1, 3.3, 2.3], [6.4, 7.8, 7.0, 3.6])
+    } else {
+        match kind {
+            AnimalKind::Pug => (20.0, 14.6, -1.0, 14.0, 0.45, [2.4, 3.0, 3.2, 2.4], [6.0, 7.0, 6.6, 3.2]),
+            AnimalKind::Dachshund => (17.0, 11.4, -4.0, 31.0, 0.12, [2.6, 3.4, 4.0, 3.0], [6.0, 7.6, 9.0, 6.0]),
+            _ => (18.6, 12.6, -3.0, 27.5, 0.16, [2.6, 3.5, 4.1, 3.0], [6.6, 8.4, 9.0, 5.4]),
+        }
     };
     let splay = 1.5 * ear.splay;
     let pitch = 1.1 * ear.pitch;
@@ -1182,13 +1187,50 @@ pub fn pack_appearance_frame_opts(
     let species = appearance.species;
     let kind = species.animal();
     let dims = crate::species_rig::apply_species_dims(species, animal_dims(kind));
-    let (mut q, mut solved) = solve_skeleton_dims(kind, dims, pose_raw);
-    if species == SpeciesId::Spitz {
-        // Spitz signature curled feather plume over the back
-        q.tail.lift = (q.tail.lift + 0.65).max(0.75);
-        q.tail.curl_up = 2.65;
-        (_, solved) = solve_skeleton_dims(kind, dims, &q);
+    let mut pose_adj = *pose_raw;
+    match species {
+        SpeciesId::Spitz => {
+            // Spitz signature curled feather plume over the back + calm closed smile when not barking loudly
+            pose_adj.tail.lift = (pose_adj.tail.lift + 0.65).max(0.75);
+            pose_adj.tail.curl_up = 2.65;
+            if pose_adj.fx.meow < 0.2 && pose_adj.mouth_open < 0.65 {
+                pose_adj.mouth_open = 0.0;
+            }
+        }
+        SpeciesId::Munchkin => {
+            // Authentic short-legged lowrider stride & torso height
+            let stand = smoothstep(14.0, 24.0, pose_adj.pelvis.y);
+            pose_adj.pelvis.y -= 4.8 * stand;
+            pose_adj.chest.y -= 4.4 * stand;
+            pose_adj.head.y -= 3.6 * stand;
+            for idx in 0..4 {
+                let l = pose_adj.leg_mut(idx);
+                let base_z = if idx < 2 { 16.0 } else { -16.0 };
+                l.z = base_z + (l.z - base_z) * 0.68;
+                l.y *= 0.70;
+            }
+            let trot = ((pose_adj.leg_fl.z - pose_adj.leg_fr.z).abs() / 16.0).min(1.0);
+            pose_adj.pelvis.y += 1.2 * trot * stand;
+        }
+        SpeciesId::ScottishFold => {
+            // Keep folded triangular flaps hinged cleanly rather than flipping upright
+            pose_adj.ear_l.pitch *= 0.45;
+            pose_adj.ear_r.pitch *= 0.45;
+        }
+        SpeciesId::GoldenRetriever => {
+            if pose_adj.fx.zzz < 0.1 && pose_adj.eyes.open > 0.5 && pose_adj.mouth_open < 0.05 {
+                pose_adj.mouth_open = 0.44;
+            }
+        }
+        SpeciesId::JackRussell | SpeciesId::Pug | SpeciesId::Dachshund => {
+            // Keep calm smiling closed muzzle unless barking/spinning loudly (no stray floating tongue droplet during Sit)
+            if pose_adj.fx.meow < 0.2 && pose_adj.mouth_open < 0.65 {
+                pose_adj.mouth_open = 0.0;
+            }
+        }
+        _ => {}
     }
+    let (q, mut solved) = solve_skeleton_dims(kind, dims, &pose_adj);
     let pal = appearance.resolve_colors();
 
     let rf = RootFrame::new(&q.root);
@@ -1394,8 +1436,8 @@ pub fn pack_appearance_frame_opts(
         if matches!(kind, AnimalKind::Dog | AnimalKind::Pug | AnimalKind::Dachshund) {
             let (snouts, nose_y, nose_z, nose_r, jaw_hy, jaw_hz, jaw_y, jaw_z, jaw_r, jaw_lip) = match kind {
                 AnimalKind::Pug => (
-                    [(-5.8, 9.0, [13.6, 9.0, 8.5]), (-6.8, 11.8, [15.4, 9.4, 8.6]), (-7.0, 19.6, [11.4, 8.0, 6.2])],
-                    -1.6, 24.8, [4.4, 3.0, 2.4], -9.0, 6.0, -2.0, 12.4, 8.8, 6.8,
+                    [(-5.8, 9.0, [13.6, 8.6, 8.5]), (-7.2, 11.8, [14.8, 8.2, 8.2]), (-7.2, 19.6, [11.2, 7.6, 6.2])],
+                    -1.8, 24.8, [4.4, 3.0, 2.4], -9.0, 6.0, -2.0, 12.4, 8.8, 6.8,
                 ),
                 AnimalKind::Dachshund => (
                     [(-5.8, 11.0, [11.0, 8.0, 9.0]), (-6.8, 25.0, [8.4, 6.6, 9.0]), (-7.4, 38.0, [6.6, 5.2, 6.0])],
@@ -1496,7 +1538,7 @@ pub fn pack_appearance_frame_opts(
         for (ear_idx, (part, side, ear)) in [(PART_EAR_L, 1.0f32, q.ear_l), (PART_EAR_R, -1.0f32, q.ear_r)].into_iter().enumerate() {
             let ear_start = count;
             let ear_color_flag = match species {
-                SpeciesId::Panda | SpeciesId::Siamese | SpeciesId::Ragdoll | SpeciesId::BorderCollie => FLAG_MARK_COLOR,
+                SpeciesId::Panda | SpeciesId::Siamese | SpeciesId::Ragdoll | SpeciesId::BorderCollie | SpeciesId::JackRussell => FLAG_MARK_COLOR,
                 SpeciesId::JapaneseBobtail if ear_idx == 1 => FLAG_MARK_COLOR,
                 SpeciesId::JapaneseBobtail if ear_idx == 0 => FLAG_EAR_COLOR,
                 SpeciesId::Fox | SpeciesId::RedPanda | SpeciesId::Capybara => FLAG_EAR_COLOR,
@@ -1506,34 +1548,44 @@ pub fn pack_appearance_frame_opts(
                 let is_sphynx = species == SpeciesId::Sphynx;
                 let is_fold = species == SpeciesId::ScottishFold;
                 let is_maine = species == SpeciesId::MaineCoon;
+                let is_spitz = species == SpeciesId::Spitz;
+                let is_british = species == SpeciesId::BritishShorthair;
+                let is_collie = species == SpeciesId::BorderCollie;
                 let e_scl = if is_sphynx {
-                    1.15
+                    1.14
                 } else if is_maine {
                     1.10
+                } else if is_spitz {
+                    0.78
+                } else if is_british {
+                    0.85
+                } else if is_collie {
+                    0.90
                 } else if kind == AnimalKind::Wolf {
-                    0.82
+                    0.84
                 } else if kind == AnimalKind::Fox {
                     0.96
                 } else {
                     1.0
                 };
                 let e_adj = EarPose {
-                    pitch: ear.pitch + if is_fold { 0.15 } else { 0.0 },
-                    splay: ear.splay + if is_sphynx { 0.14 } else if is_fold { 0.12 } else { 0.0 },
+                    pitch: ear.pitch + if is_fold { 0.12 } else if is_collie { 0.18 } else { 0.0 },
+                    splay: ear.splay + if is_sphynx { 0.14 } else if is_fold { 0.06 } else { 0.0 },
                 };
                 for step in 0..8 {
                     let g = step as f32 / 7.0;
                     let ty = 25.0 * (0.4 * g + 0.6 * g * g);
                     let (mut ex, mut ey, mut ez, mut hw, mut th, mut a_ang, b_ang) = cat_ear_sample(side, e_adj, ty);
                     if is_fold {
+                        // Crisp forward-downward folded triangular ear flaps outside the round owl skull
                         let u = 1.0 - g;
                         let u2 = u * u;
-                        ex = side * mix(14.5, 19.2, u);
-                        ey = mix(17.5, 12.2, u2) - 2.0 * u;
-                        ez = mix(-2.0, 7.2, u2);
-                        a_ang -= 0.72 * u;
-                        hw = mix(5.8, 2.2, u);
-                        th = mix(3.4, 1.9, u);
+                        ex = side * mix(14.8, 21.6, u);
+                        ey = mix(19.8, 11.4, u2);
+                        ez = mix(-1.4, 9.2, u);
+                        a_ang -= 0.98 * u;
+                        hw = mix(5.8, 3.0, u);
+                        th = mix(3.5, 2.2, u);
                     } else if is_maine {
                         ey *= 1.06;
                         if step == 0 {
@@ -1542,12 +1594,17 @@ pub fn pack_appearance_frame_opts(
                         } else if step == 1 {
                             hw *= 0.86;
                         }
+                    } else if is_collie && step <= 2 {
+                        // Soft tipped forward Border Collie ear tips
+                        let tf = 1.0 - step as f32 / 3.0;
+                        ez += 4.2 * tf;
+                        ey -= 2.0 * tf;
                     }
                     ex *= e_scl;
                     ey *= e_scl;
                     let tip_dark = if species == SpeciesId::Fox && step <= 2 {
                         FLAG_MARK_COLOR
-                    } else if is_sphynx && ear_idx == 0 && step <= 5 {
+                    } else if is_sphynx && ear_idx == 0 {
                         FLAG_MARK_COLOR
                     } else {
                         ear_color_flag
@@ -1563,8 +1620,12 @@ pub fn pack_appearance_frame_opts(
                     };
                     push_oriented(&mut frame.ellipsoids, &mut count, part | tip_dark, 3, hp(ex, ey, ez), rot_e(1.0, 0.0, 0.0), rot_e(0.0, 1.0, 0.0), rot_e(0.0, 0.0, 1.0), hw * e_scl, 1.0 + 0.03 * ty, th, None);
                 }
-                let (tx, ty, tz, ..) = cat_ear_sample(side, e_adj, 0.0);
-                ear_tips[ear_idx] = hp(tx * e_scl, ty * e_scl, tz);
+                if is_fold {
+                    ear_tips[ear_idx] = hp(side * 21.0, 11.4, 9.2);
+                } else {
+                    let (tx, ty, tz, ..) = cat_ear_sample(side, e_adj, 0.0);
+                    ear_tips[ear_idx] = hp(tx * e_scl, ty * e_scl, tz);
+                }
             } else if round_ear_species {
                 let h_ang = -clamp(ear.pitch, -0.5, 1.7) * 0.8;
                 let d_ang = -0.52 - 0.5 * clamp(ear.splay, -0.6, 1.0);
@@ -1618,8 +1679,7 @@ pub fn pack_appearance_frame_opts(
                     ez += w_ang.sin() * step_len;
                 }
             } else {
-                let ear_k = if species == SpeciesId::JackRussell { AnimalKind::Pug } else { kind };
-                let chain = eval_dog_ear_chain(ear_k, side, ear, dims.skull, grav_head, dog_ear_floor);
+                let chain = eval_dog_ear_chain(kind, species == SpeciesId::JackRussell, side, ear, dims.skull, grav_head, dog_ear_floor);
                 for &(ex, ey, ez, hw, hh, th, a_ang, b_ang) in &chain {
                     let (ca, sa) = (a_ang.cos(), a_ang.sin());
                     let (cb, sb) = (b_ang.cos(), b_ang.sin());
@@ -1843,11 +1903,16 @@ pub fn pack_appearance_frame_opts(
             }
             let d_open = q.mouth_open.clamp(0.0, 1.1);
             if d_open > 0.03 {
-                let mp = project(hp(0.0, -9.2, if kind == AnimalKind::Dachshund { 33.0 } else { 22.0 }));
-                push_decal(decals, &mut decal_count, [mp.x, mp.y], [mp.x, mp.y], 5.4 * d_open, 5.4 * d_open, mp.depth + 2.5, head_mask | (16 << 12), pal.mouth);
-                let tp0 = project(hp(0.0, -9.8 - 2.0 * d_open, if kind == AnimalKind::Dachshund { 35.0 } else { 24.0 }));
-                let tp1 = project(hp(0.0, -11.5 - 5.0 * d_open, if kind == AnimalKind::Dachshund { 37.5 } else { 26.5 }));
-                push_decal(decals, &mut decal_count, [tp0.x, tp0.y], [tp1.x, tp1.y], 3.6 * d_open, 3.0 * d_open, tp1.depth + 3.0, head_mask | (16 << 12), pal.tongue);
+                let (mz, tz0, tz1, my) = match kind {
+                    AnimalKind::Dachshund => (34.0, 35.5, 38.0, -8.2),
+                    AnimalKind::Pug => (20.0, 21.0, 22.8, -7.8),
+                    _ => (27.5, 28.0, 30.2, -7.2),
+                };
+                let mp = project(hp(0.0, my, mz));
+                push_decal(decals, &mut decal_count, [mp.x, mp.y], [mp.x, mp.y], 3.8 * d_open, 3.8 * d_open, mp.depth + 3.0, head_mask | (16 << 12), pal.mouth);
+                let tp0 = project(hp(0.0, my - 0.8 * d_open, tz0));
+                let tp1 = project(hp(0.0, my - 5.2 * d_open, tz1));
+                push_decal(decals, &mut decal_count, [tp0.x, tp0.y], [tp1.x, tp1.y], 3.8 * d_open, 3.2 * d_open, tp1.depth + 4.5, head_mask | (16 << 12), pal.tongue);
             }
             let _ = dog_ear_pts;
         } else if kind == AnimalKind::Hamster {
