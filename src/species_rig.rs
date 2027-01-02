@@ -173,37 +173,42 @@ pub(crate) fn apply_species_dims(species: SpeciesId, base: AnimalDims) -> Animal
             ..base
         },
         SpeciesId::Ragdoll => AnimalDims {
-            head_scale: 1.03,
+            head_scale: 1.05,
+            skull: [25.6, 21.2, 20.6],
             tail_r0: 6.2,
             tail_r1: 4.8,
             tail_len: 42.0,
+            eye_r: 5.7,
             ..base
         },
         SpeciesId::Munchkin => AnimalDims {
-            thigh: 8.5,
-            shin: 7.5,
-            upper: 9.0,
-            fore: 9.0,
-            tail_len: 34.0,
-            body_pelvis: [14.5, 18.0],
-            eye_r: 5.2,
+            head_scale: 0.90,
+            skull: [25.8, 20.6, 20.5],
+            thigh: 7.8,
+            shin: 7.0,
+            upper: 8.2,
+            fore: 8.2,
+            tail_len: 32.0,
+            body_pelvis: [15.4, 18.8],
+            body_mid: [15.2, 18.8],
+            eye_r: 5.8,
             ..base
         },
         SpeciesId::ScottishFold => AnimalDims {
-            head_scale: 1.04,
+            head_scale: 1.06,
             ear_melt: 2.8,
-            skull: [25.2, 21.4, 20.4],
-            eye_r: 5.4,
+            skull: [26.2, 21.6, 20.6],
+            eye_r: 5.8,
             ..base
         },
         SpeciesId::BritishShorthair => AnimalDims {
-            head_scale: 1.06,
-            skull: [25.6, 21.8, 20.8],
-            body_pelvis: [15.2, 19.2],
-            body_mid: [14.8, 19.2],
-            body_chest: [15.0, 17.2],
-            tail_r0: 5.8,
-            tail_r1: 4.4,
+            head_scale: 1.08,
+            skull: [26.6, 22.0, 21.0],
+            body_pelvis: [15.8, 19.6],
+            body_mid: [15.4, 19.6],
+            body_chest: [15.4, 17.6],
+            tail_r0: 6.0,
+            tail_r1: 4.6,
             ..base
         },
         SpeciesId::JapaneseBobtail => AnimalDims {
@@ -225,21 +230,25 @@ pub(crate) fn apply_species_dims(species: SpeciesId, base: AnimalDims) -> Animal
             ..base
         },
         SpeciesId::BorderCollie => AnimalDims {
+            head_scale: 0.90,
+            skull: [24.6, 21.2, 20.8],
             tail_len: 38.0,
             tail_r0: 5.8,
             tail_r1: 4.2,
+            eye_r: 5.2,
             ..base
         },
         SpeciesId::JackRussell => AnimalDims {
-            head_scale: 0.88,
+            head_scale: 0.92,
+            skull: [24.8, 21.0, 20.6],
             tail_len: 22.0,
             tail_r0: 4.4,
             tail_r1: 3.0,
             ..base
         },
         SpeciesId::GoldenRetriever => AnimalDims {
-            head_scale: 0.92,
-            skull: [25.6, 21.6, 21.4],
+            head_scale: 0.98,
+            skull: [26.4, 22.0, 21.4],
             body_chest: [16.5, 18.2],
             tail_len: 40.0,
             tail_r0: 6.2,
@@ -722,34 +731,26 @@ pub(crate) fn pack_special_body(
                 push_decal(&mut frame.decals, decal_count, [top_p.x, top_p.y], [aft_p.x, aft_p.y], 1.2, 4.6, aft_p.depth + 8.0, hm, cols.accent);
             }
 
-            // Expressive glossy obsidian spider eyes with crisp white catchlights + chelicerae
+            // Expressive glossy obsidian spider eyes with crisp white rings + white catchlights + chelicerae
             let front_c = che.add_scaled(ax_y, 3.0).add_scaled(ax_z, ceph_r[2] * 0.92);
-            let obsidian = [0.07, 0.07, 0.08, 1.0];
+            let white_ring = [1.0, 1.0, 1.0, 1.0];
             if is_jumping {
                 let fang_open = 1.1 * clamp(q.ear_l.splay, 0.0, 1.0);
                 for &side in &[1.0f32, -1.0] {
-                    push_oriented(&mut frame.ellipsoids, count, PART_PROP_A | FLAG_ACCENT_MASK, 0, head_pt(che, hx, hy, hz, side * (2.5 + fang_open), -2.4, ceph_r[2] * 0.95), hx, hy, hz, 2.5, 4.8, 2.6, None);
-                    let big_e = che.add_scaled(hx, side * 4.5).add_scaled(hy, 4.6).add_scaled(hz, ceph_r[2] * 0.96);
-                    let small_e = che.add_scaled(hx, side * 10.6).add_scaled(hy, 4.2).add_scaled(hz, ceph_r[2] * 0.72);
-                    push_eye_decal(&mut frame.decals, decal_count, big_e, 5.8, 5.2, q.eyes.open, 1 << PART_SKULL, obsidian, cols.pupil);
-                    push_eye_decal(&mut frame.decals, decal_count, small_e, 2.5, 2.2, q.eyes.open, 1 << PART_SKULL, obsidian, cols.pupil);
-                    if q.eyes.open > 0.35 {
-                        let gl = project(big_e.add_scaled(hx, -1.6).add_scaled(hy, 1.6).add_scaled(hz, 0.8));
-                        push_decal(&mut frame.decals, decal_count, [gl.x, gl.y], [gl.x, gl.y], 1.4, 1.4, gl.depth + 10.0, (1 << PART_SKULL) | (32 << 12), [1.0, 1.0, 1.0, 0.95]);
-                    }
+                    push_oriented(&mut frame.ellipsoids, count, PART_PROP_A | FLAG_ACCENT_MASK, 0, head_pt(che, hx, hy, hz, side * (2.6 + fang_open), -2.4, ceph_r[2] * 0.96), hx, hy, hz, 2.7, 4.9, 2.7, None);
+                    let big_e = che.add_scaled(hx, side * 4.9).add_scaled(hy, 4.8).add_scaled(hz, ceph_r[2] * 0.98);
+                    let small_e = che.add_scaled(hx, side * 11.4).add_scaled(hy, 4.4).add_scaled(hz, ceph_r[2] * 0.72);
+                    push_eye_decal(&mut frame.decals, decal_count, big_e, 6.8, 5.4, q.eyes.open, 1 << PART_SKULL, white_ring, cols.pupil);
+                    push_eye_decal(&mut frame.decals, decal_count, small_e, 3.1, 2.3, q.eyes.open, 1 << PART_SKULL, white_ring, cols.pupil);
                 }
             } else {
-                let r1 = if is_tarantula { 2.6 } else { 2.0 };
-                let r2 = if is_tarantula { 1.8 } else { 1.3 };
+                let r1 = if is_tarantula { 4.5 } else { 4.0 };
+                let r2 = if is_tarantula { 2.5 } else { 2.1 };
                 for &side in &[1.0f32, -1.0] {
-                    let e1 = front_c.add_scaled(ax_x, side * 3.6).add_scaled(ax_y, 2.8);
-                    let e2 = front_c.add_scaled(ax_x, side * 7.2).add_scaled(ax_y, 2.1).add_scaled(ax_z, -1.5);
-                    push_eye_decal(&mut frame.decals, decal_count, e1, r1, r1 * 0.82, q.eyes.open, 1 << PART_SKULL, obsidian, cols.pupil);
-                    push_eye_decal(&mut frame.decals, decal_count, e2, r2, r2 * 0.82, q.eyes.open, 1 << PART_SKULL, obsidian, cols.pupil);
-                    if q.eyes.open > 0.35 {
-                        let gl = project(e1.add_scaled(ax_x, -0.7).add_scaled(ax_y, 0.7).add_scaled(ax_z, 0.5));
-                        push_decal(&mut frame.decals, decal_count, [gl.x, gl.y], [gl.x, gl.y], 0.7, 0.7, gl.depth + 10.0, (1 << PART_SKULL) | (32 << 12), [1.0, 1.0, 1.0, 0.9]);
-                    }
+                    let e1 = front_c.add_scaled(ax_x, side * 4.2).add_scaled(ax_y, 3.2);
+                    let e2 = front_c.add_scaled(ax_x, side * 9.0).add_scaled(ax_y, 2.3).add_scaled(ax_z, -1.6);
+                    push_eye_decal(&mut frame.decals, decal_count, e1, r1, r1 * 0.76, q.eyes.open, 1 << PART_SKULL, white_ring, cols.pupil);
+                    push_eye_decal(&mut frame.decals, decal_count, e2, r2, r2 * 0.76, q.eyes.open, 1 << PART_SKULL, white_ring, cols.pupil);
                 }
                 for &side in &[1.0f32, -1.0] {
                     push_iso(&mut frame.ellipsoids, count, PART_PROP_A, 1, p_cov, front_c.add_scaled(ax_x, side * (if is_tarantula { 5.8 } else { 4.4 })).add_scaled(ax_y, -2.0), if is_tarantula { 2.8 } else { 1.9 }, fy);
@@ -797,9 +798,13 @@ pub(crate) fn pack_special_body(
                     link_chain(&mut frame.ellipsoids, ls, *count, 1);
 
                     if is_tarantula {
-                        let b1 = project(p1.lerp(p2, 0.55));
-                        let b2 = project(p2.lerp(p3, 0.45));
-                        push_decal(&mut frame.decals, decal_count, [b1.x, b1.y], [b2.x, b2.y], leg_r * 0.75, leg_r * 0.65, b1.depth.max(b2.depth) + 4.0, (1 << part) | (16 << 12), cols.accent);
+                        let b1 = project(p1.lerp(p2, 0.15));
+                        let b2 = project(p2.lerp(p3, 0.25));
+                        push_decal(&mut frame.decals, decal_count, [b1.x, b1.y], [b2.x, b2.y], leg_r * 1.02, leg_r * 0.92, b1.depth.max(b2.depth) + 5.0, (1 << part) | (16 << 12), cols.accent);
+                    } else if is_jumping {
+                        let j1 = project(p2.lerp(p3, 0.15));
+                        let j2 = project(p2.lerp(p3, 0.50));
+                        push_decal(&mut frame.decals, decal_count, [j1.x, j1.y], [j2.x, j2.y], leg_r * 0.72, leg_r * 0.62, j1.depth.max(j2.depth) + 5.0, (1 << part) | (16 << 12), cols.mark);
                     }
                 }
             }
@@ -854,8 +859,8 @@ pub(crate) fn pack_special_body(
                 push_eye_decal(&mut frame.decals, decal_count, e_top.add_scaled(ax_z, 3.2), 3.7, 2.2, q.eyes.open, 1 << PART_SKULL, [1.0, 1.0, 1.0, 1.0], cols.pupil);
             }
 
-            // 2 chunky front pincer claws (raised outward & opening/closing with q.ear_l.splay!)
-            let claw_open = 0.25 + 0.9 * clamp(q.ear_l.splay, 0.0, 1.1);
+            // 2 chunky front pincer claws (proudly raised & opening/closing with q.ear_l.splay)
+            let claw_open = 0.55 + 0.75 * clamp(q.ear_l.splay, 0.0, 1.1);
             for (side_i, &side) in [1.0f32, -1.0].iter().enumerate() {
                 let part = if side_i == 0 { PART_LEG_FL } else { PART_LEG_FR };
                 let sh = body_c.add_scaled(ax_x, side * (if is_hermit { 14.0 } else { 21.0 })).add_scaled(ax_z, 7.0);
@@ -965,9 +970,14 @@ pub(crate) fn decorate_quadruped_species(
 
     match species {
         SpeciesId::MaineCoon => {
-            // Lynx ear elongation handled smoothly in ear spline; soft warm chest ruff decal
+            // Cream-beige inner-ear tufts + soft warm chest ruff
+            for &side in &[1.0f32, -1.0] {
+                let ep = project(hp(side * 15.8, 17.5, 0.5));
+                let pid = if side > 0.0 { PART_EAR_L } else { PART_EAR_R };
+                push_decal(decals, decal_count, [ep.x, ep.y], [ep.x, ep.y], 4.2, 4.2, ep.depth + 5.0, (1 << pid) | (16 << 12), cols.accent);
+            }
             let cp = project(solved.chest.add_scaled(hz, 6.0).add_scaled(hy, -2.0));
-            push_decal(decals, decal_count, [cp.x, cp.y], [cp.x, cp.y], 7.4, 7.4, cp.depth + 2.0, body_mask | (16 << 12), cols.accent);
+            push_decal(decals, decal_count, [cp.x, cp.y], [cp.x, cp.y], 9.2, 9.2, cp.depth + 2.0, body_mask | (16 << 12), cols.accent);
         }
         SpeciesId::Siamese => {
             // Dark chocolate diamond mask over muzzle + dark socks + dark tail rings
@@ -1007,52 +1017,68 @@ pub(crate) fn decorate_quadruped_species(
             }
             push_front_dot(decals, decal_count, 0.0, -0.35, 8.0, cols.accent);
         }
-        SpeciesId::Ragdoll => {
-            // Soft seal-taupe face saddle surrounding outer cheeks/eyes while preserving crisp inverted-V white blaze + taupe tail
+        SpeciesId::ScottishFold => {
+            // Classic owl-face forehead M-tabby & cheek whisker stripes framing big green eyes
             for &side in &[1.0f32, -1.0] {
-                push_front_stroke(decals, decal_count, side * 0.42, 0.58, side * 0.72, -0.22, 6.2, cols.mark);
-                push_front_dot(decals, decal_count, side * 0.62, 0.08, 7.6, cols.mark);
+                push_front_stroke(decals, decal_count, side * 0.25, 0.62, side * 0.30, 1.18, 1.4, cols.mark);
+                push_front_stroke(decals, decal_count, side * 0.90, 0.02, side * 1.38, -0.20, 1.2, cols.mark);
+                push_front_stroke(decals, decal_count, side * 0.88, -0.35, side * 1.35, -0.68, 1.1, cols.mark);
             }
+            push_front_stroke(decals, decal_count, 0.0, 0.60, 0.0, 1.22, 1.5, cols.mark);
+        }
+        SpeciesId::Ragdoll => {
+            // Seal-brown arched upper-temple & cheek mask framing sky-blue eyes with a crisp white inverted-V blaze
+            for &side in &[1.0f32, -1.0] {
+                push_front_stroke(decals, decal_count, side * 0.26, 0.70, side * 0.78, -0.05, 5.2, cols.mark);
+                push_front_stroke(decals, decal_count, side * 0.52, 0.44, side * 0.78, -0.14, 4.8, cols.mark);
+            }
+            let bp = project(solved.pelvis.lerp(solved.chest, 0.48).add_scaled(hy, 11.0));
+            push_decal(decals, decal_count, [bp.x, bp.y], [bp.x, bp.y], 9.0, 9.0, bp.depth + 3.0, body_mask | (18 << 12), cols.mark);
             for i in 1..=solved.tail_n {
                 let qp = project(solved.tail[i]);
                 push_decal(decals, decal_count, [qp.x, qp.y], [qp.x, qp.y], 5.6, 5.6, qp.depth + 6.0, tail_mask | (16 << 12), cols.mark);
             }
         }
         SpeciesId::Munchkin => {
-            // Tuxedo white chest, white muzzle & white paws!
-            push_front_dot(decals, decal_count, 0.0, -0.38, 7.5, cols.accent);
+            // Tuxedo white muzzle, clean white nose bridge, chest bib, mittens & white tail tip!
+            push_front_dot(decals, decal_count, 0.0, -0.38, 7.8, cols.accent);
             push_front_stroke(decals, decal_count, 0.0, -0.1, 0.0, 0.52, 1.8, cols.accent);
             let cp = project(solved.chest.add_scaled(hz, 6.0).add_scaled(hy, -2.0));
-            push_decal(decals, decal_count, [cp.x, cp.y], [cp.x, cp.y], 7.0, 7.0, cp.depth + 2.0, body_mask | (16 << 12), cols.accent);
+            push_decal(decals, decal_count, [cp.x, cp.y], [cp.x, cp.y], 8.0, 8.0, cp.depth + 2.0, body_mask | (16 << 12), cols.accent);
             for (idx, leg) in solved.legs.iter().enumerate() {
                 let mask = 1u32 << (PART_LEG_FL + idx as u32);
                 let fp = project(leg.foot);
                 push_decal(decals, decal_count, [fp.x, fp.y], [fp.x, fp.y], 5.4, 5.4, fp.depth + 4.0, mask | (16 << 12), cols.accent);
             }
+            if solved.tail_n > 0 {
+                let tp = project(solved.tail[solved.tail_n]);
+                push_decal(decals, decal_count, [tp.x, tp.y], [tp.x, tp.y], 4.2, 4.2, tp.depth + 6.0, tail_mask | (16 << 12), cols.accent);
+            }
         }
         SpeciesId::JapaneseBobtail => {
-            // Tricolor calico ginger & charcoal patches on skull, body, and pom-pom bobtail!
-            push_front_dot(decals, decal_count, 0.62, 0.35, 9.5, cols.ear);
-            push_front_dot(decals, decal_count, -0.60, 0.32, 8.8, cols.mark);
-            let bp = project(solved.pelvis.add_scaled(rf.dir(Vec3::new(6.0, 7.0, 0.0)), 1.0));
-            let bc = project(solved.chest.add_scaled(rf.dir(Vec3::new(-7.0, 6.0, 0.0)), 1.0));
-            push_decal(decals, decal_count, [bp.x, bp.y], [bp.x, bp.y], 9.0, 9.0, bp.depth + 4.0, body_mask | (18 << 12), cols.mark);
-            push_decal(decals, decal_count, [bc.x, bc.y], [bc.x, bc.y], 7.8, 7.8, bc.depth + 4.0, body_mask | (18 << 12), cols.ear);
+            // Crisp tricolor ginger & charcoal body patches (ears are colored cleanly in rig.rs)
+            let bp = project(solved.pelvis.add_scaled(rf.dir(Vec3::new(6.5, 6.0, 0.0)), 1.0));
+            let bc = project(solved.chest.add_scaled(rf.dir(Vec3::new(-7.0, 5.5, 0.0)), 1.0));
+            push_decal(decals, decal_count, [bp.x, bp.y], [bp.x, bp.y], 7.4, 7.4, bp.depth + 4.0, body_mask | (18 << 12), cols.mark);
+            push_decal(decals, decal_count, [bc.x, bc.y], [bc.x, bc.y], 6.8, 6.8, bc.depth + 4.0, body_mask | (18 << 12), cols.ear);
             let tp = project(solved.tail[solved.tail_n]);
-            push_decal(decals, decal_count, [tp.x, tp.y], [tp.x, tp.y], 5.2, 5.2, tp.depth + 6.0, tail_mask | (16 << 12), cols.ear);
+            push_decal(decals, decal_count, [tp.x, tp.y], [tp.x, tp.y], 5.4, 5.4, tp.depth + 6.0, tail_mask | (16 << 12), cols.ear);
         }
         SpeciesId::Spitz => {
-            // Soft fluffy chest ruff fused cleanly into chest
+            // Soft fluffy chest ruff + pale pink inner-ear triangles
             for &side in &[1.0f32, -1.0] {
                 push_oriented(&mut frame.ellipsoids, count, PART_BODY, 0, solved.chest.add_scaled(hx, side * 7.2).add_scaled(hy, 1.5).add_scaled(hz, 4.5), hx, hy, hz, 8.8, 8.4, 8.4, None);
+                let pid = if side > 0.0 { PART_EAR_L } else { PART_EAR_R };
+                let ep = project(hp(side * 12.6, 17.8, 1.5));
+                push_decal(decals, decal_count, [ep.x, ep.y], [ep.x, ep.y], 3.8, 3.8, ep.depth + 5.0, (1 << pid) | (16 << 12), cols.ear);
             }
         }
         SpeciesId::BorderCollie => {
-            // Slim crisp white muzzle/brow blaze, white chest collar, white fore-socks & white tail tip
-            push_front_stroke(decals, decal_count, 0.0, -0.45, 0.0, 0.72, 2.1, cols.accent);
-            push_front_dot(decals, decal_count, 0.0, -0.35, 5.2, cols.accent);
+            // Crisp white forehead blaze widening to muzzle, white collar, white fore-socks, white tail tip & cute pink tongue
+            push_front_stroke(decals, decal_count, 0.0, -0.45, 0.0, 0.84, 2.5, cols.accent);
+            push_front_dot(decals, decal_count, 0.0, -0.35, 6.2, cols.accent);
             let cp = project(solved.chest.add_scaled(hz, 5.0));
-            push_decal(decals, decal_count, [cp.x, cp.y], [cp.x, cp.y], 8.5, 8.5, cp.depth + 3.0, body_mask | (18 << 12), cols.accent);
+            push_decal(decals, decal_count, [cp.x, cp.y], [cp.x, cp.y], 9.0, 9.0, cp.depth + 3.0, body_mask | (18 << 12), cols.accent);
             for idx in 0..2 {
                 let mask = 1u32 << (PART_LEG_FL + idx as u32);
                 let fp = project(solved.legs[idx].foot);
@@ -1061,19 +1087,29 @@ pub(crate) fn decorate_quadruped_species(
             }
             let tp = project(solved.tail[solved.tail_n]);
             push_decal(decals, decal_count, [tp.x, tp.y], [tp.x, tp.y], 5.2, 5.2, tp.depth + 4.0, tail_mask | (16 << 12), cols.accent);
+            let tg0 = project(hp(0.0, -7.8, dims.skull[2] * 0.96));
+            let tg1 = project(hp(0.0, -10.8, dims.skull[2] * 0.94));
+            push_decal(decals, decal_count, [tg0.x, tg0.y], [tg1.x, tg1.y], 3.0, 2.5, tg1.depth + 7.0, head_mask | (20 << 12), cols.tongue);
         }
         SpeciesId::JackRussell => {
-            // Chestnut face patches around left & right eyes (leaving clean white nose bridge) + back patch
+            // Vivid chestnut-brown eye masks separated cleanly by crisp white center bridge + saddle patch
             for &side in &[1.0f32, -1.0] {
-                push_front_dot(decals, decal_count, side * 0.56, 0.22, 9.2, cols.mark);
+                push_front_dot(decals, decal_count, side * 0.54, 0.22, 8.6, cols.mark);
             }
             let bp = project(solved.pelvis.add_scaled(rf.dir(Vec3::new(0.0, 9.0, 0.0)), 1.0));
             push_decal(decals, decal_count, [bp.x, bp.y], [bp.x, bp.y], 8.2, 8.2, bp.depth + 4.0, body_mask | (18 << 12), cols.mark);
         }
         SpeciesId::GoldenRetriever => {
-            // Rich honey chest feathers + wide nose & soft smile accent
+            // Warm honey chest feathers + chunky snout + shiny black nose + happy pink tongue
             let cp = project(solved.chest.add_scaled(hz, 6.0));
-            push_decal(decals, decal_count, [cp.x, cp.y], [cp.x, cp.y], 7.0, 7.0, cp.depth + 2.0, body_mask | (16 << 12), cols.accent);
+            push_decal(decals, decal_count, [cp.x, cp.y], [cp.x, cp.y], 8.2, 8.2, cp.depth + 2.0, body_mask | (16 << 12), cols.accent);
+            let np = project(hp(0.0, -3.2, dims.skull[2] * 1.02));
+            if hz_u.dot(cam_f) > 0.08 {
+                let tg0 = project(hp(0.0, -7.8, dims.skull[2] * 0.98));
+                let tg1 = project(hp(0.0, -10.8, dims.skull[2] * 0.96));
+                push_decal(decals, decal_count, [tg0.x, tg0.y], [tg1.x, tg1.y], 3.0, 2.5, tg1.depth + 7.0, head_mask | (20 << 12), cols.tongue);
+                push_decal(decals, decal_count, [np.x, np.y], [np.x, np.y], 3.0, 3.0, np.depth + 8.0, head_mask | (20 << 12), cols.nose);
+            }
         }
         SpeciesId::Tiger => {
             // Cream cheeks & chin + crisp black brow/cheek/flank/tail tiger stripes!
@@ -1089,19 +1125,20 @@ pub(crate) fn decorate_quadruped_species(
             push_decal(decals, decal_count, [cp.x, cp.y], [cp.x, cp.y], 8.0, 8.0, cp.depth + 2.0, body_mask | (16 << 12), cols.accent);
         }
         SpeciesId::Lion => {
-            // Smooth linked chocolate mane collar tucked cleanly behind face + cream muzzle + dark tail tuft
+            // Scalloped golden-chestnut flower mane framing the face in the XY plane (round ears peek cleanly above)
             let mane_start = *count;
-            for i in 0..12 {
-                let ang = (i as f32 / 12.0) * std::f32::consts::TAU;
-                let lx = ang.cos() * 22.8;
-                let ly = ang.sin() * 21.2 - 1.0;
-                let r_m = 9.4 + 1.4 * ((i % 2) as f32);
-                push_oriented(&mut frame.ellipsoids, count, PART_EXTRA | FLAG_MARK_COLOR, 0, hp(lx, ly, -7.2), hx, hy, hz, r_m, r_m, 7.6, None);
+            const LOBES: usize = 10;
+            for i in 0..LOBES {
+                let ang = (i as f32 / LOBES as f32) * std::f32::consts::TAU + 0.16;
+                let r_ring = 23.6 + if i % 2 == 0 { 2.8 } else { -0.4 };
+                let lx = ang.cos() * r_ring;
+                let ly = ang.sin() * (r_ring * 0.94) - 0.5;
+                let r_m = 7.8 + if i % 2 == 0 { 1.3 } else { 0.0 };
+                push_oriented(&mut frame.ellipsoids, count, PART_EXTRA | FLAG_MARK_COLOR, 0, hp(lx, ly, -4.5), hx, hy, hz, r_m, r_m, 7.0, None);
             }
             link_chain(&mut frame.ellipsoids, mane_start, *count, 0);
-            push_oriented(&mut frame.ellipsoids, count, PART_SKULL | FLAG_ACCENT_MASK, 0, hp(0.0, -5.2, 16.5), hx, hy, hz, 11.2, 7.2, 7.8, None);
+            push_oriented(&mut frame.ellipsoids, count, PART_SKULL | FLAG_ACCENT_MASK, 0, hp(0.0, -5.2, 16.5), hx, hy, hz, 11.4, 7.4, 7.8, None);
             push_oriented(&mut frame.ellipsoids, count, PART_SKULL | FLAG_NOSE_PART, 0, hp(0.0, -1.6, 23.2), hx, hy, hz, 3.8, 2.8, 2.4, None);
-            // Tufted tail tip
             let tp = solved.tail[solved.tail_n];
             push_oriented(&mut frame.ellipsoids, count, PART_TAIL | FLAG_MARK_COLOR, 1, tp, hx, hy, hz, 6.4, 5.8, 6.4, fy);
         }
@@ -1137,24 +1174,27 @@ pub(crate) fn decorate_quadruped_species(
             }
         }
         SpeciesId::Panda => {
-            // Prominent diagonal black eye ovals enclosing eyes, wide black shoulder yoke, black limbs & ear/tail accents
+            // Prominent diagonal black eye ovals enclosing eyes cleanly + continuous black shoulder/arm saddle
             for &side in &[1.0f32, -1.0] {
-                let (wp, wn) = sk_pt(side * 0.44, 0.15);
+                let (wp, wn) = sk_pt(side * 0.44, 0.14);
                 if wn.dot(cam_f) > -0.05 {
                     let qp = project(wp);
-                    push_decal(decals, decal_count, [qp.x, qp.y - 0.5], [qp.x + side * 2.2, qp.y + 3.2], 7.4, 6.2, qp.depth - 1.5, head_mask | (14 << 12), cols.mark);
+                    push_decal(decals, decal_count, [qp.x - side * 0.5, qp.y - 1.2], [qp.x + side * 2.8, qp.y + 3.4], 8.2, 6.8, qp.depth - 1.5, head_mask | (14 << 12), cols.mark);
                 }
             }
-            // Black shoulder band
             let sh_l = project(solved.chest.add_scaled(hx, 15.5));
             let sh_r = project(solved.chest.add_scaled(hx, -15.5));
-            push_decal(decals, decal_count, [sh_l.x, sh_l.y], [sh_r.x, sh_r.y], 9.4, 9.4, project(solved.chest).depth + 4.0, body_mask | (20 << 12), cols.mark);
-            // Black lower legs
+            push_decal(decals, decal_count, [sh_l.x, sh_l.y], [sh_r.x, sh_r.y], 10.6, 10.6, project(solved.chest).depth + 4.0, body_mask | (20 << 12), cols.mark);
             for (idx, leg) in solved.legs.iter().enumerate() {
                 let mask = 1u32 << (PART_LEG_FL + idx as u32);
                 let kp = project(leg.knee);
                 let fp = project(leg.foot);
-                push_decal(decals, decal_count, [kp.x, kp.y], [fp.x, fp.y], 7.8, 6.4, fp.depth + 6.0, mask | (20 << 12), cols.mark);
+                let hp_leg = project(leg.hip);
+                if leg.front {
+                    push_decal(decals, decal_count, [hp_leg.x, hp_leg.y], [fp.x, fp.y], 8.6, 6.8, fp.depth + 6.0, mask | (20 << 12), cols.mark);
+                } else {
+                    push_decal(decals, decal_count, [kp.x, kp.y], [fp.x, fp.y], 8.0, 6.6, fp.depth + 6.0, mask | (20 << 12), cols.mark);
+                }
             }
         }
         SpeciesId::RedPanda => {

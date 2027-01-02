@@ -465,9 +465,9 @@ impl SpeciesId {
             ColorPreset { name: "Red", hex: 0x964F29 },
         ];
         static JACK_RUSSELL: [ColorPreset; 3] = [
-            ColorPreset { name: "Tan", hex: 0xF4F1EB },
-            ColorPreset { name: "Chestnut", hex: 0xEFEAE0 },
-            ColorPreset { name: "Lemon", hex: 0xF5EFE2 },
+            ColorPreset { name: "Tan", hex: 0xFAF9F6 },
+            ColorPreset { name: "Chestnut", hex: 0xF5F2EC },
+            ColorPreset { name: "Lemon", hex: 0xF7F4EB },
         ];
         static RETRIEVER: [ColorPreset; 3] = [
             ColorPreset { name: "Golden", hex: 0xDFAC5C },
@@ -1006,12 +1006,12 @@ impl PetAppearance {
                     nose = srgb_rgba(0xD7827B, 1.0);
                 }
                 SpeciesId::MaineCoon => {
-                    mark = srgb_rgba(0x4D2F18, 1.0);
+                    mark = srgb_rgba(0x5B391E, 1.0);
                     ear = srgb_rgba(0x5D381C, 1.0);
-                    accent = srgb_rgba(0xE9DFCF, 1.0);
+                    accent = srgb_rgba(0xF2E9D8, 1.0);
                 }
                 SpeciesId::Siamese | SpeciesId::Ragdoll => {
-                    accent = srgb_rgba(0x4A3429, 1.0);
+                    accent = srgb_rgba(0xF4EFE7, 1.0);
                     mark = srgb_rgba(0x533C31, 1.0);
                     ear = srgb_rgba(0x443025, 1.0);
                 }
@@ -1029,16 +1029,21 @@ impl PetAppearance {
                     accent = srgb_rgba(0xFAF7F2, 1.0);
                 }
                 SpeciesId::Bengal => {
-                    accent = srgb_rgba(0xF3E6CF, 1.0);
+                    accent = srgb_rgba(0xF6EBDA, 1.0);
                     mark = srgb_rgba(0x362214, 1.0);
-                    ear = srgb_rgba(0x9C632E, 1.0);
+                    ear = srgb_rgba(0xA66A32, 1.0);
                 }
                 SpeciesId::Munchkin | SpeciesId::BorderCollie | SpeciesId::JapaneseBobtail | SpeciesId::Panda => {
-                    accent = srgb_rgba(0xF5F3EE, 1.0);
-                    mark = srgb_rgba(0x1D1E22, 1.0);
+                    accent = srgb_rgba(0xF6F4EF, 1.0);
+                    mark = srgb_rgba(0x1B1C20, 1.0);
                     if self.species == SpeciesId::JapaneseBobtail {
                         ear = srgb_rgba(0xE68532, 1.0);
                     }
+                }
+                SpeciesId::GoldenRetriever if idx == 0 => {
+                    accent = srgb_rgba(0xEED5A4, 1.0);
+                    ear = srgb_rgba(0xC9903F, 1.0);
+                    nose = srgb_rgba(0x181412, 1.0);
                 }
                 SpeciesId::ScottishFold => {
                     mark = srgb_rgba(0x505A66, 1.0);
@@ -1076,7 +1081,7 @@ impl PetAppearance {
                     nose = srgb_rgba(0x5B2E19, 1.0);
                 }
                 SpeciesId::Wolf => {
-                    accent = srgb_rgba(0xECEFF3, 1.0);
+                    accent = srgb_rgba(0xF4F6F9, 1.0);
                     mark = srgb_rgba(0x464E59, 1.0);
                 }
                 SpeciesId::Fox if idx == 0 => {
@@ -1129,10 +1134,10 @@ impl PetAppearance {
                 }
                 SpeciesId::JumpingSpider => {
                     accent = srgb_rgba(0x28C4B6, 1.0); // Iridescent teal chelicerae
-                    mark = srgb_rgba(0x3F434D, 1.0);   // Subtle velvety slate stripes
+                    mark = srgb_rgba(0xD6DAE2, 1.0);   // Crisp light hair joint bands
                 }
                 SpeciesId::Tarantula => {
-                    accent = srgb_rgba(0xD97224, 1.0); // Warm Redknee amber leg stripes
+                    accent = srgb_rgba(0xE87722, 1.0); // Flame-orange Redknee femur/patella bands
                     mark = srgb_rgba(0x523E32, 1.0);
                 }
                 SpeciesId::BlackWidowSpider => {

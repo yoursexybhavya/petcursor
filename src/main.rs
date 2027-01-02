@@ -1044,4 +1044,42 @@ mod tests {
         let center_a = cup[(22 * 32 + 15) * 4 + 3];
         assert!(center_a < 16, "BMC cup body interior must stay transparent outline-only, got alpha {center_a}");
     }
+
+    #[test]
+    fn refined_37_species_rigs_have_proper_masks_ears_manes_and_white_spider_rings() {
+        let mut frame = Box::new(GpuFrame::default());
+
+        // 1. Lion mane lobes must stay around XY face behind skull (not protruding along forward +Z axis)
+        let lion = PetAppearance::from_species(SpeciesId::Lion);
+        let lp = eval_clip(AnimalKind::Lion, ClipId::Sit, 0.1, -0.58);
+        pack_appearance_frame_opts(&mut frame, lion, &lp, 1.0, 220.0, 220.0, 110.0, 140.0, None, false);
+        let mane_lobes = frame.ellipsoids[..frame.uniforms.count as usize]
+            .iter()
+            .filter(|e| (e.part_id & 0xF) == 11)
+            .count();
+        assert_eq!(mane_lobes, 10, "Lion must pack 10 XY scalloped mane lobes");
+
+        // 2. ScottishFold ears fold tightly inside skull width rather than sticking out horizontally
+        let fold = PetAppearance::from_species(SpeciesId::ScottishFold);
+        let fp = eval_clip(AnimalKind::Cat, ClipId::Sit, 0.1, 0.0);
+        pack_appearance_frame_opts(&mut frame, fold, &fp, 1.0, 220.0, 220.0, 110.0, 140.0, None, false);
+        let ear_w_max = frame.ellipsoids[..frame.uniforms.count as usize]
+            .iter()
+            .filter(|e| matches!(e.part_id & 0xF, 7 | 8))
+            .map(|e| e.cx.abs())
+            .fold(0.0f32, f32::max);
+        assert!(ear_w_max < 24.0, "ScottishFold folded ears must hug skull tightly (got {ear_w_max})");
+
+        // 3. Spiders must emit crisp white ring decals ([1,1,1,1]) + dark pupil decals
+        for sp in [SpeciesId::JumpingSpider, SpeciesId::Tarantula, SpeciesId::BlackWidowSpider] {
+            let app = PetAppearance::from_species(sp);
+            let p = eval_clip(AnimalKind::Spider, ClipId::Sit, 0.1, -0.58);
+            pack_appearance_frame_opts(&mut frame, app, &p, 1.0, 220.0, 220.0, 110.0, 140.0, None, false);
+            let white_rings = frame.decals[..frame.uniforms.decal_count as usize]
+                .iter()
+                .filter(|d| d.col[0] > 0.95 && d.col[1] > 0.95 && d.col[2] > 0.95 && d.r0 >= 2.0)
+                .count();
+            assert!(white_rings >= 2, "{sp:?} must have bright white sclera eye rings (got {white_rings})");
+        }
+    }
 }

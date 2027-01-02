@@ -1506,34 +1506,44 @@ pub fn pack_appearance_frame_opts(
                 let is_sphynx = species == SpeciesId::Sphynx;
                 let is_fold = species == SpeciesId::ScottishFold;
                 let is_maine = species == SpeciesId::MaineCoon;
+                let is_spitz = species == SpeciesId::Spitz;
+                let is_british = species == SpeciesId::BritishShorthair;
+                let is_collie = species == SpeciesId::BorderCollie;
                 let e_scl = if is_sphynx {
-                    1.15
+                    1.14
                 } else if is_maine {
                     1.10
+                } else if is_spitz {
+                    0.78
+                } else if is_british {
+                    0.85
+                } else if is_collie {
+                    0.90
                 } else if kind == AnimalKind::Wolf {
-                    0.82
+                    0.84
                 } else if kind == AnimalKind::Fox {
                     0.96
                 } else {
                     1.0
                 };
                 let e_adj = EarPose {
-                    pitch: ear.pitch + if is_fold { 0.15 } else { 0.0 },
-                    splay: ear.splay + if is_sphynx { 0.14 } else if is_fold { 0.12 } else { 0.0 },
+                    pitch: ear.pitch + if is_fold { 0.12 } else if is_collie { 0.18 } else { 0.0 },
+                    splay: ear.splay + if is_sphynx { 0.14 } else if is_fold { 0.06 } else { 0.0 },
                 };
                 for step in 0..8 {
                     let g = step as f32 / 7.0;
                     let ty = 25.0 * (0.4 * g + 0.6 * g * g);
                     let (mut ex, mut ey, mut ez, mut hw, mut th, mut a_ang, b_ang) = cat_ear_sample(side, e_adj, ty);
                     if is_fold {
+                        // Tight downward-forward folded triangular caps hugging the round owl skull
                         let u = 1.0 - g;
                         let u2 = u * u;
-                        ex = side * mix(14.5, 19.2, u);
-                        ey = mix(17.5, 12.2, u2) - 2.0 * u;
-                        ez = mix(-2.0, 7.2, u2);
-                        a_ang -= 0.72 * u;
-                        hw = mix(5.8, 2.2, u);
-                        th = mix(3.4, 1.9, u);
+                        ex = side * mix(13.6, 17.5, u * 0.68);
+                        ey = mix(17.8, 11.8, u2) - 1.2 * u;
+                        ez = mix(-1.0, 9.8, u2);
+                        a_ang -= 0.92 * u;
+                        hw = mix(5.4, 2.3, u);
+                        th = mix(3.2, 2.0, u);
                     } else if is_maine {
                         ey *= 1.06;
                         if step == 0 {
@@ -1542,6 +1552,11 @@ pub fn pack_appearance_frame_opts(
                         } else if step == 1 {
                             hw *= 0.86;
                         }
+                    } else if is_collie && step <= 2 {
+                        // Soft tipped forward Border Collie ear tips
+                        let tf = 1.0 - step as f32 / 3.0;
+                        ez += 4.2 * tf;
+                        ey -= 2.0 * tf;
                     }
                     ex *= e_scl;
                     ey *= e_scl;
@@ -1563,8 +1578,12 @@ pub fn pack_appearance_frame_opts(
                     };
                     push_oriented(&mut frame.ellipsoids, &mut count, part | tip_dark, 3, hp(ex, ey, ez), rot_e(1.0, 0.0, 0.0), rot_e(0.0, 1.0, 0.0), rot_e(0.0, 0.0, 1.0), hw * e_scl, 1.0 + 0.03 * ty, th, None);
                 }
-                let (tx, ty, tz, ..) = cat_ear_sample(side, e_adj, 0.0);
-                ear_tips[ear_idx] = hp(tx * e_scl, ty * e_scl, tz);
+                if is_fold {
+                    ear_tips[ear_idx] = hp(side * 16.5, 10.8, 9.8);
+                } else {
+                    let (tx, ty, tz, ..) = cat_ear_sample(side, e_adj, 0.0);
+                    ear_tips[ear_idx] = hp(tx * e_scl, ty * e_scl, tz);
+                }
             } else if round_ear_species {
                 let h_ang = -clamp(ear.pitch, -0.5, 1.7) * 0.8;
                 let d_ang = -0.52 - 0.5 * clamp(ear.splay, -0.6, 1.0);
