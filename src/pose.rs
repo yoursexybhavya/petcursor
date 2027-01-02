@@ -410,14 +410,14 @@ impl SpeciesId {
             ColorPreset { name: "Slate", hex: 0x736E74 },
         ];
         static BENGAL: [ColorPreset; 3] = [
-            ColorPreset { name: "Amber", hex: 0xD89B54 },
+            ColorPreset { name: "Amber", hex: 0xE1A558 },
             ColorPreset { name: "Snow", hex: 0xEFE6D5 },
             ColorPreset { name: "Charcoal", hex: 0x7E746C },
         ];
         static RAGDOLL: [ColorPreset; 3] = [
-            ColorPreset { name: "Seal", hex: 0xEAE2D6 },
-            ColorPreset { name: "Blue", hex: 0xEAECEE },
-            ColorPreset { name: "Lilac", hex: 0xE7DFDF },
+            ColorPreset { name: "Seal", hex: 0xF3EDE4 },
+            ColorPreset { name: "Blue", hex: 0xEEF0F2 },
+            ColorPreset { name: "Lilac", hex: 0xEFE8E8 },
         ];
         static MUNCHKIN: [ColorPreset; 3] = [
             ColorPreset { name: "Tuxedo", hex: 0x16171B },
@@ -425,7 +425,7 @@ impl SpeciesId {
             ColorPreset { name: "Cream", hex: 0xEDD7B6 },
         ];
         static FOLD: [ColorPreset; 3] = [
-            ColorPreset { name: "Silver", hex: 0x8F98A2 },
+            ColorPreset { name: "Silver", hex: 0x9AA3AD },
             ColorPreset { name: "Cream", hex: 0xE8D2B5 },
             ColorPreset { name: "Ginger", hex: 0xDA9658 },
         ];
@@ -435,7 +435,7 @@ impl SpeciesId {
             ColorPreset { name: "Black", hex: 0x1A1B1E },
         ];
         static BOBTAIL: [ColorPreset; 3] = [
-            ColorPreset { name: "Calico", hex: 0xF4EFE7 },
+            ColorPreset { name: "Calico", hex: 0xF7F4ED },
             ColorPreset { name: "Ginger", hex: 0xE68532 },
             ColorPreset { name: "Tuxedo", hex: 0x1B1C20 },
         ];
@@ -455,22 +455,22 @@ impl SpeciesId {
             ColorPreset { name: "Red", hex: 0xB35726 },
         ];
         static SPITZ: [ColorPreset; 3] = [
-            ColorPreset { name: "White", hex: 0xF4F1EC },
+            ColorPreset { name: "White", hex: 0xF7F5F1 },
             ColorPreset { name: "Orange", hex: 0xE49342 },
             ColorPreset { name: "Cream", hex: 0xEAD8BE },
         ];
         static COLLIE: [ColorPreset; 3] = [
-            ColorPreset { name: "Black", hex: 0x1E2025 },
+            ColorPreset { name: "Black", hex: 0x1D1F24 },
             ColorPreset { name: "Merle", hex: 0x7A838E },
             ColorPreset { name: "Red", hex: 0x964F29 },
         ];
         static JACK_RUSSELL: [ColorPreset; 3] = [
-            ColorPreset { name: "Tan", hex: 0xFAF9F6 },
+            ColorPreset { name: "Tan", hex: 0xF9F8F5 },
             ColorPreset { name: "Chestnut", hex: 0xF5F2EC },
             ColorPreset { name: "Lemon", hex: 0xF7F4EB },
         ];
         static RETRIEVER: [ColorPreset; 3] = [
-            ColorPreset { name: "Golden", hex: 0xDFAC5C },
+            ColorPreset { name: "Golden", hex: 0xE4AE56 },
             ColorPreset { name: "Cream", hex: 0xEED5A4 },
             ColorPreset { name: "Red", hex: 0xBA7232 },
         ];
@@ -624,6 +624,7 @@ impl SpeciesId {
             | SpeciesId::Pug
             | SpeciesId::Dachshund
             | SpeciesId::Spitz
+            | SpeciesId::BorderCollie
             | SpeciesId::JackRussell
             | SpeciesId::GoldenRetriever
             | SpeciesId::GoldenHamster
@@ -957,7 +958,7 @@ impl PetAppearance {
             SpeciesId::Shorthair if (self.coat_preset == 1 && self.custom_coat_rgb.is_none())
         ) || matches!(
             self.species,
-            SpeciesId::MaineCoon | SpeciesId::Bengal | SpeciesId::ScottishFold | SpeciesId::Tiger
+            SpeciesId::MaineCoon | SpeciesId::ScottishFold | SpeciesId::Tiger
         );
 
         let cream = srgb_rgba(0xF6EFE3, 1.0);
@@ -1006,48 +1007,54 @@ impl PetAppearance {
                     nose = srgb_rgba(0xD7827B, 1.0);
                 }
                 SpeciesId::MaineCoon => {
-                    mark = srgb_rgba(0x5B391E, 1.0);
-                    ear = srgb_rgba(0x5D381C, 1.0);
-                    accent = srgb_rgba(0xF2E9D8, 1.0);
+                    mark = srgb_rgba(0x523118, 1.0);
+                    ear = srgb_rgba(0x523118, 1.0);
+                    accent = srgb_rgba(0xF2E8D5, 1.0);
                 }
-                SpeciesId::Siamese | SpeciesId::Ragdoll => {
+                SpeciesId::Siamese => {
                     accent = srgb_rgba(0xF4EFE7, 1.0);
-                    mark = srgb_rgba(0x533C31, 1.0);
-                    ear = srgb_rgba(0x443025, 1.0);
+                    mark = srgb_rgba(0x4E372B, 1.0);
+                    ear = srgb_rgba(0x3E2A1F, 1.0);
+                }
+                SpeciesId::Ragdoll => {
+                    accent = srgb_rgba(0xFAF7F2, 1.0);
+                    mark = srgb_rgba(0x5B4133, 1.0);
+                    ear = srgb_rgba(0x4B3428, 1.0);
+                    nose = srgb_rgba(0xE2999E, 1.0);
                 }
                 SpeciesId::Persian => {
                     accent = srgb_rgba(0xFAF8F4, 1.0);
                     ear = srgb_rgba(0xE8D9DB, 1.0);
                 }
                 SpeciesId::Sphynx => {
-                    accent = srgb_rgba(0x8E8B95, 1.0);
-                    mark = srgb_rgba(0x7C7986, 1.0);
-                    ear = srgb_rgba(0xE8A89E, 1.0);
+                    accent = srgb_rgba(0xF7D7CD, 1.0);
+                    mark = srgb_rgba(0x8F8A98, 1.0);
+                    ear = srgb_rgba(0xEFAEA5, 1.0);
                 }
                 SpeciesId::Spitz if idx == 0 => {
-                    ear = srgb_rgba(0xEFD4D0, 1.0);
-                    accent = srgb_rgba(0xFAF7F2, 1.0);
+                    ear = srgb_rgba(0xF4D5D8, 1.0);
+                    accent = srgb_rgba(0xFAF9F6, 1.0);
                 }
                 SpeciesId::Bengal => {
-                    accent = srgb_rgba(0xF6EBDA, 1.0);
-                    mark = srgb_rgba(0x362214, 1.0);
-                    ear = srgb_rgba(0xA66A32, 1.0);
+                    accent = srgb_rgba(0xF8F1E4, 1.0);
+                    mark = srgb_rgba(0x2F1E12, 1.0);
+                    ear = srgb_rgba(0xB87336, 1.0);
                 }
                 SpeciesId::Munchkin | SpeciesId::BorderCollie | SpeciesId::JapaneseBobtail | SpeciesId::Panda => {
-                    accent = srgb_rgba(0xF6F4EF, 1.0);
-                    mark = srgb_rgba(0x1B1C20, 1.0);
+                    accent = srgb_rgba(0xF9F8F5, 1.0);
+                    mark = srgb_rgba(0x1D1E22, 1.0);
                     if self.species == SpeciesId::JapaneseBobtail {
-                        ear = srgb_rgba(0xE68532, 1.0);
+                        ear = srgb_rgba(0xE07D2B, 1.0);
                     }
                 }
                 SpeciesId::GoldenRetriever if idx == 0 => {
-                    accent = srgb_rgba(0xEED5A4, 1.0);
-                    ear = srgb_rgba(0xC9903F, 1.0);
+                    accent = srgb_rgba(0xF6E4BE, 1.0);
+                    ear = srgb_rgba(0xC88A35, 1.0);
                     nose = srgb_rgba(0x181412, 1.0);
                 }
                 SpeciesId::ScottishFold => {
-                    mark = srgb_rgba(0x505A66, 1.0);
-                    accent = srgb_rgba(0xDFE4EA, 1.0);
+                    mark = srgb_rgba(0x48525E, 1.0);
+                    accent = srgb_rgba(0xEBEEF2, 1.0);
                 }
                 SpeciesId::BrownDog if idx == 0 => {
                     accent = srgb_rgba(0xDDC6AE, 1.0);
@@ -1065,9 +1072,10 @@ impl PetAppearance {
                     nose = srgb_rgba(0x15100C, 1.0);
                 }
                 SpeciesId::JackRussell => {
-                    mark = srgb_rgba(0xB86730, 1.0);
-                    ear = srgb_rgba(0xAA5A26, 1.0);
-                    accent = srgb_rgba(0xF6F3EC, 1.0);
+                    mark = srgb_rgba(0xB8622C, 1.0);
+                    ear = srgb_rgba(0xAA5624, 1.0);
+                    accent = srgb_rgba(0xF9F8F5, 1.0);
+                    nose = srgb_rgba(0x181412, 1.0);
                 }
                 SpeciesId::Tiger if idx == 0 => {
                     mark = srgb_rgba(0x1B1715, 1.0);
